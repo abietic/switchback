@@ -74,7 +74,8 @@ jq -e --slurpfile summary "$out/summary.json" '
   .task_id == $summary[0].task_id and .refreshed_status == "completed" and
   .refreshed_revision == $summary[0].accepted_revision and
   ([.commands[].action] == ["create", "rework", "accept"]) and
-  .first_findings == 3 and .second_findings == 0
+  .first_findings == 3 and .second_findings == 0 and
+  .targeted_rework and .compared_frozen_reports and ([.execution_runs[]] | unique | length == 2)
 ' "$out/browser-proof.json" > /dev/null
 jq -e '.real_model_requests == 0 and .fake_model_requests == 2 and
   .same_resident_worker and .same_acp_session and .v1_immutable_after_rework' "$out/summary.json" >/dev/null

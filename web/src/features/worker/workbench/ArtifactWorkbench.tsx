@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   FolderTree,
+  GitCompareArrows,
   LoaderCircle,
   WrapText,
 } from "lucide-react";
@@ -31,59 +32,54 @@ export function ArtifactWorkbench({
   artifacts,
   requestedArtifact,
   onRequestedArtifactHandled,
+  canTargetRework,
+  onTargetRework,
 }: {
   artifacts: ArtifactSummary[];
   requestedArtifact?: string;
   onRequestedArtifactHandled: () => void;
+  canTargetRework?: (artifact: ArtifactSummary) => boolean;
+  onTargetRework?: (artifact: ArtifactSummary) => void;
 }) {
   const { resolvedTheme } = useTheme();
   const [selectedArtifactIDs, setSelectedArtifactIDs] = useState<Partial<Record<ArtifactSummary["type"], string>>>({});
   const report = artifactForType(artifacts, "report", selectedArtifactIDs.report);
   const patch = artifactForType(artifacts, "patch", selectedArtifactIDs.patch);
-  const [tab, setTab] = useState<WorkbenchTab>(report ? "report" : "diff");
-  const [snapshots, setSnapshots] = useState<Record<string, ArtifactPreview>>({});
-  const [loading, setLoading] = useState<string>();
-  const [error, setError] = useState<string>();
+  const [selectedTab, setTab] = useState<WorkbenchTab>();
+  const tab = selectedTab ?? (report ? "report" : "diff");
+  const [comparisonID, setComparisonID] = useState<string>();
   const artifact = tab === "report" ? report : patch;
+  const versions = artifact?.task_id
+    ? artifacts.filter((candidate) => candidate.task_id === artifact.task_id && candidate.type === artifact.type)
+    : [];
+  const comparison = versions.find((version) => version.artifact_id === comparisonID && version.artifact_id !== artifact?.artifact_id);
+  const view = useArtifactSnapshot(artifact);
+  const baseView = useArtifactSnapshot(comparison);
+  const selectArtifact = (selected: ArtifactSummary) => {
+    setSelectedArtifactIDs((current) => ({ ...current, [selected.type]: selected.artifact_id }));
+    setComparisonID(undefined);
+  };
 
   useEffect(() => {
     if (!requestedArtifact) return;
     const selected = artifacts.find((candidate) => candidate.artifact_id === requestedArtifact);
     if (selected) {
       setSelectedArtifactIDs((current) => ({ ...current, [selected.type]: selected.artifact_id }));
+      setComparisonID(undefined);
       setTab(selected.type === "report" ? "report" : "diff");
     }
     onRequestedArtifactHandled();
   }, [artifacts, onRequestedArtifactHandled, requestedArtifact]);
 
-  useEffect(() => {
-    if (!artifact || snapshots[artifact.artifact_id]) return;
-    const controller = new AbortController();
-    setLoading(artifact.artifact_id);
-    setError(undefined);
-    void loadArtifactPreview(productionViews.artifact(artifact.artifact_id), {
-      signal: controller.signal,
-    }).then((outcome) => {
-      if (outcome.kind !== "available") throw new Error("Artifact review is unavailable.");
-      setSnapshots((current) => ({ ...current, [artifact.artifact_id]: outcome.preview }));
-    }).catch((cause: unknown) => {
-      if (controller.signal.aborted) return;
-      setError(cause instanceof Error ? cause.message : "Artifact review is unavailable.");
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(undefined);
-    });
-    return () => controller.abort();
-  }, [artifact, snapshots]);
-
-  const selectedSnapshot = artifact ? snapshots[artifact.artifact_id] : undefined;
-  const selected = selectedSnapshot?.data;
+  const selectedSnapshot = view?.preview;
   const downloadURL = selectedSnapshot
     && isArtifactDownloadAuthorized(selectedSnapshot.data, selectedSnapshot.availableActions)
     ? selectedSnapshot.data.download_url
     : undefined;
+  const canTarget = Boolean(artifact && downloadURL && canTargetRework?.(artifact));
   return <section className="artifact-workbench" aria-label="Artifact workbench">
     <header className="workbench-header">
-      <div><strong>Workbench</strong><span>{artifacts.length} artifacts</span></div>
+      <div><strong>Deliverables</strong><span>{artifacts.length} artifacts</span></div>
       {downloadURL ?
         <a className="icon-button" href={downloadURL} download title="Download artifact" aria-label="Download artifact">
           <Download size={16} />
@@ -94,14 +90,83 @@ export function ArtifactWorkbench({
       <Tab selected={tab === "diff"} disabled={!patch} onClick={() => setTab("diff")} icon={<Code2 size={15} />} label="Diff" />
       <Tab selected={tab === "files"} disabled={!patch} onClick={() => setTab("files")} icon={<FolderTree size={15} />} label="Files" />
     </nav>
+    {artifact && versions.length > 0 ? <div className="artifact-version-bar">
+      <label>Delivery version
+        <select value={artifact.artifact_id} onChange={(event) => {
+          const selected = versions.find((version) => version.artifact_id === event.target.value);
+          if (selected) selectArtifact(selected);
+        }}>
+          {versions.map((version, index) => <option key={version.artifact_id} value={version.artifact_id}>
+            Version {index + 1}{version.generated_at ? ` · ${new Date(version.generated_at).toLocaleTimeString()}` : ""}
+          </option>)}
+        </select>
+      </label>
+      {tab === "report" && versions.length > 1 ? <label><span><GitCompareArrows size={14} /> Compare with</span>
+        <select value={comparison?.artifact_id ?? ""} onChange={(event) => setComparisonID(event.target.value || undefined)}>
+          <option value="">Single preview</option>
+          {versions.map((version, index) => version.artifact_id !== artifact.artifact_id ?
+            <option key={version.artifact_id} value={version.artifact_id}>Version {index + 1}</option> : null)}
+        </select>
+      </label> : null}
+    </div> : null}
+    {artifact && canTarget ? <div className="artifact-target-bar">
+      <button type="button" className="secondary-button" onClick={() => onTargetRework?.(artifact)}>Request changes for this artifact</button>
+    </div> : null}
     <div className="workbench-body">
-      {loading === artifact?.artifact_id ? <WorkbenchLoading /> :
-        error ? <WorkbenchMessage tone="danger" title="Artifact unavailable" message={error} /> :
-          !artifact ? <WorkbenchMessage title="No artifact" message="This stage has not published this artifact type." /> :
-            !selected ? <WorkbenchLoading /> :
-              <ArtifactSurface tab={tab} artifact={selected} resolvedTheme={resolvedTheme} />}
+      {!artifact ? <WorkbenchMessage title="No artifact" message="This stage has not published this artifact type." /> :
+        tab === "report" && comparison ? <section className="artifact-comparison" aria-label="Report version comparison">
+          <div className="artifact-comparison-grid">
+            <section aria-label="Comparison version">
+              <h3>Version {versions.indexOf(comparison) + 1}</h3>
+              <ArtifactPreviewContent view={baseView} tab="report" resolvedTheme={resolvedTheme} />
+            </section>
+            <section aria-label="Selected version">
+              <h3>Version {versions.indexOf(artifact) + 1} · selected</h3>
+              <ArtifactPreviewContent view={view} tab="report" resolvedTheme={resolvedTheme} />
+            </section>
+          </div>
+        </section> : <ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} />}
     </div>
   </section>;
+}
+
+type PreviewState = { artifactID: string; checksum: string; preview?: ArtifactPreview; error?: string };
+
+function useArtifactSnapshot(artifact?: ArtifactSummary): PreviewState | undefined {
+  const { artifact_id: artifactID, checksum, task_id: taskID, type, worker_run_id: runID, agent_turn_id: turnID } = artifact ?? {};
+  const [state, setState] = useState<PreviewState>();
+  useEffect(() => {
+    if (!artifactID || !checksum) return;
+    const controller = new AbortController();
+    void loadArtifactPreview(productionViews.artifact(artifactID), { signal: controller.signal }).then((outcome) => {
+      if (controller.signal.aborted) return;
+      if (outcome.kind !== "available") throw new Error("Artifact review is unavailable.");
+      const { data } = outcome.preview;
+      if (data.checksum !== checksum || (taskID && data.task_id !== taskID) || data.type !== type ||
+          data.worker_run_id !== runID || data.agent_turn_id !== turnID) {
+        throw new Error("The Artifact metadata no longer matches this delivery.");
+      }
+      setState({ artifactID, checksum, preview: outcome.preview });
+    }).catch((cause: unknown) => {
+      if (controller.signal.aborted) return;
+      setState({ artifactID, checksum, error: cause instanceof Error ? cause.message : "Artifact review is unavailable." });
+    });
+    return () => controller.abort();
+  }, [artifactID, checksum, runID, taskID, turnID, type]);
+  if (state?.artifactID !== artifactID || state?.checksum !== checksum) return undefined;
+  if (state?.preview && ((taskID && state.preview.data.task_id !== taskID) || state.preview.data.type !== type ||
+      state.preview.data.worker_run_id !== runID || state.preview.data.agent_turn_id !== turnID)) return undefined;
+  return state;
+}
+
+function ArtifactPreviewContent({ view, tab, resolvedTheme }: {
+  view?: PreviewState;
+  tab: WorkbenchTab;
+  resolvedTheme: ResolvedTheme;
+}) {
+  if (view?.error) return <WorkbenchMessage tone="danger" title="Artifact unavailable" message={view.error} />;
+  if (!view?.preview) return <WorkbenchLoading />;
+  return <ArtifactSurface tab={tab} artifact={view.preview.data} resolvedTheme={resolvedTheme} />;
 }
 
 function artifactForType(

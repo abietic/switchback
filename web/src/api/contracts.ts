@@ -196,6 +196,7 @@ export interface TaskIndexData {
 
 export interface ArtifactSummary {
   artifact_id: string;
+  task_id?: string;
   type: "report" | "patch";
   label: string;
   size_bytes: number;

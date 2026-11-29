@@ -287,6 +287,7 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
         if self.args.browser:
             self.browser_gate("first", task_id=task, worker_session_id=first["worker_session_id"],
                               revision=first["revision"], artifact_id=v1["artifact"],
+                              run_id=v1["run"], turn_id=v1["turn"], checksum=v1["checksum"],
                               findings=[finding["code"] for finding in receipt1["findings"]])
         else:
             self.request(f"/api/v1/tasks/{task}/rework", rework, expected=202)
@@ -308,7 +309,8 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
         self.save("task-reviewed.json", refreshed)
         if self.args.browser:
             self.browser_gate("second", task_id=task, worker_session_id=second["worker_session_id"],
-                              revision=second["revision"], artifact_id=v2["artifact"])
+                              revision=second["revision"], artifact_id=v2["artifact"],
+                              run_id=v2["run"], turn_id=v2["turn"], checksum=v2["checksum"])
         else:
             self.request(f"/api/v1/tasks/{task}/accept", {
                 "schema_version": "gateway.task_command.v1", "idempotency_key": "offline-yhc-accept",

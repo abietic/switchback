@@ -13,6 +13,7 @@ const marks = [];
 const commands = [];
 const taskTitle = 'lets-quant 研究报告';
 const profile = 'deepseek-yhc-first-report-v1';
+const reworkMarker = 'REWORK-RESEARCH-REPORT';
 let taskId;
 let first;
 let second;
@@ -85,6 +86,10 @@ await context.route('**/*', async (route) => {
     } else {
       assert.equal(payload.schema_version, 'gateway.task_command.v1');
       assert.equal(payload.expected_task_revision, target.revision);
+      if (action === 'rework') {
+        assert.ok(payload.message.startsWith(reworkMarker + '\n'));
+        assert.ok(payload.message.endsWith('\n\nArtifact: ' + target.artifact_id));
+      }
     }
     commands.push({ action, revision: payload.expected_task_revision });
     await route.continue();
@@ -98,6 +103,18 @@ const page = await context.newPage();
 page.setDefaultTimeout(25000);
 const workbench = page.getByRole('region', { name: 'Artifact workbench' });
 const reviewButton = page.getByRole('button', { name: 'Check Argus review', exact: true });
+const conversations = page.getByRole('navigation', { name: 'Conversation turns' });
+const version = workbench.getByLabel('Delivery version');
+const requestForArtifact = workbench.getByRole('button', { name: 'Request changes for this artifact', exact: true });
+
+async function showExecution(round, label) {
+  await conversations.getByRole('button', { name: label }).click();
+  const turn = page.getByRole('region', { name: 'Agent turn ' + round.turn_id });
+  const execution = turn.locator('details.turn-execution');
+  await execution.locator('summary').click();
+  await execution.getByText(round.run_id, { exact: true }).waitFor();
+  await execution.getByText(round.turn_id, { exact: true }).waitFor();
+}
 
 async function clickReview(target) {
   const wanted = '/api/v1/tasks/' + target.task_id + '/delivery-review';
@@ -125,6 +142,7 @@ async function verifyReply(promise, action, target) {
 const video = page.video();
 try {
   await page.goto(origin + '/tasks', {waitUntil: 'domcontentloaded'});
+  await page.getByRole('radio', { name: '浅色主题' }).check();
   await page.getByText('No tasks match this view.', {exact: true}).waitFor();
   await mark('Task 列表与实时投影');
   await page.getByRole('button', { name: 'Create task', exact: true }).click();
@@ -153,6 +171,8 @@ try {
   await row.getByRole('button', {name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle, exact: true}).click();
   await page.waitForURL(origin + '/workers/' + first.worker_session_id);
   await workbench.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  assert.equal(await version.inputValue(), first.artifact_id);
+  await showExecution(first, /^Turn 1 Completed$/);
   await mark('首版冻结报告');
   await screenshot('01-first-report');
   const receipt = await clickReview(first);
@@ -165,8 +185,12 @@ try {
   await screenshot('02-three-findings');
 
   const field = page.getByLabel('Request changes message');
-  await field.fill('REWORK-RESEARCH-REPORT\n按 Argus 发现修订研究报告\n' + receipt.findings.map(finding => finding.summary).join('\n'));
-  await mark('在页面提交返工', 2300);
+  await requestForArtifact.click();
+  await page.locator('.rework-target').getByText(first.artifact_id, { exact: true }).waitFor();
+  assert.equal(await field.evaluate((field) => field === document.activeElement), true);
+  await field.fill(reworkMarker + '\n按 Argus 发现修订研究报告\n' + receipt.findings.map(finding => finding.summary).join('\n'));
+  await mark('从首版产物发起定向返工', 2300);
+  await screenshot('02b-targeted-rework');
   const rework = commandResponse('rework', first);
   await page.getByRole('button', {name:'Request changes', exact:true}).click();
   await verifyReply(rework, 'rework', first);
@@ -175,15 +199,42 @@ try {
   assert.equal(second.worker_session_id, first.worker_session_id);
   assert.ok(second.revision > first.revision);
   assert.notEqual(second.artifact_id, first.artifact_id);
+  assert.notEqual(second.run_id, first.run_id);
+  assert.notEqual(second.checksum, first.checksum);
   const actualReport = workbench.getByRole('heading', { name: /lets-quant/i });
   const currentRevision = page.getByText(`Task revision ${second.revision}`, { exact: true });
   if (!await currentRevision.waitFor({ timeout: 10000 }).then(() => true, () => false)) {
     await page.reload({ waitUntil: 'domcontentloaded' });
   }
   await currentRevision.waitFor();
+  await showExecution(second, /^Turn 2 Completed$/);
+  assert.equal(await page.getByLabel('Live Worker activity').count(), 0,
+    'A completed, selected turn must not replay live output');
+  await page.getByRole('region', { name: 'Agent turn ' + second.turn_id }).getByText(first.artifact_id, { exact: false }).waitFor();
+  await version.selectOption(first.artifact_id);
+  await workbench.getByText(first.checksum, { exact: true }).waitFor();
+  assert.equal(await requestForArtifact.count(), 0, 'Historical artifacts cannot be targeted on the current Task revision');
+  await version.selectOption(second.artifact_id);
   await actualReport.scrollIntoViewIfNeeded();
   await mark('同一任务的第二版冻结报告', 2600);
   await screenshot('03-revised-report');
+  await workbench.getByLabel('Compare with').selectOption(first.artifact_id);
+  const comparison = workbench.getByRole('region', { name: 'Report version comparison' });
+  const baseline = comparison.getByRole('region', { name: 'Comparison version' });
+  const revised = comparison.getByRole('region', { name: 'Selected version' });
+  await baseline.getByText(first.checksum, { exact:true }).waitFor();
+  await revised.getByText(second.checksum, { exact:true }).waitFor();
+  await baseline.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  await revised.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  const baselineBody = await baseline.locator('.report-markdown').innerText();
+  const revisedBody = await revised.locator('.report-markdown').innerText();
+  assert.ok(baselineBody.trim() && revisedBody.trim());
+  assert.notEqual(baselineBody, revisedBody);
+  await conversations.scrollIntoViewIfNeeded();
+  await comparison.locator('h3').first().scrollIntoViewIfNeeded();
+  await mark('双栏对照两份冻结报告', 3300);
+  await screenshot('03b-report-comparison');
+  await workbench.getByLabel('Compare with').selectOption('');
 
   const checked = await clickReview(second);
   assert.equal(checked.verdict, 'passed');
@@ -225,7 +276,8 @@ try {
     task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
     refreshed_status: listed[0].status, refreshed_revision: detail.revision,
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
-    first_findings: receipt.findings.length, second_findings: checked.findings.length, marks
+    first_findings: receipt.findings.length, second_findings: checked.findings.length,
+    targeted_rework: true, compared_frozen_reports: true, execution_runs: [first.run_id, second.run_id], marks
   }, null, 2) + '\n', {mode:0o600});
   await context.close();
   await video.saveAs(join(out, 'Switchback-lets-quant-browser.webm'));

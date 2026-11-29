@@ -81,8 +81,11 @@ Chromium, and follows the same isolated guest checks as the API-driven smoke.
   --yhc-sha256 "$yhc_sha256"
 ```
 
-The browser performs the only Create, Rework, and Accept writes. The guest reads
-each delivery from the API and PostgreSQL and verifies exact receipt bindings,
+The browser performs the only Create, Rework, and Accept writes. It opens
+execution details for both turns, targets the current frozen Artifact when
+requesting rework, and verifies that the previous version is read-only. It checks
+both report previews against the Artifact checksums read by the guest. The guest
+reads each delivery from the API and PostgreSQL and verifies exact receipt bindings,
 unchanged first Artifact, resident Worker, one model observation per delivery,
 duplicate HTTP 409, two fake requests and zero real requests. The host joins
 browser and guest results by Task and final revision, then keeps the WebM and
