@@ -161,12 +161,8 @@ func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp
 	} else if found {
 		return existing, nil
 	}
-	if config.IsFirstReportAgentProfile(input.AgentProfileID) != service.options.FirstReportMode ||
-		(input.AgentProfileID == config.DeepSeekYHCFirstReportV1 && !service.options.YHCAgentProfileEnabled) {
-		return gatewayhttp.CommandResult{}, gatewayhttp.ErrCommandUnsupported
-	}
-	profile, ok := service.options.Profiles.Agent(input.AgentProfileID)
-	if !ok || profile.ValidateDigest() != nil {
+	profile, ok := service.directTaskProfile(input.AgentProfileID)
+	if !ok {
 		return gatewayhttp.CommandResult{}, gatewayhttp.ErrCommandUnsupported
 	}
 	admission, err := (taskapp.DirectAdmission{
@@ -213,6 +209,35 @@ func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp
 		CommandID: created.EventID, Status: "accepted",
 		ViewRef: "/api/v1/views/task_summary/" + created.TaskID,
 	}, nil
+}
+
+func (service *CommandService) directTaskProfile(id string) (config.AgentProfile, bool) {
+	if config.IsFirstReportAgentProfile(id) != service.options.FirstReportMode ||
+		(id == config.DeepSeekYHCFirstReportV1 && !service.options.YHCAgentProfileEnabled) {
+		return config.AgentProfile{}, false
+	}
+	profile, ok := service.options.Profiles.Agent(id)
+	return profile, ok && profile.ValidateDigest() == nil
+}
+
+func (service *CommandService) TaskCreateOptions() gatewayhttp.TaskCreateOptions {
+	options := gatewayhttp.TaskCreateOptions{
+		ProjectID:           service.options.ProjectID,
+		WorkspaceID:         service.options.Workspace.WorkspaceID,
+		WorkspaceRevisionID: service.options.Workspace.WorkspaceRevisionID,
+		AgentProfiles:       make([]gatewayhttp.TaskAgentOption, 0, 2),
+	}
+	for _, candidate := range []gatewayhttp.TaskAgentOption{
+		{ID: config.DeepSeekCodexOpenAIV1, Label: "Codex · DeepSeek"},
+		{ID: config.KimiCodexAnthropicV1, Label: "Codex · Kimi"},
+		{ID: config.DeepSeekFirstReportV1, Label: "Codex · DeepSeek (isolated)"},
+		{ID: config.DeepSeekYHCFirstReportV1, Label: "YHC · DeepSeek (isolated)"},
+	} {
+		if _, ok := service.directTaskProfile(candidate.ID); ok {
+			options.AgentProfiles = append(options.AgentProfiles, candidate)
+		}
+	}
+	return options
 }
 
 func (service *CommandService) readExistingCreate(ctx context.Context, actor gatewayhttp.FixedActor, input gatewayhttp.DirectTaskInput) (gatewayhttp.CommandResult, bool, error) {

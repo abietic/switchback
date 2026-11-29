@@ -159,24 +159,9 @@ export function WorkerDetailPage({
         onKeyDown={resizeWithKeyboard}
       />
       <aside className="worker-side">
-        <ArtifactWorkbench
-          artifacts={worker.artifacts}
-          requestedArtifact={requestedArtifact}
-          onRequestedArtifactHandled={clearRequestedArtifact}
-        />
-        {worker.waiting_user ? <WaitingUser worker={worker} /> : null}
-        <ApprovalControls
-          approvals={worker.approvals}
-          target={commandTarget}
-          availableActions={availableActions}
-          authorityGeneration={commandAuthority.approvalAuthorityGeneration}
-          mutationBlocked={commandAuthority.approvalMutationBlocked}
-          retryBlocked={commandAuthority.approvalRetryBlocked}
-          onCommand={commandAuthority.executeApprovalCommand}
-          onRetryCommand={commandAuthority.executeApprovalCommand}
-        />
-        {hasReviewAction ? <section className="side-section delivery-review">
-          <h2>Delivery review</h2>
+        {hasReviewAction ? <section className="side-section delivery-review" aria-labelledby="delivery-review-heading">
+          <h2 id="delivery-review-heading">Delivery review</h2>
+          <p className="muted">Task revision {worker.task_revision}</p>
           {worker.bound_task_id && worker.task_revision ? (
             <DeliveryReviewFeedback
               key={`${worker.bound_task_id}:${worker.task_revision}`}
@@ -196,6 +181,22 @@ export function WorkerDetailPage({
             onRetryCommand={commandAuthority.executeTaskCommand}
           />
         </section> : null}
+        <ArtifactWorkbench
+          artifacts={worker.artifacts}
+          requestedArtifact={requestedArtifact}
+          onRequestedArtifactHandled={clearRequestedArtifact}
+        />
+        {worker.waiting_user ? <WaitingUser worker={worker} /> : null}
+        <ApprovalControls
+          approvals={worker.approvals}
+          target={commandTarget}
+          availableActions={availableActions}
+          authorityGeneration={commandAuthority.approvalAuthorityGeneration}
+          mutationBlocked={commandAuthority.approvalMutationBlocked}
+          retryBlocked={commandAuthority.approvalRetryBlocked}
+          onCommand={commandAuthority.executeApprovalCommand}
+          onRetryCommand={commandAuthority.executeApprovalCommand}
+        />
         <section className="side-section metadata-section">
           <h2>Runtime</h2>
           <dl className="metadata-list"><div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div><div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div><div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div></dl>

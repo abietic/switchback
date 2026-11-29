@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+
+const [modulePath, origin, out, lima, vm] = process.argv.slice(2);
+assert.match(origin, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
+const { chromium } = await import(pathToFileURL(modulePath).href);
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const marks = [];
+const commands = [];
+const taskTitle = 'lets-quant 研究报告';
+const profile = 'deepseek-yhc-first-report-v1';
+let taskId;
+let first;
+let second;
+
+async function gate(stage, timeout = 120000) {
+  const end = performance.now() + timeout;
+  while (performance.now() < end) {
+    const log = await readFile(join(out, 'lima-run.log'), 'utf8').catch(() => '');
+    for (const line of log.split('\n')) {
+      if (!line.startsWith('browser-gate ')) continue;
+      try {
+        const info = JSON.parse(line.slice(13));
+        if (info.stage === stage) return info;
+      } catch { /* wait for the complete log line */ }
+    }
+    await delay(200);
+  }
+  throw new Error('Missing Lima gate ' + stage);
+}
+const listener = await gate('listen');
+assert.match(listener.guest_evidence, /^\/var\/lib\/switchback-engine\/switchback-first-report-stub-[a-z0-9_]+$/);
+
+async function signal(name) {
+  assert.equal(name, 'browser-completed');
+  await promisify(execFile)(lima, ['shell', '--workdir', '/', vm, 'sudo', '-n', 'touch',
+    listener.guest_evidence + '/control/' + name], { timeout: 15000 });
+}
+async function mark(name, ms = 2200) {
+  marks.push({ name, seconds: Math.round((performance.now() - started) / 100) / 10 });
+  console.log(name);
+  if (ms) await delay(ms);
+}
+async function screenshot(name) {
+  await page.screenshot({ path: join(out, 'screenshots', name + '.png') });
+}
+
+await mkdir(join(out, 'video'), { recursive: true });
+const browser = await chromium.launch({
+  headless: false,
+  args: ['--no-proxy-server', '--disable-background-networking', '--disable-component-update', '--disable-sync',
+    '--no-first-run', '--disable-default-apps'],
+});
+const context = await browser.newContext({
+  viewport: { width: 1440, height: 1000 },
+  locale: 'zh-CN',
+  serviceWorkers: 'block',
+  recordVideo: { dir: join(out, 'video'), size: { width: 1440, height: 1000 } },
+});
+let blockedOtherPosts = 0;
+let routeFailure;
+await context.route('**/*', async (route) => {
+  try {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (request.method() === 'GET' || request.method() === 'HEAD') return route.continue();
+    const action = ['create', 'rework', 'accept'][commands.length];
+    const target = action === 'create' ? undefined : action === 'rework' ? first : second;
+    const path = action === 'create' ? '/api/v1/tasks' : target && `/api/v1/tasks/${target.task_id}/${action}`;
+    if (!action || request.method() !== 'POST' || url.pathname !== path) {
+      blockedOtherPosts++;
+      return route.abort();
+    }
+    const payload = request.postDataJSON();
+    assert.match(payload.idempotency_key, /^web-task-/);
+    if (action === 'create') {
+      assert.equal(payload.schema_version, 'gateway.direct_task_input.v1');
+      assert.equal(payload.agent_profile_id, profile);
+      assert.equal(payload.title, taskTitle);
+    } else {
+      assert.equal(payload.schema_version, 'gateway.task_command.v1');
+      assert.equal(payload.expected_task_revision, target.revision);
+    }
+    commands.push({ action, revision: payload.expected_task_revision });
+    await route.continue();
+  } catch (error) {
+    routeFailure = error;
+    await route.abort().catch(() => {});
+  }
+});
+const started = performance.now();
+const page = await context.newPage();
+page.setDefaultTimeout(25000);
+const workbench = page.getByRole('region', { name: 'Artifact workbench' });
+const reviewButton = page.getByRole('button', { name: 'Check Argus review', exact: true });
+
+async function clickReview(target) {
+  const wanted = '/api/v1/tasks/' + target.task_id + '/delivery-review';
+  const response = page.waitForResponse((r) => r.url() === origin + wanted && r.request().method() === 'GET');
+  await reviewButton.click();
+  const reply = await response;
+  assert.equal(reply.status(), 200);
+  const receipt = await reply.json();
+  assert.equal(receipt.task_revision, target.revision);
+  assert.equal(receipt.review.artifact_id, target.artifact_id);
+  return receipt.review;
+}
+function commandResponse(action, target) {
+  return page.waitForResponse((r) => r.url() === origin + '/api/v1/tasks/' + target.task_id + '/' + action &&
+    r.request().method() === 'POST');
+}
+async function verifyReply(promise, action, target) {
+  const response = await promise;
+  assert.equal(response.status(), 202);
+  const result = await response.json();
+  assert.equal(result.status, 'accepted');
+  assert.equal(result.view_ref, '/api/v1/views/task_summary/' + target.task_id);
+  await writeFile(join(out, action + '-response.json'), JSON.stringify(result) + '\n', { mode: 0o600 });
+}
+const video = page.video();
+try {
+  await page.goto(origin + '/tasks', {waitUntil: 'domcontentloaded'});
+  await page.getByText('No tasks match this view.', {exact: true}).waitFor();
+  await mark('Task 列表与实时投影');
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await page.getByLabel('Title').fill(taskTitle);
+  await page.getByLabel('Goal').fill('OFFLINE-LETS-QUANT-INITIAL-REPORT. Deliver the first frozen research report.');
+  await page.getByLabel('Agent').selectOption(profile);
+  await mark('在网页选择 YHC 并填写任务');
+  await screenshot('00-create-yhc-task');
+  const createReply = page.waitForResponse((reply) => reply.url() === origin + '/api/v1/tasks' && reply.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  const creation = await createReply;
+  assert.equal(creation.status(), 202);
+  const created = await creation.json();
+  assert.equal(created.status, 'accepted');
+  assert.match(created.view_ref, /^\/api\/v1\/views\/task_summary\/task-[a-z0-9]+$/);
+  taskId = created.view_ref.split('/').at(-1);
+  first = await gate('first');
+  assert.equal(first.task_id, taskId);
+  assert.match(first.task_id, /^task-[a-z0-9]+$/);
+  assert.match(first.worker_session_id, /^worker-session-[a-z0-9]+$/);
+  const row = page.getByRole('row').filter({ hasText: taskTitle });
+  if (!await row.waitFor({ timeout: 10000 }).then(() => true, () => false)) {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await row.waitFor();
+  }
+  await row.getByRole('button', {name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle, exact: true}).click();
+  await page.waitForURL(origin + '/workers/' + first.worker_session_id);
+  await workbench.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  await mark('首版冻结报告');
+  await screenshot('01-first-report');
+  const receipt = await clickReview(first);
+  assert.equal(receipt.verdict, 'rework_required');
+  assert.deepEqual(receipt.findings.map((item) => item.code), first.findings);
+  assert.equal(receipt.findings.length, 3);
+  await page.getByText('Argus requested rework.', {exact:true}).waitFor();
+  await page.getByText(receipt.findings[2].summary, {exact:true}).scrollIntoViewIfNeeded();
+  await mark('Argus 首审指出三项问题', 3100);
+  await screenshot('02-three-findings');
+
+  const field = page.getByLabel('Request changes message');
+  await field.fill('REWORK-RESEARCH-REPORT\n按 Argus 发现修订研究报告\n' + receipt.findings.map(finding => finding.summary).join('\n'));
+  await mark('在页面提交返工', 2300);
+  const rework = commandResponse('rework', first);
+  await page.getByRole('button', {name:'Request changes', exact:true}).click();
+  await verifyReply(rework, 'rework', first);
+  second = await gate('second');
+  assert.equal(second.task_id, first.task_id);
+  assert.equal(second.worker_session_id, first.worker_session_id);
+  assert.ok(second.revision > first.revision);
+  assert.notEqual(second.artifact_id, first.artifact_id);
+  const actualReport = workbench.getByRole('heading', { name: /lets-quant/i });
+  const currentRevision = page.getByText(`Task revision ${second.revision}`, { exact: true });
+  if (!await currentRevision.waitFor({ timeout: 10000 }).then(() => true, () => false)) {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+  }
+  await currentRevision.waitFor();
+  await actualReport.scrollIntoViewIfNeeded();
+  await mark('同一任务的第二版冻结报告', 2600);
+  await screenshot('03-revised-report');
+
+  const checked = await clickReview(second);
+  assert.equal(checked.verdict, 'passed');
+  assert.deepEqual(checked.findings, []);
+  await page.getByText('Argus review passed.', { exact: true }).waitFor();
+  await mark('复审通过', 3000);
+  await screenshot('04-review-passed');
+  const accepted = commandResponse('accept', second);
+  await page.getByRole('button', {name:'Accept', exact:true}).click();
+  await verifyReply(accepted, 'accept', second);
+  await mark('在页面点击 Accept', 1800);
+
+  const taskPath = '/api/v1/views/task_summary/' + first.task_id;
+  let detail;
+  for (let n = 0; n < 60; n++) {
+    const response = await context.request.get(origin + taskPath, {timeout: 3000});
+    detail = (await response.json()).data;
+    if (detail?.status === 'completed') break;
+    await delay(250);
+  }
+  assert.equal(detail?.status, 'completed');
+  assert.ok(detail.revision > second.revision);
+  await page.goto(origin + '/tasks', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Completed', exact: true }).click();
+  await row.getByText('completed', { exact: true }).waitFor();
+  const indexReply = page.waitForResponse((r) => r.url() === origin + '/api/v1/views/task_summary/index' && r.status() === 200);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const listed = (await (await indexReply).json()).data.tasks.filter((task) => task.task_id === first.task_id);
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].status, 'completed');
+  await page.getByRole('button', { name: 'Completed', exact: true }).click();
+  await row.getByText('completed', { exact: true }).waitFor();
+  assert.deepEqual(commands.map((item) => item.action), ['create', 'rework', 'accept']);
+  assert.equal(blockedOtherPosts, 0);
+  assert.equal(routeFailure, undefined);
+  await mark('浏览器刷新后仍是 completed', 3600);
+  await screenshot('05-completed-after-refresh');
+  await writeFile(join(out, 'browser-proof.json'), JSON.stringify({
+    task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
+    refreshed_status: listed[0].status, refreshed_revision: detail.revision,
+    first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
+    first_findings: receipt.findings.length, second_findings: checked.findings.length, marks
+  }, null, 2) + '\n', {mode:0o600});
+  await context.close();
+  await video.saveAs(join(out, 'Switchback-lets-quant-browser.webm'));
+  await signal('browser-completed');
+} catch (error) {
+  if (!page.isClosed()) await screenshot('error').catch(() => {});
+  await context.close().catch(() => {});
+  throw error;
+} finally {
+  await browser.close();
+}

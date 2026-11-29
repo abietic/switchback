@@ -97,9 +97,10 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 		return nil, err
 	}
 	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
-		Actor:     gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: configuration.Profile.ActorUserID},
-		Commands:  commands,
-		Assistant: commands,
+		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: configuration.Profile.ActorUserID},
+		Commands:      commands,
+		Assistant:     commands,
+		CreateOptions: commands.TaskCreateOptions,
 		DeliveryReview: gatewayhttp.DeliveryReviewOptions{
 			Store: taskpostgres.NewDeliveryStore(pool), WorkspaceID: configuration.WorkspaceID,
 			TokenSHA256: configuration.ReviewTokenSHA256,

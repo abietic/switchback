@@ -6,6 +6,7 @@ import { TasksPage } from "./TasksPage";
 const taskCommandMocks = vi.hoisted(() => ({
   createTask: vi.fn(),
   newTaskIdempotencyKey: vi.fn(() => "web-task-fixed"),
+  readTaskCreateOptions: vi.fn(),
 }));
 
 vi.mock("../../api/taskCommands", () => taskCommandMocks);
@@ -44,7 +45,24 @@ const data: TaskIndexData = {
 afterEach(() => {
   taskCommandMocks.createTask.mockReset();
   taskCommandMocks.newTaskIdempotencyKey.mockClear();
+  taskCommandMocks.readTaskCreateOptions.mockReset();
 });
+
+const createOptions = {
+  project_id: "project-local",
+  workspace_id: "workspace-local",
+  workspace_revision_id: "workspace-revision-local-v1",
+  agent_profiles: [
+    { id: "deepseek-codex-openai-v1", label: "Codex · DeepSeek" },
+    { id: "kimi-codex-anthropic-v1", label: "Codex · Kimi" },
+  ],
+};
+
+async function openCreateForm() {
+  taskCommandMocks.readTaskCreateOptions.mockResolvedValue(createOptions);
+  fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+  await waitFor(() => expect(screen.getByLabelText("Agent")).toBeEnabled());
+}
 
 describe("TasksPage", () => {
   it("filters active, completed, and all Tasks while preserving server status", () => {
@@ -66,7 +84,7 @@ describe("TasksPage", () => {
     taskCommandMocks.createTask.mockResolvedValue({ command_id: "command-1", status: "accepted" });
     render(<TasksPage data={data} onNavigate={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await openCreateForm();
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "  Direct task  " } });
     fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "  Preserve commands  " } });
     fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "kimi-codex-anthropic-v1" } });
@@ -78,6 +96,11 @@ describe("TasksPage", () => {
       goal: "Preserve commands",
       agentProfileId: "kimi-codex-anthropic-v1",
       acceptanceMode: "manual",
+      workspace: {
+        project_id: createOptions.project_id,
+        workspace_id: createOptions.workspace_id,
+        workspace_revision_id: createOptions.workspace_revision_id,
+      },
     }));
     expect(screen.getByRole("status")).toHaveTextContent("Task accepted. The live index will update when projection catches up.");
   });
@@ -122,13 +145,13 @@ describe("TasksPage", () => {
     expect(screen.getByText("120% · 2 over capacity")).toBeInTheDocument();
   });
 
-  it("suspends direct Task creation while projection authority is unavailable", () => {
+  it("suspends direct Task creation while projection authority is unavailable", async () => {
     const { rerender } = render(
       <TasksPage data={data} mutationsEnabled onNavigate={vi.fn()} />,
     );
 
     const createTask = screen.getByRole("button", { name: "Create task" });
-    fireEvent.click(createTask);
+    await openCreateForm();
     expect(screen.getByLabelText("Title")).toBeEnabled();
 
     rerender(<TasksPage data={data} mutationsEnabled={false} onNavigate={vi.fn()} />);
@@ -138,7 +161,7 @@ describe("TasksPage", () => {
     expect(screen.getByText("Task creation is suspended until the projection is live.")).toBeVisible();
   });
 
-  it("revalidates current projection authority at the direct Task command boundary", () => {
+  it("revalidates current projection authority at the direct Task command boundary", async () => {
     const isMutationAuthorized = vi.fn().mockReturnValue(false);
     render(
       <TasksPage
@@ -149,7 +172,7 @@ describe("TasksPage", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await openCreateForm();
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Do not submit" } });
     fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Authority changed" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
@@ -159,5 +182,25 @@ describe("TasksPage", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Task creation is suspended until the projection is live.",
     );
+  });
+
+  it("shows the allowed YHC option and retries uncertain creation with the original payload", async () => {
+    taskCommandMocks.readTaskCreateOptions.mockResolvedValue({
+      ...createOptions,
+      agent_profiles: [{ id: "deepseek-yhc-first-report-v1", label: "YHC · DeepSeek (isolated)" }],
+    });
+    taskCommandMocks.createTask.mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce({});
+    render(<TasksPage data={data} onNavigate={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await screen.findByRole("option", { name: "YHC · DeepSeek (isolated)" });
+    expect(screen.queryByRole("option", { name: "Codex · Kimi" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Review report" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Verify the results" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry creation" }));
+    await waitFor(() => expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(2));
+    expect(taskCommandMocks.createTask.mock.calls[0][1]).toBe(taskCommandMocks.createTask.mock.calls[1][1]);
+    expect(taskCommandMocks.createTask.mock.calls[0][1].agentProfileId).toBe("deepseek-yhc-first-report-v1");
+    expect(taskCommandMocks.newTaskIdempotencyKey).toHaveBeenCalledTimes(1);
   });
 });
