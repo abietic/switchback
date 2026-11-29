@@ -108,6 +108,19 @@ type HandlerOptions struct {
 	Commands       CommandService
 	Assistant      AssistantCommandService
 	DeliveryReview DeliveryReviewOptions
+	CreateOptions  func() TaskCreateOptions
+}
+
+type TaskAgentOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+type TaskCreateOptions struct {
+	ProjectID           string            `json:"project_id"`
+	WorkspaceID         string            `json:"workspace_id"`
+	WorkspaceRevisionID string            `json:"workspace_revision_id"`
+	AgentProfiles       []TaskAgentOption `json:"agent_profiles"`
 }
 
 // NewHandler keeps health available before the production composition root has
@@ -139,6 +152,14 @@ func newHandler(options HandlerOptions) http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health)
+	mux.HandleFunc("GET /api/v1/tasks/create-options", func(response http.ResponseWriter, _ *http.Request) {
+		response.Header().Set("Cache-Control", "no-store")
+		if options.CreateOptions == nil {
+			writeCommandError(response, http.StatusServiceUnavailable, "command_service_unavailable", "")
+			return
+		}
+		writeJSON(response, http.StatusOK, options.CreateOptions())
+	})
 	mux.HandleFunc("POST /api/v1/tasks", handler.createTask)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/{action}", handler.taskCommand)
 	registerDeliveryReview(mux, options.Actor, options.DeliveryReview)

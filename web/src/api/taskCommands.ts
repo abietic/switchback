@@ -7,6 +7,35 @@ export interface CreateTaskRequest {
   goal: string;
   agentProfileId: string;
   acceptanceMode: "auto" | "manual";
+  workspace: Pick<TaskCreateOptions, "project_id" | "workspace_id" | "workspace_revision_id">;
+}
+
+export interface TaskCreateOptions {
+  project_id: string;
+  workspace_id: string;
+  workspace_revision_id: string;
+  agent_profiles: { id: string; label: string }[];
+}
+
+export async function readTaskCreateOptions(fetcher: typeof fetch, signal: AbortSignal): Promise<TaskCreateOptions> {
+  const response = await fetcher("/api/v1/tasks/create-options", { signal, cache: "no-store" });
+  if (!response.ok) throw new Error("Task creation options are unavailable.");
+  const payload = await safeJSON(response);
+  if (typeof payload.project_id !== "string" || !payload.project_id ||
+    typeof payload.workspace_id !== "string" || !payload.workspace_id ||
+    typeof payload.workspace_revision_id !== "string" || !payload.workspace_revision_id ||
+    !Array.isArray(payload.agent_profiles) ||
+    payload.agent_profiles.some((entry) => !entry || typeof entry.id !== "string" || !entry.id ||
+      typeof entry.label !== "string" || !entry.label) ||
+    new Set(payload.agent_profiles.map((entry) => entry.id)).size !== payload.agent_profiles.length) {
+    throw new Error("Task creation options are unavailable.");
+  }
+  return {
+    project_id: payload.project_id,
+    workspace_id: payload.workspace_id,
+    workspace_revision_id: payload.workspace_revision_id,
+    agent_profiles: payload.agent_profiles,
+  };
 }
 
 export interface TaskCommandRequest {
@@ -35,12 +64,12 @@ export async function createTask(fetcher: typeof fetch, request: CreateTaskReque
   return submit(fetcher, "/api/v1/tasks", {
     schema_version: "gateway.direct_task_input.v1",
     idempotency_key: request.idempotencyKey,
-    project_id: "project-local",
-    workspace_id: "workspace-local",
-    workspace_revision_id: "workspace-revision-local-v1",
+    project_id: request.workspace.project_id,
+    workspace_id: request.workspace.workspace_id,
+    workspace_revision_id: request.workspace.workspace_revision_id,
     title: request.title,
     goal: request.goal,
-    target: { kind: "workspace", ref: "workspace-revision-local-v1" },
+    target: { kind: "workspace", ref: request.workspace.workspace_revision_id },
     constraints: ["Do not publish remote changes."],
     acceptance_criteria: ["Produce a report and preserve any patch for review."],
     agent_profile_id: request.agentProfileId,

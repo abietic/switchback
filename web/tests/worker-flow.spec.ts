@@ -87,7 +87,7 @@ test("keeps Worker execution bounded beside the Workbench in focused shell mode"
   await page.goto("/workers/session-local-01");
 
   await expect(page.getByTestId("product-shell")).toHaveAttribute("data-shell-mode", "focused");
-  await expect(page.getByText("Workbench", { exact: true })).toBeVisible();
+  await expect(page.getByText("Deliverables", { exact: true })).toBeVisible();
   await expect(page.getByText("Web IDE", { exact: true })).toHaveCount(0);
   const execution = page.locator("[data-region='worker-execution']");
   await expect(execution).toBeVisible();

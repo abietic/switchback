@@ -45,7 +45,13 @@ class YHCReviewAcceptance(harness["Acceptance"]):
     def setup(self):
         self.fixture = self.path / "fixture"
         self.fixture.mkdir(mode=0o700)
-        fixture.stage(self.fixture)
+        if self.args.market_fixture:
+            for name in (*EVIDENCE, "report-v1.md", "report-v2.md"):
+                source = self.args.market_fixture / name
+                require(source.is_file() and not source.is_symlink(), "missing pinned market fixture member")
+                (self.fixture / name).write_bytes(source.read_bytes())
+        else:
+            fixture.stage(self.fixture)
         binary = self.args.argus_binary
         require(binary.is_absolute() and binary.is_file() and not binary.is_symlink(),
                 "provide the absolute path to a pinned Argus executable")
@@ -72,6 +78,7 @@ class YHCReviewAcceptance(harness["Acceptance"]):
                 "evidence_dir": "/opt/argus-review/evidence",
                 "evidence_sha256": {name: sha256((self.fixture / name).read_bytes()).hexdigest()
                                     for name in EVIDENCE},
+                **({"profile": "lets-quant-market-report.v1"} if self.args.market_fixture else {}),
             }) + "\n")
             options = ("-e", "SWITCHBACK_YHC_AGENT_PROFILE_ENABLED=1",
                        "-e", "SWITCHBACK_ARGUS_REPORT_REVIEW_CONFIG=/run/fixture/argus-review.json",
@@ -226,6 +233,22 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
         self.save(f"turn-v{version}.json", turn)
         return body, artifact, receipt, turn
 
+    def browser_gate(self, stage, **fields):
+        print("browser-gate " + json.dumps({"stage": stage, **fields}, separators=(",", ":")), flush=True)
+
+    def require_browser_running(self):
+        require(not (self.path / "control" / "browser-aborted").is_file(), "Browser acceptance was aborted")
+
+    def wait_for_browser_task(self):
+        def read():
+            self.require_browser_running()
+            index = self.task_projection("/api/v1/views/task_summary/index")
+            if index and index["data"]["tasks"]:
+                task, = index["data"]["tasks"]
+                require(task["title"] == "lets-quant 研究报告", "unexpected Task in isolated browser run")
+                return "/api/v1/views/task_summary/" + task["task_id"]
+        return wait(read, "Browser did not submit the Task", 120)
+
     def check_loop(self, schema):
         command = {"schema_version": "gateway.direct_task_input.v1", "idempotency_key": "offline-yhc-lets-quant",
                    "project_id": "project-local", "workspace_id": "workspace-local",
@@ -235,8 +258,11 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
                    "constraints": ["Offline fixture. Return report text only."],
                    "acceptance_criteria": ["Review the report against frozen experiment evidence."],
                    "agent_profile_id": PROFILE, "acceptance_mode": "manual", "user_visible_types": ["report"]}
-        created = json.loads(self.request("/api/v1/tasks", command, expected=202))
-        view = created["view_ref"]
+        if self.args.browser:
+            self.browser_gate("listen", web_ip=self.web_ip, guest_evidence=str(self.path))
+            view = self.wait_for_browser_task()
+        else:
+            view = json.loads(self.request("/api/v1/tasks", command, expected=202))["view_ref"]
         require(re.fullmatch(r"/api/v1/views/task_summary/task-[a-z0-9]+", view), "unexpected Task reference")
         task = view.rsplit("/", 1)[1]
         self.save("submitted-task.json", {"task_id": task, "view": view})
@@ -258,7 +284,13 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
 
         rework = {"schema_version": "gateway.task_command.v1", "idempotency_key": "offline-yhc-one-rework",
                   "expected_task_revision": first["revision"], "message": "REWORK-RESEARCH-REPORT\n" + "\n".join(summaries)}
-        self.request(f"/api/v1/tasks/{task}/rework", rework, expected=202)
+        if self.args.browser:
+            self.browser_gate("first", task_id=task, worker_session_id=first["worker_session_id"],
+                              revision=first["revision"], artifact_id=v1["artifact"],
+                              run_id=v1["run"], turn_id=v1["turn"], checksum=v1["checksum"],
+                              findings=[finding["code"] for finding in receipt1["findings"]])
+        else:
+            self.request(f"/api/v1/tasks/{task}/rework", rework, expected=202)
         second = self.delivered(view, first["revision"])
         revised, v2, receipt2, turn2 = self.verify_delivery(task, second["revision"], 2, "passed")
         after = self.verify_worker(worker, 2)
@@ -275,12 +307,19 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
         require(refreshed["view_id"] == task and refreshed["data"]["status"] == "delivered" and
                 refreshed["data"]["revision"] == second["revision"], "fresh Task view did not point at the reviewed delivery")
         self.save("task-reviewed.json", refreshed)
-        self.request(f"/api/v1/tasks/{task}/accept", {
-            "schema_version": "gateway.task_command.v1", "idempotency_key": "offline-yhc-accept",
-            "expected_task_revision": second["revision"], "message": "Accept the revised synthetic report.",
-        }, expected=202)
+        if self.args.browser:
+            self.browser_gate("second", task_id=task, worker_session_id=second["worker_session_id"],
+                              revision=second["revision"], artifact_id=v2["artifact"],
+                              run_id=v2["run"], turn_id=v2["turn"], checksum=v2["checksum"])
+        else:
+            self.request(f"/api/v1/tasks/{task}/accept", {
+                "schema_version": "gateway.task_command.v1", "idempotency_key": "offline-yhc-accept",
+                "expected_task_revision": second["revision"], "message": "Accept the revised report.",
+            }, expected=202)
 
         def completed():
+            if self.args.browser:
+                self.require_browser_running()
             projection = self.task_projection(view)
             if projection and projection["view_id"] == task and projection["data"]["status"] == "completed":
                 return projection
@@ -308,6 +347,11 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
                 all((self.path / "permit" / f"v{version}" / "permit.used").is_file() for version in (1, 2)),
                 "expected exactly one fake Responses request per delivery and no other requests")
 
+        if self.args.browser:
+            def browser_completed():
+                self.require_browser_running()
+                return (self.path / "control" / "browser-completed").is_file()
+            wait(browser_completed, "Browser did not verify completed after refresh")
         return {"schema": schema, "task_id": task, "task_state": "completed", "accepted_revision": after_accept["data"]["revision"],
                 "argus_binary_sha256": self.args.argus_sha256, "duplicate_relay_status": 409, "agent_profile": PROFILE,
                 "yhc_binary_sha256": self.args.yhc_sha256, "same_resident_worker": True, "same_yhc_process": True,
@@ -326,6 +370,8 @@ def main():
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--output-parent", type=Path, required=True)
     parser.add_argument("--argus-binary", type=Path, required=True)
+    parser.add_argument("--browser", action="store_true", help="require all Task writes from the companion browser")
+    parser.add_argument("--market-fixture", type=Path, help="frozen market-profile input and two reports")
     for name in ("argus", "yhc"):
         parser.add_argument(f"--{name}-sha256", required=True)
     args = parser.parse_args()

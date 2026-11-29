@@ -73,6 +73,7 @@ export function parseArtifactDetailData(
 
   return {
     artifact_id: artifactId,
+    ...(artifact.task_id == null ? {} : { task_id: canonicalIdentity(artifact.task_id, "Artifact Task identity") }),
     type,
     label: requireString(artifact.label, "Artifact label"),
     size_bytes: nonNegativeSafeInteger(artifact.size_bytes, "Artifact size"),

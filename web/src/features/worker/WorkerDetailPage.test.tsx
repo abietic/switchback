@@ -129,7 +129,7 @@ describe("WorkerDetail", () => {
       expect(separator).toHaveAttribute("aria-orientation", "vertical");
       expect(separator).toHaveAttribute("aria-valuemin", "360");
       expect(separator).toHaveAttribute("aria-valuemax", "800");
-      expect(separator).toHaveAttribute("aria-valuenow", "520");
+      expect(separator).toHaveAttribute("aria-valuenow", "600");
 
       for (let index = 0; index < 30; index += 1) fireEvent.keyDown(separator, { key: "ArrowLeft" });
       expect(separator).toHaveAttribute("aria-valuenow", "800");

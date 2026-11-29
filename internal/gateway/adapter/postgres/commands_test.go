@@ -74,6 +74,39 @@ func TestNewCommandServiceKeepsAssistantDisabledConfigurationValid(t *testing.T)
 	}
 }
 
+func TestDirectTaskCreateOptionsMatchAdmissionMode(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		firstReport bool
+		yhcEnabled  bool
+		profileIDs  []string
+	}{
+		{"core", false, false, []string{config.DeepSeekCodexOpenAIV1, config.KimiCodexAnthropicV1}},
+		{"isolated codex", true, false, []string{config.DeepSeekFirstReportV1}},
+		{"isolated yhc", true, true, []string{config.DeepSeekFirstReportV1, config.DeepSeekYHCFirstReportV1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			options := validCommandServiceOptions(t)
+			options.FirstReportMode = tc.firstReport
+			options.YHCAgentProfileEnabled = tc.yhcEnabled
+			service, err := NewCommandService(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := service.TaskCreateOptions()
+			if current.ProjectID != options.ProjectID || current.WorkspaceID != options.Workspace.WorkspaceID ||
+				current.WorkspaceRevisionID != options.Workspace.WorkspaceRevisionID || len(current.AgentProfiles) != len(tc.profileIDs) {
+				t.Fatalf("unexpected direct Task options: %+v", current)
+			}
+			for i, profileID := range tc.profileIDs {
+				if current.AgentProfiles[i].ID != profileID || current.AgentProfiles[i].Label == "" {
+					t.Fatalf("unexpected profile %d: %+v", i, current.AgentProfiles[i])
+				}
+			}
+		})
+	}
+}
+
 func validCommandServiceOptions(t *testing.T) CommandServiceOptions {
 	t.Helper()
 	network, err := config.ProductionRuntimeNetworkProfiles().ResolveForDeployment(

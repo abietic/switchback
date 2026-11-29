@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -61,6 +61,39 @@ describe("ArtifactWorkbench", () => {
     expect(screen.getByRole("link", { name: "Download artifact" })).toHaveAttribute(
       "href", "/api/v1/artifacts/artifact-1/content",
     );
+  });
+
+  it("compares only frozen versions of the same Task and rejects mismatched provenance", async () => {
+    const baseline = { ...artifact, task_id: "task-1" };
+    const revised = {
+      ...baseline, artifact_id: "artifact-2", worker_run_id: "run-2", agent_turn_id: "turn-2",
+      generated_at: "2026-07-25T00:01:00Z", checksum: `sha256:${"b".repeat(64)}`,
+    };
+    const unrelated = { ...artifact, artifact_id: "artifact-3", task_id: "task-2" };
+    const online = { availability: "online" as const, review_manifest: manifest("online", true, true) };
+    mockArtifacts({
+      [baseline.artifact_id]: { ...baseline, ...online, worker_run_id: "different-run", content: "# Incorrect baseline" },
+      [revised.artifact_id]: { ...revised, ...online, content: "# Revised report" },
+    });
+    const openFeedback = vi.fn();
+    renderWorkbench({
+      artifacts: [unrelated, baseline, revised], onRequestedArtifactHandled: vi.fn(),
+      canTargetRework: (current) => current.artifact_id === revised.artifact_id, onTargetRework: openFeedback,
+    });
+
+    const button = await screen.findByRole("button", { name: "Request changes for this artifact" });
+    fireEvent.click(button);
+    expect(openFeedback).toHaveBeenCalledWith(revised);
+    const picker = screen.getByLabelText("Compare with");
+    expect(within(picker).getAllByRole("option").map((option) => (option as HTMLOptionElement).value))
+      .toEqual(["", baseline.artifact_id]);
+    fireEvent.change(picker, { target: { value: baseline.artifact_id } });
+    const comparison = screen.getByRole("region", { name: "Comparison version" });
+    expect(await within(comparison).findByText("Artifact unavailable")).toBeInTheDocument();
+    expect(within(comparison).queryByText("Incorrect baseline")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Selected version" })).getByText("Revised report")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Delivery version"), { target: { value: baseline.artifact_id } });
+    expect(screen.queryByRole("button", { name: "Request changes for this artifact" })).not.toBeInTheDocument();
   });
 
   it("rejects a snapshot whose View identity does not match the requested Artifact", async () => {

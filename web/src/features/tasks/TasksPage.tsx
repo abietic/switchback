@@ -1,7 +1,8 @@
 import { ChevronRight, Clock3, GitBranch, HardDrive, MessageSquare, Plus, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskIndexData, TaskListItem } from "../../api/contracts";
-import { createTask, newTaskIdempotencyKey } from "../../api/taskCommands";
+import { createTask, newTaskIdempotencyKey, readTaskCreateOptions, type CreateTaskRequest, type TaskCreateOptions } from "../../api/taskCommands";
+import { isDefinitiveCommandFailure } from "../../api/workerCommands";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 
 type TaskFilter = "active" | "completed" | "all";
@@ -19,6 +20,7 @@ export function TasksPage({
 }) {
   const [filter, setFilter] = useState<TaskFilter>("active");
   const [creating, setCreating] = useState(false);
+  const createButton = useRef<HTMLButtonElement>(null);
   const tasks = useMemo(() => data.tasks.filter((task) => matchesFilter(task, filter)), [data.tasks, filter]);
   const percent = data.capacity.limit > 0
     ? Math.round(data.capacity.used / data.capacity.limit * 100)
@@ -32,9 +34,12 @@ export function TasksPage({
           <div className="segmented" aria-label="Task filter">
             {(["active", "completed", "all"] as const).map((item) => <button key={item} className={filter === item ? "selected" : ""} onClick={() => setFilter(item)}>{titleCase(item)}</button>)}
           </div>
-          <div className="toolbar-actions"><button className="icon-button" title="Start Assistant conversation" aria-label="Start Assistant conversation" onClick={() => onNavigate("/assistant")}><MessageSquare size={18} /></button><button className="icon-button" title="Create task" aria-label="Create task" disabled={!mutationsEnabled} onClick={() => setCreating(true)}><Plus size={18} /></button></div>
+          <div className="toolbar-actions"><button className="icon-button" title="Start Assistant conversation" aria-label="Start Assistant conversation" onClick={() => onNavigate("/assistant")}><MessageSquare size={18} /></button><button ref={createButton} className="primary-button" aria-expanded={creating} disabled={!mutationsEnabled || creating} onClick={() => setCreating(true)}><Plus size={16} aria-hidden="true" /> Create task</button></div>
         </div>
-        {creating ? <CreateTaskForm enabled={mutationsEnabled} isMutationAuthorized={isMutationAuthorized} onClose={() => setCreating(false)} /> : null}
+        {creating ? <CreateTaskForm enabled={mutationsEnabled} isMutationAuthorized={isMutationAuthorized} onClose={() => {
+          setCreating(false);
+          requestAnimationFrame(() => createButton.current?.focus());
+        }} /> : null}
         <div className="task-table-scroll">
           <table className="task-table" aria-label="Tasks">
             <thead>
@@ -103,34 +108,83 @@ function CreateTaskForm({
 }) {
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [profile, setProfile] = useState("deepseek-codex-openai-v1");
+  const [profile, setProfile] = useState("");
+  const [options, setOptions] = useState<TaskCreateOptions>();
+  const [optionsUnavailable, setOptionsUnavailable] = useState(false);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [feedback, setFeedback] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
+  const [unknownRequest, setUnknownRequest] = useState<CreateTaskRequest>();
+  const titleInput = useRef<HTMLInputElement>(null);
+  useEffect(() => { titleInput.current?.focus(); }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    void readTaskCreateOptions(fetch, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setOptions(result);
+      setProfile(result.agent_profiles[0]?.id ?? "");
+    }).catch(() => {
+      if (!controller.signal.aborted) setOptionsUnavailable(true);
+    });
+    return () => controller.abort();
+  }, [optionsAttempt]);
+  const optionsReady = Boolean(options?.agent_profiles.some((option) => option.id === profile));
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!enabled || !isMutationAuthorized()) {
       setFeedback("Task creation is suspended until the projection is live.");
       return;
     }
+    if (inFlight.current || !options || !optionsReady || !title.trim() || !goal.trim()) return;
+    const request: CreateTaskRequest = unknownRequest ?? {
+      idempotencyKey: newTaskIdempotencyKey(), title: title.trim(), goal: goal.trim(),
+      agentProfileId: profile, acceptanceMode: "manual",
+      workspace: {
+        project_id: options.project_id, workspace_id: options.workspace_id,
+        workspace_revision_id: options.workspace_revision_id,
+      },
+    };
+    inFlight.current = true;
     setSubmitting(true);
     setFeedback(undefined);
     try {
-      await createTask(fetch, { idempotencyKey: newTaskIdempotencyKey(), title: title.trim(), goal: goal.trim(), agentProfileId: profile, acceptanceMode: "manual" });
+      await createTask(fetch, request);
+      setUnknownRequest(undefined);
       setFeedback("Task accepted. The live index will update when projection catches up.");
       setTitle("");
       setGoal("");
     } catch (cause) {
-      setFeedback(cause instanceof Error ? cause.message : "Task creation failed.");
+      if (isDefinitiveCommandFailure(cause)) {
+        setUnknownRequest(undefined);
+        setFeedback(cause instanceof Error ? cause.message : "Task creation failed.");
+      } else {
+        setUnknownRequest(request);
+        setFeedback("Creation could not be confirmed. Retry the same request to avoid creating a duplicate.");
+      }
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };
-  return <form className="create-task-form" onSubmit={submit}>
-    <header><strong>Create task</strong><button type="button" className="icon-button" aria-label="Close task form" onClick={onClose}><X size={16} /></button></header>
-    <label>Title<input disabled={!enabled} required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-    <label>Goal<textarea disabled={!enabled} required value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
-    <label>Agent<select disabled={!enabled} value={profile} onChange={(event) => setProfile(event.target.value)}><option value="deepseek-codex-openai-v1">DeepSeek</option><option value="kimi-codex-anthropic-v1">Kimi</option></select></label>
-    <footer>{feedback ? <span role="status">{feedback}</span> : <span>{enabled ? "Manual review · report and patch" : "Task creation is suspended until the projection is live."}</span>}<button className="primary-button" disabled={!enabled || submitting}>{submitting ? "Creating" : "Create"}</button></footer>
+  const editingDisabled = !enabled || submitting || Boolean(unknownRequest);
+  return <form className="create-task-form" aria-labelledby="create-task-heading" onSubmit={submit}>
+    <header><strong id="create-task-heading">Create task</strong><button type="button" className="icon-button" aria-label="Close task form" disabled={submitting || Boolean(unknownRequest)} onClick={onClose}><X size={16} /></button></header>
+    <label>Title<input ref={titleInput} disabled={editingDisabled} required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+    <label>Goal<textarea disabled={editingDisabled} required value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
+    <label>Agent<select disabled={editingDisabled || !optionsReady} value={profile} onChange={(event) => setProfile(event.target.value)}>
+      {options?.agent_profiles.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+    </select></label>
+    <footer>
+      <span role="status">{feedback ?? (!enabled ? "Task creation is suspended until the projection is live."
+        : optionsUnavailable ? "Task creation options are unavailable."
+          : !options ? "Loading execution profiles…" : optionsReady ? "Manual acceptance" : "No execution profiles are available.")}</span>
+      {optionsUnavailable ? <button type="button" className="secondary-button" onClick={() => {
+        setOptionsUnavailable(false);
+        setOptionsAttempt((value) => value + 1);
+      }}>Reload profiles</button> : null}
+      <button className="primary-button" disabled={!enabled || !optionsReady || submitting}>{submitting ? "Creating…" : unknownRequest ? "Retry creation" : "Create"}</button>
+    </footer>
   </form>;
 }
 

@@ -1,0 +1,83 @@
+#!/bin/bash
+# Run on the desktop that owns the dedicated, pre-staged Linux/ARM64 Lima VM.
+set -euo pipefail
+umask 077
+if [ "$#" -lt 6 ]; then
+  echo "Usage: $0 OUT LIMACTL VM GUEST_RUNNER PLAYWRIGHT_MODULE RUNNER_OPTION ..." >&2
+  exit 2
+fi
+out=$1
+lima=$2
+vm=$3
+runner=$4
+playwright=$5
+shift 5
+[[ "$vm" =~ ^[a-zA-Z0-9_-]+$ && "$runner" = /* && "$lima" = /* && "$playwright" = /* ]]
+root=$(cd "$(dirname "$0")/.." && pwd)
+mkdir "$out"
+out=$(cd "$out" && pwd)
+ssh_config="${LIMA_HOME:-$HOME/.lima}/$vm/ssh.config"
+test -r "$ssh_config"
+log="$out/lima-run.log"
+"$lima" shell --workdir / "$vm" sudo -n "$runner" --browser "$@" > "$log" 2>&1 &
+runner_pid=$!
+ssh_pid=
+guest_evidence=
+cleanup() {
+  if [ -n "$ssh_pid" ]; then kill "$ssh_pid" 2>/dev/null || true; fi
+  if kill -0 "$runner_pid" 2>/dev/null; then
+    if [ -n "$guest_evidence" ]; then
+      "$lima" shell --workdir / "$vm" sudo -n touch "$guest_evidence/control/browser-aborted" || true
+    fi
+    # The isolated runner owns its teardown and has bounded waits.
+    wait "$runner_pid" || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+for ((i=0; i<600; i++)); do
+  if rg -q '^browser-gate .*"stage":"listen"' "$log"; then break; fi
+  kill -0 "$runner_pid" 2>/dev/null || { cat "$log" >&2; exit 1; }
+  sleep 0.25
+done
+gate=$(sed -n 's/^browser-gate //p' "$log" | jq -ce 'select(.stage=="listen")')
+web_ip=$(jq -er .web_ip <<< "$gate")
+guest_evidence=$(jq -er .guest_evidence <<< "$gate")
+[[ "$guest_evidence" =~ ^/[a-zA-Z0-9_/-]+/switchback-first-report-stub-[a-z0-9_]+$ ]]
+port=$(python3 - "$web_ip" <<'PY'
+import ipaddress
+import socket
+import sys
+peer = ipaddress.IPv4Address(sys.argv[1])
+if not peer.is_private or peer.is_loopback or peer.is_unspecified:
+    raise SystemExit("Expected an internal IPv4 address")
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    print(sock.getsockname()[1])
+PY
+)
+origin="http://127.0.0.1:$port"
+ssh -F "$ssh_config" -o ControlMaster=no -o ControlPath=none -o ExitOnForwardFailure=yes \
+  -N -T -L "127.0.0.1:$port:$web_ip:8080" "lima-$vm" > "$out/ssh.log" 2>&1 &
+ssh_pid=$!
+for ((i=0; i<25; i++)); do
+  if curl -qfsS --noproxy '*' --max-time 2 "$origin/healthz" > "$out/web-health.json"; then break; fi
+  kill -0 "$ssh_pid" 2>/dev/null || { cat "$out/ssh.log" >&2; exit 1; }
+  sleep 0.3
+done
+jq -e '.status == "ok"' "$out/web-health.json" >/dev/null
+mkdir "$out/screenshots"
+node "$root/test/acceptance/yhcacp/record-browser.mjs" "$playwright" "$origin" "$out" "$lima" "$vm"
+wait "$runner_pid"
+"$lima" shell --workdir / "$vm" sudo -n cat "$guest_evidence/summary.json" > "$out/summary.json"
+jq -e --slurpfile summary "$out/summary.json" '
+  .task_id == $summary[0].task_id and .refreshed_status == "completed" and
+  .refreshed_revision == $summary[0].accepted_revision and
+  ([.commands[].action] == ["create", "rework", "accept"]) and
+  .first_findings == 3 and .second_findings == 0 and
+  .targeted_rework and .compared_frozen_reports and ([.execution_runs[]] | unique | length == 2)
+' "$out/browser-proof.json" > /dev/null
+jq -e '.real_model_requests == 0 and .fake_model_requests == 2 and
+  .same_resident_worker and .same_acp_session and .v1_immutable_after_rework' "$out/summary.json" >/dev/null
+test -s "$out/Switchback-lets-quant-browser.webm"
+printf 'Browser acceptance passed. Private evidence: %s\n' "$out"

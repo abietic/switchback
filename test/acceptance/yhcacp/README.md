@@ -64,6 +64,38 @@ The ACP smoke exercises a synthetic Responses endpoint. The next section covers 
 
 ## Isolated Worker, Argus and Accept
 
+### Browser recording
+
+Stage the checkout and the qualified images on the dedicated Lima VM. Install the
+locked Web dependencies and Playwright Chromium on the machine that runs the
+browser. The host command opens a loopback-only SSH forward, records Playwright
+Chromium, and follows the same isolated guest checks as the API-driven smoke.
+
+```sh
+./scripts/run-yhc-report-review-browser "$new_private_output_dir" "$limactl_path" "$vm" \
+  "$guest_checkout/scripts/run-yhc-report-review-acceptance" "$playwright_module_path" \
+  --engine-id "$engine_id" --output-parent "$guest_evidence_parent" \
+  --worker-image "$worker_image" --backend-image "$backend_image" \
+  --web-image "$web_image" --postgres-image "$postgres_image" \
+  --argus-binary "$guest_argus_binary" --argus-sha256 "$argus_sha256" \
+  --yhc-sha256 "$yhc_sha256"
+```
+
+The browser performs the only Create, Rework, and Accept writes. It opens
+execution details for both turns, targets the current frozen Artifact when
+requesting rework, and verifies that the previous version is read-only. It checks
+both report previews against the Artifact checksums read by the guest. The guest
+reads each delivery from the API and PostgreSQL and verifies exact receipt bindings,
+unchanged first Artifact, resident Worker, one model observation per delivery,
+duplicate HTTP 409, two fake requests and zero real requests. The host joins
+browser and guest results by Task and final revision, then keeps the WebM and
+both JSON receipts in the private directory. Set `LIMA_HOME` for a non-default
+Lima installation. Supply `--market-fixture /absolute/guest/path` with the frozen
+facts, three evidence CSVs and two fixture reports to use the market review
+profile. Use the Argus or YHC version pinned by the corresponding runbook.
+
+### API smoke
+
 The full acceptance runs a fresh Task through the normal production Backend,
 Worker Shim and Web API. Its synthetic reports and NAV evidence are generated
 locally. Use an idle, dedicated Linux/ARM64 Docker Engine with classic

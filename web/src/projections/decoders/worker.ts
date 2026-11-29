@@ -353,6 +353,7 @@ function parseArtifact(value: unknown): ArtifactSummary {
   );
   return {
     artifact_id: canonicalIdentity(artifact.artifact_id, "Artifact id"),
+    ...(artifact.task_id == null ? {} : { task_id: canonicalIdentity(artifact.task_id, "Artifact Task id") }),
     type,
     label: requireString(artifact.label, "Artifact label"),
     size_bytes: nonNegativeSafeInteger(artifact.size_bytes, "Artifact size"),
