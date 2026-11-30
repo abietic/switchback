@@ -75,7 +75,7 @@ type ACPDisplayStream struct {
 	partIndexes        map[string]int
 	toolStartedAt      map[string]time.Time
 	status             string
-	startedAt          time.Time
+	latestAt           time.Time
 }
 
 func NewACPDisplayStream(
@@ -125,7 +125,7 @@ func (stream *ACPDisplayStream) Start(at time.Time) (DisplayCheckpoint, error) {
 	if at.IsZero() || stream.checkpointVersion != 0 {
 		return DisplayCheckpoint{}, fmt.Errorf("Display stream start is invalid")
 	}
-	stream.startedAt = at.UTC()
+	stream.latestAt = at.UTC()
 	stream.checkpointVersion = 1
 	return stream.checkpoint(at), nil
 }
@@ -147,6 +147,7 @@ func (stream *ACPDisplayStream) Apply(update NormalizedDisplayUpdate) (DisplayEm
 	}
 	stream.lastUpdateSequence = update.Sequence
 	stream.updateDigests[update.Sequence] = digest
+	update.ObservedAt = stream.advanceTime(update.ObservedAt)
 
 	switch update.Kind {
 	case "agent_thought_chunk":
@@ -189,6 +190,7 @@ func (stream *ACPDisplayStream) AppendArtifacts(
 	if at.IsZero() || stream.checkpointVersion == 0 {
 		return DisplayCheckpoint{}, fmt.Errorf("Artifact display boundary is invalid")
 	}
+	at = stream.advanceTime(at)
 	for _, artifact := range artifacts {
 		if !canonical(artifact.ArtifactID) || (artifact.Type != "report" && artifact.Type != "patch") ||
 			!strings.HasPrefix(artifact.Href, "/api/v1/") {
@@ -206,6 +208,14 @@ func (stream *ACPDisplayStream) AppendArtifacts(
 	}
 	stream.checkpointVersion++
 	return stream.checkpoint(at), nil
+}
+
+func (stream *ACPDisplayStream) advanceTime(at time.Time) time.Time {
+	// Update sequence orders the display when the wall clock steps backwards.
+	if at.After(stream.latestAt) {
+		stream.latestAt = at.UTC()
+	}
+	return stream.latestAt
 }
 
 func (stream *ACPDisplayStream) applyAgentText(
