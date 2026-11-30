@@ -10,7 +10,7 @@ import {
   Radio,
   Terminal,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   DisplayPart,
   TransientDisplayDelta,
@@ -34,46 +34,69 @@ export function WorkerTimeline({
   transient: TransientDisplayDelta[];
   onArtifact: (artifactId: string) => void;
 }) {
-  const [history, setHistory] = useState<WorkerTimelinePage>();
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string>();
-  const [focusedTurn, setFocusedTurn] = useState<string>();
-  const cursor = history ? history.next_cursor : initialCursor;
-  const hasMore = history ? history.has_more : initialHasMore;
+  const latest = useMemo<WorkerTimelinePage>(() => ({
+    turns: initialGroups, next_cursor: initialCursor, has_more: initialHasMore,
+  }), [initialCursor, initialGroups, initialHasMore]);
+  const [history, setHistory] = useState({ latest, page: latest });
+  const page = history.latest === latest ? history.page : extendHistory(history.page, latest);
+  if (history.latest !== latest) setHistory({ latest, page });
 
-  const ordered = useMemo(() => {
-    const turns = new Map(history?.turns.map((turn) => [turn.agent_turn_id, turn]));
-    for (const turn of initialGroups) turns.set(turn.agent_turn_id, turn);
-    return [...turns.values()].sort((left, right) =>
-      left.started_at.localeCompare(right.started_at) ||
-      left.agent_turn_id.localeCompare(right.agent_turn_id));
-  }, [history, initialGroups]);
-  const visibleTurn = ordered.find((turn) => turn.agent_turn_id === focusedTurn);
-  const settledStreams = new Set(ordered.filter((turn) => turn.terminal_at ||
+  const [pendingCursor, setPendingCursor] = useState<string>();
+  const [loadError, setLoadError] = useState<{ cursor: string; message: string }>();
+  const [focusedTurn, setFocusedTurn] = useState<string>();
+  const pending = useRef<{ cursor: string; controller: AbortController }>(null);
+  const { next_cursor: cursor, has_more: hasMore } = page;
+  const ordered = useMemo(() => [...page.turns].reverse(), [page.turns]);
+  const visibleTurn = page.turns.find((turn) => turn.agent_turn_id === focusedTurn);
+  const settledStreams = new Set(page.turns.filter((turn) => turn.terminal_at ||
     ["completed", "failed", "cancelled", "timed_out"].includes(turn.status))
     .map((turn) => turn.display_stream_id));
   const liveParts = transient.filter((part) => !settledStreams.has(part.display_stream_id) &&
     (!visibleTurn || visibleTurn.display_stream_id === part.display_stream_id));
 
+  useEffect(() => {
+    if (pending.current?.cursor !== cursor) pending.current?.controller.abort();
+  }, [cursor]);
+  useEffect(() => () => {
+    const request = pending.current;
+    pending.current = null;
+    request?.controller.abort();
+  }, []);
+
   const loadOlder = async () => {
-    if (!cursor || loading) return;
-    setLoading(true);
+    if (!cursor || pending.current?.cursor === cursor) return;
+    pending.current?.controller.abort();
+    const controller = new AbortController();
+    const request = { cursor, controller };
+    pending.current = request;
+    setPendingCursor(cursor);
     setLoadError(undefined);
     try {
       const response = await fetch(
         `/api/v1/views/worker_detail/${encodeURIComponent(workerSessionId)}/timeline?before=${encodeURIComponent(cursor)}&limit=20`,
-        { headers: { Accept: "application/json" } },
+        { headers: { Accept: "application/json" }, signal: controller.signal },
       );
       if (!response.ok) throw new Error("Older Worker history is unavailable.");
-      const page = await response.json() as WorkerTimelinePage;
-      setHistory((previous) => ({ ...page, turns: [...(previous?.turns ?? []), ...page.turns] }));
-      setFocusedTurn(undefined);
+      const older = await response.json() as WorkerTimelinePage;
+      if (controller.signal.aborted) return;
+      setHistory((current) => {
+        if (current.page.next_cursor !== cursor) return current;
+        const seen = new Set(current.page.turns.map((turn) => turn.agent_turn_id));
+        const additions = older.turns.filter((turn) => !seen.has(turn.agent_turn_id));
+        return { ...current, page: { ...older, turns: [...current.page.turns, ...additions] } };
+      });
     } catch (cause) {
-      setLoadError(cause instanceof Error ? cause.message : "Older Worker history is unavailable.");
+      if (!controller.signal.aborted) {
+        setLoadError({ cursor, message: cause instanceof Error ? cause.message : "Older Worker history is unavailable." });
+      }
     } finally {
-      setLoading(false);
+      if (pending.current === request) {
+        pending.current = null;
+        setPendingCursor(undefined);
+      }
     }
   };
+  const loading = pendingCursor !== undefined && pendingCursor === cursor;
 
   return <div className="timeline" aria-label="Worker timeline">
     {ordered.length > 0 ? <nav className="turn-navigation" aria-label="Conversation turns">
@@ -92,7 +115,7 @@ export function WorkerTimeline({
       {loading ? <LoaderCircle size={14} className="spin" /> : <Clock3 size={14} />}
       Load older activity
     </button> : null}
-    {loadError ? <p className="timeline-warning" role="alert">{loadError}</p> : null}
+    {loadError && loadError.cursor === cursor ? <p className="timeline-warning" role="alert">{loadError.message}</p> : null}
     <div aria-label="Durable Worker history">
       {ordered.length > 0 ? (visibleTurn ? [visibleTurn] : ordered).map((turn) => (
         <TurnGroup key={turn.agent_turn_id} turn={turn} onArtifact={onArtifact} />
@@ -100,6 +123,19 @@ export function WorkerTimeline({
     </div>
     <LiveActivity transient={liveParts} />
   </div>;
+}
+
+function extendHistory(previous: WorkerTimelinePage, latest: WorkerTimelinePage): WorkerTimelinePage {
+  // The server returns newest first. Only join history if the new oldest turn
+  // is already covered, so pagination cannot jump across an unseen interval.
+  if (!latest.has_more || latest.turns.length === 0) return latest;
+  const oldest = latest.turns[latest.turns.length - 1];
+  const anchor = previous.turns.findIndex((turn) => turn.agent_turn_id === oldest.agent_turn_id);
+  if (anchor < 0 || anchor === previous.turns.length - 1) return latest;
+  return {
+    ...previous,
+    turns: [...latest.turns, ...previous.turns.slice(anchor + 1)],
+  };
 }
 
 function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact: (artifactId: string) => void }) {

@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
-import type { TransientDisplayDelta, WorkerTimelineTurn } from "../../api/contracts";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TransientDisplayDelta, WorkerTimelinePage, WorkerTimelineTurn } from "../../api/contracts";
 import { WorkerTimeline } from "./WorkerTimeline";
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("WorkerTimeline", () => {
   it("shows Agent Markdown and keeps long safe Tool output collapsed", () => {
@@ -73,4 +75,100 @@ describe("WorkerTimeline", () => {
     expect(screen.getByLabelText("Live Worker activity")).toHaveTextContent("Transient overlay text");
     expect(screen.getByLabelText("Live Worker activity")).not.toHaveTextContent("Durable checkpoint text");
   });
+
+  it("retains the focused turn and its artifact as the latest twenty-turn window moves", async () => {
+    const fetchPage = vi.fn().mockResolvedValue(timelineResponse({ turns: [turn(1)], has_more: false }));
+    vi.stubGlobal("fetch", fetchPage);
+    const onArtifact = vi.fn();
+    const makeTimeline = (newest: number, oldest: number) => <WorkerTimeline
+      workerSessionId="session-1"
+      initialGroups={newestFirst(newest, oldest)}
+      initialCursor={`cursor-${oldest}`}
+      initialHasMore={true}
+      transient={[]}
+      onArtifact={onArtifact}
+    />;
+    const { rerender } = render(makeTimeline(21, 2));
+    const navigation = within(screen.getByRole("navigation", { name: "Conversation turns" }));
+    fireEvent.click(navigation.getAllByRole("button")[1]);
+    const focused = () => screen.getByRole("region", { name: "Agent turn turn-2" });
+    expect(focused()).toBeInTheDocument();
+
+    rerender(makeTimeline(22, 3));
+    expect(focused()).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Agent turn turn-22" })).not.toBeInTheDocument();
+    fireEvent.click(within(focused()).getByRole("button", { name: "Frozen report 2" }));
+    expect(onArtifact).toHaveBeenCalledWith("artifact-2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+    await navigation.findByRole("button", { name: /^Turn 1\s*Completed$/ });
+    expect(fetchPage).toHaveBeenCalledWith(
+      "/api/v1/views/worker_detail/session-1/timeline?before=cursor-2&limit=20",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(navigation.getByRole("button", { name: /^Turn 2\s*Completed$/ })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(navigation.getByRole("button", { name: "All turns" }));
+    const history = within(screen.getByLabelText("Durable Worker history"));
+    expect(history.getAllByRole("region")).toHaveLength(22);
+    expect(history.getAllByRole("region").map((region) => region.getAttribute("aria-label")))
+      .toEqual(Array.from({ length: 22 }, (_, index) => `Agent turn turn-${index + 1}`));
+
+    rerender(makeTimeline(23, 4));
+    expect(history.getAllByRole("region")).toHaveLength(23);
+    expect(history.getByRole("region", { name: "Agent turn turn-1" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Load older activity" })).not.toBeInTheDocument();
+  });
+
+  it("restarts pagination at the new boundary when the latest window skips ahead", async () => {
+    let finishEarlierPage!: (result: Response) => void;
+    const earlierPage = new Promise<Response>((resolve) => { finishEarlierPage = resolve; });
+    const fetchPage = vi.fn<typeof fetch>()
+      .mockReturnValueOnce(earlierPage)
+      .mockResolvedValueOnce(timelineResponse({ turns: newestFirst(23, 4), next_cursor: "cursor-4", has_more: true }));
+    vi.stubGlobal("fetch", fetchPage);
+    const makeTimeline = (newest: number, oldest: number) => <WorkerTimeline
+      workerSessionId="session-1"
+      initialGroups={newestFirst(newest, oldest)}
+      initialCursor={`cursor-${oldest}`}
+      initialHasMore={true}
+      transient={[]}
+      onArtifact={vi.fn()}
+    />;
+    const { rerender } = render(makeTimeline(21, 2));
+    fireEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+    const oldRequest = fetchPage.mock.calls[0][1]?.signal;
+
+    rerender(makeTimeline(43, 24));
+    expect(oldRequest?.aborted).toBe(true);
+    expect(screen.queryByRole("region", { name: "Agent turn turn-21" })).not.toBeInTheDocument();
+    await act(async () => finishEarlierPage(timelineResponse({ turns: [turn(1)], has_more: false })));
+    expect(screen.queryByRole("region", { name: "Agent turn turn-1" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+    expect(fetchPage.mock.calls[1][0]).toBe("/api/v1/views/worker_detail/session-1/timeline?before=cursor-24&limit=20");
+    await waitFor(() => expect(screen.getByRole("region", { name: "Agent turn turn-23" })).toBeInTheDocument());
+    expect(within(screen.getByLabelText("Durable Worker history")).getAllByRole("region")).toHaveLength(40);
+  });
 });
+
+function turn(index: number): WorkerTimelineTurn {
+  const started = new Date(Date.UTC(2026, 6, 25, 0, index)).toISOString();
+  return {
+    worker_run_id: `run-${index}`, agent_turn_id: `turn-${index}`, display_stream_id: `display-${index}`,
+    status: "completed", started_at: started, terminal_at: started, prompt: `Prompt ${index}`,
+    checkpoint_version: 1, checkpoint_complete: true, backfill_status: "online",
+    parts: [{
+      schema_version: "frontier.display_part.v1", part_id: `part-${index}`, part_type: "artifact",
+      part_revision: 1, ordinal: 0, lifecycle_status: "completed", critical: false,
+      payload: { artifact_id: `artifact-${index}`, label: `Frozen report ${index}` },
+      created_at: started, updated_at: started,
+    }],
+  };
+}
+
+function newestFirst(newest: number, oldest: number): WorkerTimelineTurn[] {
+  return Array.from({ length: newest - oldest + 1 }, (_, index) => turn(newest - index));
+}
+
+function timelineResponse(page: WorkerTimelinePage): Response {
+  return new Response(JSON.stringify(page), { status: 200 });
+}
