@@ -2561,19 +2561,71 @@ func readFileFrom(path string, offset int64) ([]byte, int64, error) {
 }
 
 func buildWorkspacePatch(ctx context.Context, sourceRoot, workingRoot string) ([]byte, error) {
-	command := exec.CommandContext(ctx, "git", "diff", "--no-index", "--binary",
-		"--src-prefix=a/", "--dst-prefix=b/", "--", sourceRoot, workingRoot)
+	// Both roots are absolute, server-owned paths. Compare them through private
+	// directory aliases beside the WorkingCopy, keeping the roots out of the diff.
+	view, err := os.MkdirTemp(filepath.Dir(workingRoot), ".patch-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(view)
+	if err := os.Symlink(sourceRoot, filepath.Join(view, "a")); err != nil {
+		return nil, err
+	}
+	if err := os.Symlink(workingRoot, filepath.Join(view, "b")); err != nil {
+		return nil, err
+	}
+	// Trailing slashes select the two directory trees instead of the symlinks.
+	command := exec.CommandContext(ctx, "git", "diff", "--no-index", "--binary", "--no-prefix",
+		"--no-ext-diff", "--no-textconv", "--no-color", "--", "a/", "b/")
+	command.Dir = view
 	var output bytes.Buffer
-	var stderr bytes.Buffer
 	command.Stdout = &output
-	command.Stderr = &stderr
-	err := command.Run()
+	err = command.Run()
 	if err == nil {
 		return nil, nil
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return output.Bytes(), nil
+	// --no-index also exits 1 without a diff when it cannot open an operand.
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && output.Len() != 0 {
+		return normalizeWorkspacePatchHeaders(output.Bytes()), nil
 	}
 	return nil, fmt.Errorf("compare WorkingCopy with source checkpoint")
+}
+
+// Git's no-index mode repeats the surviving operand for additions/deletions
+// and includes the operand directory in rename/copy metadata. Ordinary hunks
+// and binary data already have the correct bytes.
+func normalizeWorkspacePatchHeaders(patch []byte) []byte {
+	out := patch[:0]
+	for line := range bytes.Lines(patch) {
+		if names, ok := bytes.CutPrefix(line, []byte("diff --git ")); ok {
+			names = bytes.TrimSuffix(names, []byte{'\n'})
+			// Equal operands are byte-identical even with spaces or Git C quoting.
+			mid := len(names) / 2
+			if mid >= 2 && len(names)%2 == 1 && names[mid] == ' ' && bytes.Equal(names[:mid], names[mid+1:]) {
+				i := 0
+				if names[0] == '"' {
+					i++
+				}
+				names[i], names[mid+1+i] = 'a', 'b'
+			}
+		}
+		for _, header := range []string{"rename from ", "rename to ", "copy from ", "copy to "} {
+			name, ok := bytes.CutPrefix(line, []byte(header))
+			if !ok {
+				continue
+			}
+			i := len(header)
+			if len(name) > 0 && name[0] == '"' {
+				i++
+			}
+			if bytes.HasPrefix(line[i:], []byte("a/")) || bytes.HasPrefix(line[i:], []byte("b/")) {
+				out = append(out, line[:i]...)
+				line = line[i+2:]
+			}
+			break
+		}
+		out = append(out, line...)
+	}
+	return out
 }
