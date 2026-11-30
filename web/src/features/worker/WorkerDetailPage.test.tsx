@@ -125,20 +125,20 @@ describe("WorkerDetail", () => {
     try {
       renderWorker({ worker: worker({ artifacts: [] }), transient: [] });
 
-      const separator = screen.getByRole("separator", { name: "Resize artifact workbench" });
+      const separator = screen.getByRole("separator", { name: "Resize conversation panel" });
       expect(separator).toHaveAttribute("aria-orientation", "vertical");
-      expect(separator).toHaveAttribute("aria-valuemin", "360");
-      expect(separator).toHaveAttribute("aria-valuemax", "800");
-      expect(separator).toHaveAttribute("aria-valuenow", "600");
+      expect(separator).toHaveAttribute("aria-valuemin", "300");
+      expect(separator).toHaveAttribute("aria-valuemax", "540");
+      expect(separator).toHaveAttribute("aria-valuenow", "360");
 
       for (let index = 0; index < 30; index += 1) fireEvent.keyDown(separator, { key: "ArrowLeft" });
-      expect(separator).toHaveAttribute("aria-valuenow", "800");
+      expect(separator).toHaveAttribute("aria-valuenow", "540");
 
       fireEvent.keyDown(separator, { key: "ArrowRight" });
-      expect(separator).toHaveAttribute("aria-valuenow", "776");
+      expect(separator).toHaveAttribute("aria-valuenow", "516");
 
       for (let index = 0; index < 30; index += 1) fireEvent.keyDown(separator, { key: "ArrowRight" });
-      expect(separator).toHaveAttribute("aria-valuenow", "360");
+      expect(separator).toHaveAttribute("aria-valuenow", "300");
     } finally {
       viewport.mockRestore();
     }
@@ -150,22 +150,22 @@ describe("WorkerDetail", () => {
     const removeListener = vi.spyOn(window, "removeEventListener");
     try {
       const view = renderWorker({ worker: worker({ artifacts: [] }), transient: [] });
-      const separator = screen.getByRole("separator", { name: "Resize artifact workbench" });
+      const separator = screen.getByRole("separator", { name: "Resize conversation panel" });
       const page = screen.getByRole("main");
 
       for (let index = 0; index < 30; index += 1) fireEvent.keyDown(separator, { key: "ArrowLeft" });
-      expect(separator).toHaveAttribute("aria-valuenow", "800");
+      expect(separator).toHaveAttribute("aria-valuenow", "540");
 
       viewportWidth = 900;
       fireEvent(window, new Event("resize"));
-      expect(separator).toHaveAttribute("aria-valuemax", "420");
-      expect(separator).toHaveAttribute("aria-valuenow", "420");
-      expect(page).toHaveStyle({ "--workbench-width": "420px" });
+      expect(separator).toHaveAttribute("aria-valuemax", "300");
+      expect(separator).toHaveAttribute("aria-valuenow", "300");
+      expect(page).toHaveStyle({ "--workbench-width": "300px" });
 
       viewportWidth = 1400;
       fireEvent(window, new Event("resize"));
-      expect(separator).toHaveAttribute("aria-valuemax", "920");
-      expect(separator).toHaveAttribute("aria-valuenow", "420");
+      expect(separator).toHaveAttribute("aria-valuemax", "540");
+      expect(separator).toHaveAttribute("aria-valuenow", "300");
 
       view.unmount();
       expect(removeListener).toHaveBeenCalledWith("resize", expect.any(Function));

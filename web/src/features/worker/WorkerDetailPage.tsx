@@ -2,10 +2,13 @@ import {
   AlertCircle,
   Check,
   Clock3,
-  HeartPulse,
+  Activity,
+  ChevronLeft,
+  MessageSquare,
 } from "lucide-react";
-import type { ActionRef, ArtifactSummary, TransientDisplayDelta, WorkerDetailData } from "../../api/contracts";
+import type { ActionRef, ArtifactSummary, TransientDisplayDelta, WorkerDetailData, WorkerTimelineTurn } from "../../api/contracts";
 import {
+  GatewayCommandError,
   type CommandResult,
   type WorkerCommandRequest,
 } from "../../api/workerCommands";
@@ -33,10 +36,13 @@ import { WorkerTimeline } from "./WorkerTimeline";
 import { WorkerDiagnostics } from "./WorkerDiagnostics";
 import { DeliveryReviewFeedback } from "./DeliveryReviewFeedback";
 import { ArtifactWorkbench } from "./workbench/ArtifactWorkbench";
+import "./workerStudio.css";
 
-const minimumWorkbenchWidth = 360;
-const defaultWorkbenchWidth = 600;
+const minimumWorkbenchWidth = 300;
+const defaultWorkbenchWidth = 360;
 const workbenchResizeStep = 24;
+
+type StudioPane = "deliverables" | "conversation" | "rounds";
 
 type ReworkArtifactTarget = { artifactId: string; taskId: string; revision: number };
 
@@ -85,6 +91,31 @@ export function WorkerDetailPage({
     window.addEventListener("resize", resize);
     return () => window.removeEventListener("resize", resize);
   }, []);
+  const [pane, setPane] = useState<StudioPane>("deliverables");
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [conversationCollapsed, setConversationCollapsed] = useState(false);
+  const [roundHost, setRoundHost] = useState<HTMLDivElement | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const scope = `${worker.worker_session_id}:${viewEpoch ?? "initial"}`;
+  const [focusedRound, setFocusedRound] = useState<{ scope: string; round?: Pick<WorkerTimelineTurn, "worker_run_id" | "agent_turn_id"> }>();
+  const round = focusedRound?.scope === scope ? focusedRound.round : undefined;
+  const focusedRunId = round?.worker_run_id;
+  const [viewedArtifact, setViewedArtifact] = useState<{ scope: string; artifact?: ArtifactSummary }>();
+  const viewed = viewedArtifact?.scope === scope ? viewedArtifact.artifact : undefined;
+  const historical = Boolean((focusedRunId && focusedRunId !== worker.active_worker_run_id) ||
+    (viewed && ((worker.active_worker_run_id && viewed.worker_run_id !== worker.active_worker_run_id) ||
+      (viewed.task_id && worker.bound_task_id && viewed.task_id !== worker.bound_task_id))));
+  const selectArtifact = useCallback((artifact?: ArtifactSummary) => setViewedArtifact({ scope, artifact }), [scope]);
+  const selectRound = (round?: Pick<WorkerTimelineTurn, "worker_run_id" | "agent_turn_id">) => {
+    setFocusedRound({ scope, round });
+    setRequestedArtifact(undefined);
+    setPane("deliverables");
+  };
+  const openArtifact = (id: string) => {
+    selectArtifact(worker.artifacts.find((artifact) => artifact.artifact_id === id));
+    setRequestedArtifact(id);
+    setPane("deliverables");
+  };
   const [requestedArtifact, setRequestedArtifact] = useState<string>();
   const [reworkArtifact, setReworkArtifact] = useState<ReworkArtifactTarget>();
   const reworkEditor = useRef<HTMLTextAreaElement>(null);
@@ -95,7 +126,7 @@ export function WorkerDetailPage({
     action.expected_revision === worker.task_revision,
   );
   const canTargetRework = (artifact: ArtifactSummary) =>
-    mutationsEnabled && worker.task_status === "delivered" && Boolean(worker.active_worker_run_id) &&
+    !historical && mutationsEnabled && worker.task_status === "delivered" && Boolean(worker.active_worker_run_id) &&
     artifact.worker_run_id === worker.active_worker_run_id && artifact.task_id === worker.bound_task_id &&
     artifact.completeness === "complete" && !commandAuthority.taskDecisionMutationBlocked("rework") &&
     availableActions.some((action) => action.action === "task.rework" &&
@@ -136,109 +167,166 @@ export function WorkerDetailPage({
       maximumWorkbenchWidth(),
     ));
   };
+  const showReview = !historical && worker.task_status === "delivered" && Boolean(worker.bound_task_id && worker.task_revision);
   return (
-    <main className="worker-grid" data-layout="worker-focused" style={{ "--workbench-width": `${workbenchWidth}px` } as CSSProperties}>
-      <section className="worker-main">
-        <div className="worker-summary-band">
-          <div><StatusBadge label={humanStatus(worker.status)} tone={worker.status_tone} /><strong>{worker.workspace}</strong></div>
-          <div className="summary-metrics"><span><HeartPulse size={14} /> {worker.runtime_health}</span><span>{worker.runtime_recovery?.replacement_generation ? `Generation ${worker.runtime_recovery.failed_generation} → ${worker.runtime_recovery.replacement_generation}` : `Generation ${worker.runtime_generation}`}</span></div>
+    <main className="worker-grid worker-studio" data-layout="worker-focused" data-pane={pane}
+      data-rail-collapsed={railCollapsed} data-conversation-collapsed={conversationCollapsed}
+      style={{ "--workbench-width": `${workbenchWidth}px` } as CSSProperties}>
+      <nav className="studio-mobile-nav" aria-label="Worker views">
+        {([["deliverables", "交付产物"], ["conversation", "对话与过程"], ["rounds", "任务与轮次"]] as const).map(([id, label]) =>
+          <button type="button" key={id} aria-pressed={pane === id} onClick={() => setPane(id)}>{label}</button>)}
+      </nav>
+      <aside className="studio-round-rail" aria-label="任务与轮次">
+        <div className="studio-rail-heading">
+          <a href="/tasks" title="返回任务列表" aria-label="返回任务列表"><ChevronLeft size={16} /><span>任务交付</span></a>
+          <button className="icon-button studio-rail-toggle" type="button" aria-label={railCollapsed ? "展开轮次栏" : "收起轮次栏"} aria-expanded={!railCollapsed} onClick={() => setRailCollapsed(!railCollapsed)}><ChevronLeft size={15} /></button>
         </div>
-        <ExecutionStatus worker={worker} />
+        <div className="studio-round-host" ref={setRoundHost} />
+      </aside>
+      <section className="studio-stage">
+        <header className="studio-task-header">
+          <StudioTaskTitle key={scope + worker.bound_task_id} worker={worker} />
+          <div className="studio-header-actions">
+            <StatusBadge label={worker.task_status_label ?? (worker.task_status ? humanStatus(canonicalTaskStatus(worker.task_status) ?? worker.task_status) : humanStatus(worker.status))} tone={worker.task_status === "completed" ? "success" : worker.status_tone} />
+            <details className="studio-diagnostics" onToggle={(event) => setDiagnosticsOpen(event.currentTarget.open)}>
+              <summary><Activity size={15} /> 运行诊断</summary>
+              <div className="studio-diagnostics-drawer">
+                <ExecutionStatus worker={worker} />
+                <dl className="metadata-list"><div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div><div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div><div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div><div><dt>Runtime</dt><dd>{worker.runtime_health} · Generation {worker.runtime_generation}</dd></div></dl>
+                {diagnosticsOpen ? <WorkerDiagnostics sessionId={worker.worker_session_id}
+                  runId={round?.worker_run_id ?? worker.active_worker_run_id}
+                  turnId={round?.agent_turn_id ?? (worker.active_worker_run_id ? worker.active_agent_turn_id : undefined)} /> : null}
+              </div>
+            </details>
+            {conversationCollapsed ? <button className="secondary-button studio-show-conversation" type="button" onClick={() => setConversationCollapsed(false)}><MessageSquare size={15} /> 对话</button> : null}
+          </div>
+        </header>
         <RuntimeRecoveryStatus worker={worker} />
+        <div className="studio-stage-scroll">
+          <ArtifactWorkbench
+            key={`${scope}:${focusedRunId ?? "all"}`}
+            artifacts={worker.artifacts}
+            focusedRunId={focusedRunId}
+            requestedArtifact={requestedArtifact}
+            onRequestedArtifactHandled={clearRequestedArtifact}
+            onSelectionChange={selectArtifact}
+            canTargetRework={canTargetRework}
+            onTargetRework={focusRework}
+            review={showReview ? <DeliveryReviewFeedback
+              key={`${worker.bound_task_id}:${worker.task_revision}`}
+              taskId={worker.bound_task_id!}
+              taskRevision={worker.task_revision!}
+            /> : undefined}
+          />
+        </div>
+        {historical || worker.task_status === "completed" || (worker.task_status === "delivered" && !hasReviewAction)
+          ? <div className="studio-readonly" role="status">
+            {historical ? "历史交付 · 只读" : worker.task_status === "completed" ? "交付已验收 · 归档只读" : "当前交付 · 只读"}
+          </div> : null}
+        {hasReviewAction ? <section className="studio-decision" hidden={historical} aria-label="Delivery review">
+          <span className="studio-revision">Task revision {worker.task_revision}</span>
+          <ReviewActions
+            key={`review-actions-${worker.worker_session_id}-${worker.bound_task_id ?? "none"}-${commandAuthority.taskDecisionAuthorityKey}`}
+            worker={worker}
+            availableActions={availableActions}
+            mutationBlocked={(action) => historical || commandAuthority.taskDecisionMutationBlocked(action)}
+            retryBlocked={(attempt) => historical || commandAuthority.taskDecisionRetryBlocked(attempt)}
+            reworkArtifact={targetedArtifact}
+            reworkEditor={reworkEditor}
+            onClearTarget={() => setReworkArtifact(undefined)}
+            onStale={onStale}
+            onCommand={commandAuthority.executeTaskCommand}
+            onRetryCommand={commandAuthority.executeTaskCommand}
+          />
+        </section> : null}
+      </section>
+      <button type="button" role="separator" className="workbench-divider"
+        aria-label="Resize conversation panel" aria-orientation="vertical"
+        aria-valuemin={minimumWorkbenchWidth} aria-valuemax={workbenchMaximum} aria-valuenow={workbenchWidth}
+        title="Drag or use arrow keys to resize the conversation panel"
+        onPointerDown={startResize} onKeyDown={resizeWithKeyboard}
+      />
+      <section className="worker-main studio-conversation">
+        <header className="studio-conversation-heading">
+          <strong><MessageSquare size={16} /> 对话与过程</strong>
+          <button type="button" className="studio-hide-conversation" onClick={() => setConversationCollapsed(true)}>收起</button>
+        </header>
         <div className="worker-execution-scroll" data-region="worker-execution">
           <WorkerTimeline
-            key={`${worker.worker_session_id}:${viewEpoch ?? "initial"}`}
+            key={scope}
             workerSessionId={worker.worker_session_id}
             initialGroups={worker.timeline_groups ?? []}
             initialCursor={worker.timeline_cursor}
             initialHasMore={worker.timeline_has_more ?? false}
             transient={transient}
-            onArtifact={setRequestedArtifact}
+            navigationHost={roundHost}
+            onRound={selectRound}
+            onArtifact={openArtifact}
+          />
+          {!historical && worker.waiting_user ? <WaitingUser worker={worker} /> : null}
+          <div hidden={historical}><ApprovalControls
+            approvals={worker.approvals}
+            target={commandTarget}
+            availableActions={availableActions}
+            authorityGeneration={commandAuthority.approvalAuthorityGeneration}
+            mutationBlocked={commandAuthority.approvalMutationBlocked}
+            retryBlocked={commandAuthority.approvalRetryBlocked}
+            onCommand={commandAuthority.executeApprovalCommand}
+            onRetryCommand={commandAuthority.executeApprovalCommand}
+          /></div>
+        </div>
+        <div className="studio-composer" hidden={historical}>
+          <WorkerCommandComposer
+            target={commandTarget}
+            taskContinuationTarget={taskContinuationTarget}
+            availableActions={availableActions}
+            pendingCount={pendingCommands.length}
+            mutationBlocked={commandAuthority.composerMutationBlocked}
+            retryBlocked={commandAuthority.composerRetryBlocked}
+            authorityGeneration={commandAuthority.composerAuthorityGeneration}
+            onCommand={commandAuthority.executeWorkerCommand}
+            onTaskContinue={commandAuthority.executeTaskContinuation}
+            onStale={onStale}
           />
         </div>
-        <WorkerCommandComposer
-          target={commandTarget}
-          taskContinuationTarget={taskContinuationTarget}
-          availableActions={availableActions}
-          pendingCount={pendingCommands.length}
-          mutationBlocked={commandAuthority.composerMutationBlocked}
-          retryBlocked={commandAuthority.composerRetryBlocked}
-          authorityGeneration={commandAuthority.composerAuthorityGeneration}
-          onCommand={commandAuthority.executeWorkerCommand}
-          onTaskContinue={commandAuthority.executeTaskContinuation}
-          onStale={onStale}
-        />
       </section>
-      <button
-        type="button"
-        role="separator"
-        className="workbench-divider"
-        aria-label="Resize artifact workbench"
-        aria-orientation="vertical"
-        aria-valuemin={minimumWorkbenchWidth}
-        aria-valuemax={workbenchMaximum}
-        aria-valuenow={workbenchWidth}
-        title="Drag or use arrow keys to resize artifact workbench"
-        onPointerDown={startResize}
-        onKeyDown={resizeWithKeyboard}
-      />
-      <aside className="worker-side">
-        {hasReviewAction ? <section className="side-section delivery-review" aria-labelledby="delivery-review-heading">
-          <h2 id="delivery-review-heading">Delivery review</h2>
-          <p className="muted">Task revision {worker.task_revision}</p>
-          {worker.bound_task_id && worker.task_revision ? (
-            <DeliveryReviewFeedback
-              key={`${worker.bound_task_id}:${worker.task_revision}`}
-              taskId={worker.bound_task_id}
-              taskRevision={worker.task_revision}
-            />
-          ) : null}
-          <ReviewActions
-            key={`review-actions-${worker.worker_session_id}-${worker.bound_task_id ?? "none"}-${
-              commandAuthority.taskDecisionAuthorityKey
-            }`}
-            worker={worker}
-            availableActions={availableActions}
-            mutationBlocked={commandAuthority.taskDecisionMutationBlocked}
-            retryBlocked={commandAuthority.taskDecisionRetryBlocked}
-            reworkArtifact={targetedArtifact}
-            reworkEditor={reworkEditor}
-            onClearTarget={() => setReworkArtifact(undefined)}
-            onCommand={commandAuthority.executeTaskCommand}
-            onRetryCommand={commandAuthority.executeTaskCommand}
-          />
-        </section> : null}
-        <ArtifactWorkbench
-          key={worker.worker_session_id}
-          artifacts={worker.artifacts}
-          requestedArtifact={requestedArtifact}
-          onRequestedArtifactHandled={clearRequestedArtifact}
-          canTargetRework={canTargetRework}
-          onTargetRework={focusRework}
-        />
-        {worker.waiting_user ? <WaitingUser worker={worker} /> : null}
-        <ApprovalControls
-          approvals={worker.approvals}
-          target={commandTarget}
-          availableActions={availableActions}
-          authorityGeneration={commandAuthority.approvalAuthorityGeneration}
-          mutationBlocked={commandAuthority.approvalMutationBlocked}
-          retryBlocked={commandAuthority.approvalRetryBlocked}
-          onCommand={commandAuthority.executeApprovalCommand}
-          onRetryCommand={commandAuthority.executeApprovalCommand}
-        />
-        <section className="side-section metadata-section">
-          <h2>Runtime</h2>
-          <dl className="metadata-list"><div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div><div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div><div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div></dl>
-        </section>
-        <WorkerDiagnostics sessionId={worker.worker_session_id} runId={worker.active_worker_run_id} turnId={worker.active_worker_run_id ? worker.active_agent_turn_id : undefined} />
-      </aside>
     </main>
   );
 }
 
+function StudioTaskTitle({ worker }: { worker: WorkerDetailData }) {
+  const taskId = worker.bound_task_id;
+  const [title, setTitle] = useState<string>();
+  useEffect(() => {
+    if (!taskId) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch(`/api/v1/views/task_summary/${encodeURIComponent(taskId)}`, { signal: controller.signal, headers: { Accept: "application/json" } });
+        if (!response.ok) return;
+        const view = await response.json();
+        if (!controller.signal.aborted && view.view_type === "task_summary" && view.view_id === taskId &&
+          view.data?.task_id === taskId && typeof view.data.title === "string" && view.data.title.trim()) {
+          setTitle(view.data.title);
+        }
+      } catch {
+        // The Session heading remains available if the Task projection cannot be read.
+      }
+    })();
+    return () => controller.abort();
+  }, [taskId]);
+  const firstTurn = worker.timeline_has_more ? undefined : worker.timeline_groups?.at(-1);
+  const firstArtifact = worker.artifacts.find((artifact) => taskId && artifact.task_id === taskId);
+  const prompt = firstTurn && (!firstArtifact || firstTurn.worker_run_id === firstArtifact.worker_run_id) ? firstTurn.prompt : undefined;
+  return <div className="studio-task-title">
+    <small>{worker.workspace}</small>
+    <h1>{title ?? (taskId ? "交付工作台" : "Worker 会话")}</h1>
+    {prompt ? <p title={prompt}>{prompt}</p> : null}
+  </div>;
+}
+
 function maximumWorkbenchWidth(): number {
-  return Math.max(minimumWorkbenchWidth, window.innerWidth - 480);
+  return Math.max(minimumWorkbenchWidth, Math.min(540, window.innerWidth - 618));
 }
 
 function clampWorkbenchWidth(width: number, maximum: number): number {
@@ -253,6 +341,7 @@ function ReviewActions({
   reworkArtifact,
   reworkEditor,
   onClearTarget,
+  onStale,
   onCommand,
   onRetryCommand,
 }: {
@@ -263,11 +352,13 @@ function ReviewActions({
   reworkArtifact?: ArtifactSummary;
   reworkEditor: React.RefObject<HTMLTextAreaElement | null>;
   onClearTarget: () => void;
+  onStale: () => Promise<void>;
   onCommand: (attempt: UnknownTaskDeliveryAttempt) => Promise<CommandResult>;
   onRetryCommand: (attempt: UnknownTaskDeliveryAttempt) => Promise<CommandResult>;
 }) {
   const [message, setMessage] = useState("");
   const [feedback, setFeedback] = useState<string>();
+  const [stale, setStale] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [attempt, setAttempt] = useState<UnknownTaskDeliveryAttempt>();
   const [deliveryUnknown, setDeliveryUnknown] = useState(false);
@@ -279,6 +370,7 @@ function ReviewActions({
     const request = deliveryAttempt.request;
     setSubmitting(true);
     setFeedback(undefined);
+    setStale(false);
     try {
       await (retry ? onRetryCommand : onCommand)(deliveryAttempt);
       setDeliveryUnknown(false);
@@ -290,6 +382,7 @@ function ReviewActions({
       }
     } catch (cause) {
       setFeedback(cause instanceof Error ? cause.message : "Task command failed.");
+      setStale(cause instanceof GatewayCommandError && cause.code === "stale_target");
       if (isUnknownDelivery(cause)) {
         setDeliveryUnknown(true);
       } else if (cause instanceof CommandAuthoritySupersededError) {
@@ -341,7 +434,11 @@ function ReviewActions({
       {canRework ? <button className="secondary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("rework") || !message.trim()} onClick={() => begin("rework")}>Request changes</button> : null}
       {canAccept ? <button className="primary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("accept")} onClick={() => begin("accept")}><Check size={16} /> Accept</button> : null}
     </div>
-    {feedback ? <p className="review-feedback" role="status">{feedback}</p> : null}
+    {feedback ? <p className="review-feedback" role={stale ? "alert" : "status"}>{feedback}
+      {stale ? <button type="button" className="secondary-button" onClick={() => {
+        void onStale().catch(() => setFeedback("Unable to refresh the delivery."));
+      }}>刷新交付</button> : null}
+    </p> : null}
     {attempt ? <div className="review-actions">
       <button
         type="button"
