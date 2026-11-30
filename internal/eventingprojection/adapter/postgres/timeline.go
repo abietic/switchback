@@ -76,6 +76,13 @@ LIMIT $6`,
 		); err != nil {
 			return projectionapp.WorkerTimelinePage{}, fmt.Errorf("scan Worker timeline page: %w", err)
 		}
+		turn.StartedAt = turn.StartedAt.UTC()
+		if turn.TerminalAt != nil {
+			*turn.TerminalAt = turn.TerminalAt.UTC()
+		}
+		if turn.LatestCheckpointedAt != nil {
+			*turn.LatestCheckpointedAt = turn.LatestCheckpointedAt.UTC()
+		}
 		prompt, err := contractsv1.DecodeTurnPromptContent(content)
 		if err != nil {
 			return projectionapp.WorkerTimelinePage{}, fmt.Errorf("decode Worker timeline prompt: %w", err)
