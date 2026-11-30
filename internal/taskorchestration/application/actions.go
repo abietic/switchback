@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 )
 
 type TaskContinuationInteraction string
@@ -53,6 +55,8 @@ type ContinuedTask struct {
 }
 
 type ReworkTaskCommand struct {
+	WorkspaceID          string
+	TargetArtifactID     string
 	Actor                Actor
 	TaskID               string
 	ExpectedTaskRevision uint64
@@ -215,14 +219,23 @@ func (service TaskActionService) Rework(ctx context.Context, command ReworkTaskC
 	if strings.TrimSpace(command.Message) == "" || strings.ContainsRune(command.Message, '\x00') {
 		return ReworkedTask{}, fmt.Errorf("Task rework message is required")
 	}
+	if command.TargetArtifactID != "" {
+		if err := contractsv1.ValidateArtifactID(command.TargetArtifactID); err != nil {
+			return ReworkedTask{}, err
+		}
+		if !canonical(command.WorkspaceID) {
+			return ReworkedTask{}, fmt.Errorf("targeted rework requires deployment Workspace")
+		}
+	}
 	requestDigest, err := canonicalDigest(struct {
 		Actor                Actor  `json:"actor"`
 		TaskID               string `json:"task_id"`
 		ExpectedTaskRevision uint64 `json:"expected_task_revision"`
 		Message              string `json:"message"`
+		TargetArtifactID     string `json:"target_artifact_id,omitempty"`
 	}{
 		Actor: command.Actor, TaskID: command.TaskID,
-		ExpectedTaskRevision: command.ExpectedTaskRevision, Message: command.Message,
+		ExpectedTaskRevision: command.ExpectedTaskRevision, Message: command.Message, TargetArtifactID: command.TargetArtifactID,
 	})
 	if err != nil {
 		return ReworkedTask{}, err

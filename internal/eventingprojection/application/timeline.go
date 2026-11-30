@@ -8,22 +8,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 )
 
 type WorkerTimelineTurn struct {
-	WorkerRunID          string        `json:"worker_run_id"`
-	AgentTurnID          string        `json:"agent_turn_id"`
-	DisplayStreamID      string        `json:"display_stream_id"`
-	Status               string        `json:"status"`
-	StartedAt            time.Time     `json:"started_at"`
-	TerminalAt           *time.Time    `json:"terminal_at,omitempty"`
-	Prompt               string        `json:"prompt"`
-	CheckpointVersion    uint64        `json:"checkpoint_version"`
-	CheckpointComplete   bool          `json:"checkpoint_complete"`
-	BackfillStatus       string        `json:"backfill_status"`
-	Parts                []DisplayPart `json:"parts"`
-	LatestCheckpointedAt *time.Time    `json:"latest_checkpointed_at,omitempty"`
-	ProjectionLagMillis  int64         `json:"projection_lag_millis,omitempty"`
+	ReworkTarget         *contractsv1.ReworkTarget `json:"rework_target,omitempty"`
+	WorkerRunID          string                    `json:"worker_run_id"`
+	AgentTurnID          string                    `json:"agent_turn_id"`
+	DisplayStreamID      string                    `json:"display_stream_id"`
+	Status               string                    `json:"status"`
+	StartedAt            time.Time                 `json:"started_at"`
+	TerminalAt           *time.Time                `json:"terminal_at,omitempty"`
+	Prompt               string                    `json:"prompt"`
+	CheckpointVersion    uint64                    `json:"checkpoint_version"`
+	CheckpointComplete   bool                      `json:"checkpoint_complete"`
+	BackfillStatus       string                    `json:"backfill_status"`
+	Parts                []DisplayPart             `json:"parts"`
+	LatestCheckpointedAt *time.Time                `json:"latest_checkpointed_at,omitempty"`
+	ProjectionLagMillis  int64                     `json:"projection_lag_millis,omitempty"`
 }
 
 type WorkerTimelinePage struct {

@@ -17,6 +17,7 @@ import (
 const maxCommandBodyBytes = 1 << 20
 
 var (
+	ErrInvalidTaskCommand   = errors.New("invalid Task command")
 	ErrStaleTarget          = errors.New("command target is stale")
 	ErrTargetUnavailable    = errors.New("command target is unavailable")
 	ErrCommandUnsupported   = errors.New("command is unsupported")
@@ -38,6 +39,7 @@ type CommandResult struct {
 
 type TaskCommand struct {
 	Type                    string
+	TargetArtifactID        string
 	Actor                   FixedActor
 	TaskID                  string
 	ExpectedTaskRevision    uint64
@@ -312,7 +314,7 @@ func (handler *commandHandler) taskCommand(response http.ResponseWriter, request
 		return
 	}
 	result, err := handler.commands.ExecuteTaskCommand(request.Context(), TaskCommand{
-		Type: action, Actor: handler.actor, TaskID: request.PathValue("task_id"),
+		Type: action, Actor: handler.actor, TaskID: request.PathValue("task_id"), TargetArtifactID: string(input.TargetArtifactID),
 		ExpectedTaskRevision: input.ExpectedTaskRevision,
 		WorkerSessionID:      input.WorkerSessionID, ExpectedSessionRevision: input.ExpectedSessionRevision,
 		WorkerRunID: input.WorkerRunID, ExpectedRunRevision: input.ExpectedRunRevision,
@@ -352,6 +354,8 @@ func (handler *commandHandler) sessionCommand(response http.ResponseWriter, requ
 func (handler *commandHandler) writeResult(response http.ResponseWriter, result CommandResult, err error) {
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrInvalidTaskCommand):
+			writeCommandError(response, http.StatusBadRequest, "invalid_request", "")
 		case errors.Is(err, ErrStaleTarget):
 			writeCommandError(response, http.StatusConflict, "stale_target", result.ViewRef)
 		case errors.Is(err, ErrTargetUnavailable):
@@ -372,21 +376,40 @@ func (handler *commandHandler) writeResult(response http.ResponseWriter, result 
 	writeJSON(response, http.StatusAccepted, result)
 }
 
+// UnmarshalJSON runs only for a present field, including an explicit null.
+type targetArtifactID string
+
+func (id *targetArtifactID) UnmarshalJSON(raw []byte) error {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	if err := contractsv1.ValidateArtifactID(value); err != nil {
+		return err
+	}
+	*id = targetArtifactID(value)
+	return nil
+}
+
 type taskCommandInput struct {
-	SchemaVersion           string `json:"schema_version"`
-	IdempotencyKey          string `json:"idempotency_key"`
-	ExpectedTaskRevision    uint64 `json:"expected_task_revision"`
-	WorkerSessionID         string `json:"worker_session_id,omitempty"`
-	ExpectedSessionRevision uint64 `json:"expected_session_revision,omitempty"`
-	WorkerRunID             string `json:"worker_run_id,omitempty"`
-	ExpectedRunRevision     uint64 `json:"expected_run_revision,omitempty"`
-	AgentTurnID             string `json:"agent_turn_id,omitempty"`
-	ExpectedTurnRevision    uint64 `json:"expected_turn_revision,omitempty"`
-	InteractionKind         string `json:"interaction_kind,omitempty"`
-	Message                 string `json:"message,omitempty"`
+	TargetArtifactID        targetArtifactID `json:"target_artifact_id,omitempty"`
+	SchemaVersion           string           `json:"schema_version"`
+	IdempotencyKey          string           `json:"idempotency_key"`
+	ExpectedTaskRevision    uint64           `json:"expected_task_revision"`
+	WorkerSessionID         string           `json:"worker_session_id,omitempty"`
+	ExpectedSessionRevision uint64           `json:"expected_session_revision,omitempty"`
+	WorkerRunID             string           `json:"worker_run_id,omitempty"`
+	ExpectedRunRevision     uint64           `json:"expected_run_revision,omitempty"`
+	AgentTurnID             string           `json:"agent_turn_id,omitempty"`
+	ExpectedTurnRevision    uint64           `json:"expected_turn_revision,omitempty"`
+	InteractionKind         string           `json:"interaction_kind,omitempty"`
+	Message                 string           `json:"message,omitempty"`
 }
 
 func (input taskCommandInput) Validate(action string) error {
+	if action != "rework" && input.TargetArtifactID != "" || action == "rework" && strings.TrimSpace(input.Message) == "" {
+		return fmt.Errorf("invalid Task rework input")
+	}
 	if !canonical(input.IdempotencyKey) ||
 		input.ExpectedTaskRevision == 0 || strings.ContainsAny(input.Message, "\x00") {
 		return fmt.Errorf("invalid Task command")

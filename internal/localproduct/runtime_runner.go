@@ -1361,14 +1361,13 @@ func (runner *runtimeRunner) superviseDeliveredTurn(
 	if turn.AgentSessionID != live.agentSessionID {
 		return fmt.Errorf("delivered AgentTurn AgentSession differs from live Runtime")
 	}
-	prompt := turnText(turn.Content)
-	if prompt == "" {
-		return fmt.Errorf("delivered AgentTurn content is empty")
+	payload, err := turnStartPayload(turn.Content)
+	if err != nil {
+		return fmt.Errorf("prepare AgentTurn start: %w", err)
 	}
 	display := runner.startDisplayStream(ctx, turn)
-	payload, _ := json.Marshal(map[string]string{"prompt": prompt})
 	messageID := "start-" + turn.AgentTurnID
-	err := runner.hub.Send(ctx, workerapp.WorkerControlCommand{Envelope: contractsv1.RuntimeControlEnvelope{
+	err = runner.hub.Send(ctx, workerapp.WorkerControlCommand{Envelope: contractsv1.RuntimeControlEnvelope{
 		SchemaVersion: contractsv1.RuntimeControlSchemaVersion, MessageID: messageID, Kind: "command",
 		WorkerSessionID:   contractsv1.WorkerSessionID(turn.WorkerSessionID),
 		WorkerRunID:       contractsv1.WorkerRunID(turn.WorkerRunID),
@@ -2066,14 +2065,16 @@ func taskPrompt(spec contractsv1.TaskSpec) string {
 	return strings.TrimSpace(builder.String())
 }
 
-func turnText(content json.RawMessage) string {
-	var value struct {
-		Text string `json:"text"`
+func turnStartPayload(raw json.RawMessage) (json.RawMessage, error) {
+	content, err := contractsv1.DecodeTurnPromptContent(raw)
+	if err != nil {
+		return nil, err
 	}
-	if json.Unmarshal(content, &value) != nil {
-		return ""
+	prompt, err := content.WorkerPrompt()
+	if err != nil {
+		return nil, err
 	}
-	return strings.TrimSpace(value.Text)
+	return json.Marshal(map[string]string{"prompt": prompt})
 }
 
 func waitWorkerEvent(

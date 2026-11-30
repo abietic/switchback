@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 	projectionapp "github.com/abietic/switchback/internal/eventingprojection/application"
 )
 
@@ -75,11 +76,11 @@ LIMIT $6`,
 		); err != nil {
 			return projectionapp.WorkerTimelinePage{}, fmt.Errorf("scan Worker timeline page: %w", err)
 		}
-		var prompt struct {
-			Text string `json:"text"`
+		prompt, err := contractsv1.DecodeTurnPromptContent(content)
+		if err != nil {
+			return projectionapp.WorkerTimelinePage{}, fmt.Errorf("decode Worker timeline prompt: %w", err)
 		}
-		_ = json.Unmarshal(content, &prompt)
-		turn.Prompt = prompt.Text
+		turn.Prompt, turn.ReworkTarget = prompt.Text, prompt.ReworkTarget
 		turn.Parts = []projectionapp.DisplayPart{}
 		if len(checkpointBytes) > 0 {
 			checkpoint, err := projectionapp.DecodeCheckpoint(checkpointBytes)
