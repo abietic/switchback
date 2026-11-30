@@ -34,7 +34,6 @@ import {
 } from "./useWorkerCommandAuthority";
 import { WorkerTimeline } from "./WorkerTimeline";
 import { WorkerDiagnostics } from "./WorkerDiagnostics";
-import { DeliveryReviewFeedback } from "./DeliveryReviewFeedback";
 import { ArtifactWorkbench } from "./workbench/ArtifactWorkbench";
 import "./workerStudio.css";
 
@@ -167,7 +166,6 @@ export function WorkerDetailPage({
       maximumWorkbenchWidth(),
     ));
   };
-  const showReview = !historical && worker.task_status === "delivered" && Boolean(worker.bound_task_id && worker.task_revision);
   return (
     <main className="worker-grid worker-studio" data-layout="worker-focused" data-pane={pane}
       data-rail-collapsed={railCollapsed} data-conversation-collapsed={conversationCollapsed}
@@ -212,11 +210,6 @@ export function WorkerDetailPage({
             onSelectionChange={selectArtifact}
             canTargetRework={canTargetRework}
             onTargetRework={focusRework}
-            review={showReview ? <DeliveryReviewFeedback
-              key={`${worker.bound_task_id}:${worker.task_revision}`}
-              taskId={worker.bound_task_id!}
-              taskRevision={worker.task_revision!}
-            /> : undefined}
           />
         </div>
         {historical || worker.task_status === "completed" || (worker.task_status === "delivered" && !hasReviewAction)
@@ -402,9 +395,8 @@ function ReviewActions({
       action,
       expectedTaskRevision: target.revision,
       idempotencyKey: newTaskIdempotencyKey(),
-      message: action === "rework"
-        ? reworkArtifact ? `${message.trim()}\n\nArtifact: ${reworkArtifact.artifact_id}` : message.trim()
-        : undefined,
+      ...(action === "rework" ? { message: reworkArtifact ? message : message.trim() } : {}),
+      ...(action === "rework" && reworkArtifact ? { targetArtifactId: reworkArtifact.artifact_id } : {}),
     };
     const deliveryAttempt = { request, workerSessionId: worker.worker_session_id };
     setAttempt(deliveryAttempt);

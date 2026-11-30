@@ -1,62 +1,87 @@
 import { useEffect, useState } from "react";
 import { BadgeCheck, ShieldAlert, ShieldCheck } from "lucide-react";
+import { requireArray, requireRecord, type ArtifactSummary } from "../../api/contracts";
+import { isCanonicalIdentity, isPositiveSafeInteger } from "../../api/contractPrimitives";
+
+type FrozenArtifact = Pick<ArtifactSummary, "artifact_id" | "task_id" | "worker_run_id" | "checksum">;
 
 interface Receipt {
-  reviewer: "argus";
   verdict: "passed" | "rework_required";
   findings: { code: string; summary: string }[];
 }
 
-interface CurrentReview {
-  task_revision: number;
-  review: Receipt | null;
+function readReceipt(value: unknown, artifactId: string, runId: string, checksum: string): Receipt {
+  const receipt = requireRecord(value, "Argus receipt");
+  if (receipt.schema_version !== "gateway.delivery_review.v1" || receipt.reviewer !== "argus" ||
+    receipt.artifact_id !== artifactId || receipt.worker_run_id !== runId ||
+    typeof receipt.artifact_sha256 !== "string" || `sha256:${receipt.artifact_sha256}` !== checksum ||
+    !isPositiveSafeInteger(receipt.expected_task_revision) || !isCanonicalIdentity(receipt.review_run_id) ||
+    typeof receipt.review_result_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(receipt.review_result_sha256) ||
+    typeof receipt.recorded_at !== "string" || !Number.isFinite(Date.parse(receipt.recorded_at)) ||
+    (receipt.verdict !== "passed" && receipt.verdict !== "rework_required")) {
+    throw new Error("Invalid Argus receipt");
+  }
+  const findings = requireArray(receipt.findings, "Argus findings").map((item) => {
+    const finding = requireRecord(item, "Argus finding");
+    if (!isCanonicalIdentity(finding.code) || typeof finding.summary !== "string" || !finding.summary.trim()) {
+      throw new Error("Invalid Argus finding");
+    }
+    return { code: finding.code, summary: finding.summary };
+  });
+  if (findings.length > 20 || (receipt.verdict === "passed") !== (findings.length === 0)) {
+    throw new Error("Invalid Argus verdict");
+  }
+  return { verdict: receipt.verdict, findings };
 }
 
-export function DeliveryReviewFeedback({ taskId, taskRevision }: { taskId: string; taskRevision: number }) {
-  const [attempt, setAttempt] = useState(0);
-  const [receipt, setReceipt] = useState<Receipt | null>(null);
-  const [message, setMessage] = useState("Checking Argus review…");
+export function DeliveryReviewFeedback({ artifact }: { artifact?: FrozenArtifact }) {
+  if (!artifact?.task_id) return null;
+  const { task_id: taskId, artifact_id: artifactId, worker_run_id: runId, checksum } = artifact;
+  return <FrozenReceipt key={JSON.stringify([taskId, artifactId, runId, checksum])}
+    taskId={taskId} artifactId={artifactId} runId={runId} checksum={checksum} />;
+}
 
+function FrozenReceipt({ taskId, artifactId, runId, checksum }: {
+  taskId: string; artifactId: string; runId: string; checksum: string;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const [review, setReview] = useState<Receipt | "loading" | "empty" | "error">("loading");
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
       try {
-        const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/delivery-review`, {
+        const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/delivery-review`, {
           signal: controller.signal,
           cache: "no-store",
         });
-        if (!response.ok) throw new Error("Unable to read review");
-        const result = await response.json() as CurrentReview;
-        if (controller.signal.aborted) return;
-        if (result.task_revision !== taskRevision) {
-          setMessage("The delivery changed. Refresh its review actions before accepting.");
+        if (response.status === 404) {
+          const error = requireRecord(await response.json(), "Argus response");
+          if (error.code !== "target_unavailable") throw new Error("Unexpected Argus response");
+          if (!controller.signal.aborted) setReview("empty");
           return;
         }
-        if (result.review !== null && (result.review?.reviewer !== "argus" ||
-          !["passed", "rework_required"].includes(result.review.verdict) ||
-          !Array.isArray(result.review.findings) ||
-          result.review.findings.some((finding) => typeof finding?.code !== "string" || typeof finding.summary !== "string"))) {
-          throw new Error("Invalid review receipt");
-        }
-        setReceipt(result.review);
-        setMessage(result.review ? "" : "No Argus review recorded for this report.");
+        if (!response.ok) throw new Error("Unable to read review");
+        const receipt = readReceipt(await response.json(), artifactId, runId, checksum);
+        if (!controller.signal.aborted) setReview(receipt);
       } catch {
-        if (!controller.signal.aborted) setMessage("Unable to read the Argus review.");
+        if (!controller.signal.aborted) setReview("error");
       }
     })();
     return () => controller.abort();
-  }, [attempt, taskId, taskRevision]);
+  }, [attempt, taskId, artifactId, runId, checksum]);
 
-  return <section className="studio-review" data-verdict={receipt?.verdict ?? "pending"} aria-label="Argus 审核">
+  const receipt = typeof review === "object" ? review : undefined;
+  return <section className="studio-review" data-verdict={typeof review === "string" ? review : review.verdict} aria-label="Argus 审核">
     <header><div>
       {receipt?.verdict === "rework_required" ? <ShieldAlert size={18} /> : receipt ? <BadgeCheck size={18} /> : <ShieldCheck size={18} />}
       <strong>Argus 独立审核</strong>
-    </div><button className="secondary-button" type="button" aria-label="Check Argus review" onClick={() => {
-      setReceipt(null);
-      setMessage("Checking Argus review…");
+    </div><button className="secondary-button" type="button" aria-label="Check Argus review" disabled={review === "loading"} onClick={() => {
+      setReview("loading");
       setAttempt((value) => value + 1);
     }}>重新校验</button></header>
-    {message ? <p role="status">{message}</p> : null}
+    {review === "loading" ? <p role="status">Checking Argus review…</p> : null}
+    {review === "empty" ? <p role="status">No Argus review recorded for this artifact.</p> : null}
+    {review === "error" ? <p role="alert">Unable to read the Argus review.</p> : null}
     {receipt ? <>
       <p role="status">{receipt.verdict === "passed" ? "Argus review passed." : "Argus requested rework."}</p>
       {receipt.findings.length ? <ul>

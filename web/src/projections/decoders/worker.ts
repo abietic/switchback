@@ -6,6 +6,7 @@ import {
   type StatusTone,
   type WorkerDetailData,
   type WorkerTimelineTurn,
+  readReworkTarget,
   requireArray,
   requireBoolean,
   requireNonNegativeInteger,
@@ -408,7 +409,9 @@ function parseTimelineTurn(value: unknown): WorkerTimelineTurn {
     "projection_lag_millis",
     (item) => nonNegativeSafeInteger(item, "timeline projection lag"),
   );
+  const target = readReworkTarget(turn.rework_target);
   const parsed = {
+    ...(target ? { rework_target: target } : {}),
     worker_run_id: canonicalIdentity(turn.worker_run_id, "timeline WorkerRun id"),
     agent_turn_id: canonicalIdentity(turn.agent_turn_id, "timeline AgentTurn id"),
     display_stream_id: canonicalIdentity(turn.display_stream_id, "timeline Display stream id"),

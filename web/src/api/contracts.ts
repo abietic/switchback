@@ -232,6 +232,7 @@ export interface DisplayPart {
 }
 
 export interface WorkerTimelineTurn {
+  rework_target?: { artifact_id: string; artifact_sha256: string; source_worker_run_id: string };
   worker_run_id: string;
   agent_turn_id: string;
   display_stream_id: string;
@@ -244,6 +245,17 @@ export interface WorkerTimelineTurn {
   checkpoint_complete: boolean;
   backfill_status: "online" | "pending" | "non_backfillable";
   projection_lag_millis?: number;
+}
+
+export function readReworkTarget(value: unknown): WorkerTimelineTurn["rework_target"] {
+  if (value === undefined) return undefined;
+  const target = requireRecord(value, "rework target");
+  const { artifact_id, artifact_sha256, source_worker_run_id } = target;
+  if (!isCanonicalIdentity(artifact_id) || !isCanonicalIdentity(source_worker_run_id) ||
+      typeof artifact_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(artifact_sha256)) {
+    throw new Error("Invalid frozen rework target");
+  }
+  return { artifact_id, artifact_sha256, source_worker_run_id };
 }
 
 export interface WorkerTimelinePage {

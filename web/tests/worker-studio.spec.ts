@@ -55,12 +55,17 @@ async function installStudio(page: Page, type: "report" | "patch" = "report") {
   await page.route(`**/api/v1/views/task_summary/${task}`, (route) => route.fulfill({ json: {
     view_type: "task_summary", view_id: task, data: { task_id: task, title: taskTitle },
   } }));
-  await page.route(`**/api/v1/tasks/${task}/delivery-review`, (route) => route.fulfill({ json: {
-    task_revision: snapshot.data.task_revision, review: {
-      reviewer: "argus", verdict: "rework_required", findings: [{ code: "missing-coverage", summary: "说明数据覆盖范围。" }],
-    },
-  } }));
   for (const { summary, content } of reports) {
+    const older = summary.artifact_id === reports[0].summary.artifact_id;
+    await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/delivery-review`, (route) =>
+      type === "patch" ? route.fulfill({ status: 404, json: { code: "target_unavailable" } }) : route.fulfill({ json: {
+        schema_version: "gateway.delivery_review.v1", reviewer: "argus", artifact_id: summary.artifact_id,
+        worker_run_id: summary.worker_run_id, artifact_sha256: summary.checksum.slice(7),
+        expected_task_revision: older ? 4 : 6, review_run_id: `argus-${summary.artifact_id}`,
+        review_result_sha256: "b".repeat(64), recorded_at: summary.generated_at,
+        verdict: older ? "rework_required" : "passed",
+        findings: older ? [{ code: "missing-coverage", summary: "说明数据覆盖范围。" }] : [],
+      } }));
     await page.route(`**/api/v1/views/artifact_detail/${summary.artifact_id}`, (route) => route.fulfill({ json: {
       schema_version: "frontier.projection_snapshot.v1", view_type: "artifact_detail", view_id: summary.artifact_id,
       tenant_id: "tenant-local", view_epoch: 1, view_cursor: 1, projection_version: 1,
@@ -88,7 +93,7 @@ async function expectNoHorizontalOverflow(page: Page) {
 test("keeps the deliverable dominant at 1440 and locks historical decisions", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await installStudio(page);
-  await expect(page.getByText("说明数据覆盖范围。")).toBeVisible();
+  await expect(page.getByText("Argus review passed.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept", exact: true })).toBeInViewport();
   await expect(page.getByRole("heading", { name: title })).toBeInViewport();
   await expect(page.getByLabel("Execution status")).toBeHidden();
@@ -99,7 +104,7 @@ test("keeps the deliverable dominant at 1440 and locks historical decisions", as
   await rounds.getByRole("button", { name: "Turn 1 Completed" }).click();
   await expect(page.getByText("历史交付 · 只读")).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
-  await expect(page.getByText("Argus 独立审核")).toHaveCount(0);
+  await expect(page.getByText("说明数据覆盖范围。")).toBeVisible();
   const tools = page.getByText("2 个执行步骤");
   await expect(tools).toBeVisible();
   await expect(page.getByText("核对样本")).toBeHidden();
@@ -132,7 +137,9 @@ test("switches three views and shows the inline comparison at 390 without overfl
   await page.getByLabel("Compare with").selectOption("artifact-studio-1");
   const compare = page.getByRole("region", { name: "Report version comparison" });
   await expect(compare.locator(".studio-compare-inline")).toBeVisible();
-  await expect(compare.locator(".artifact-comparison-grid")).toBeHidden();
+  await expect(compare.locator(".studio-version-body").first()).toBeHidden();
+  await expect(compare.getByText("说明数据覆盖范围。")).toBeVisible();
+  await expect(compare.getByText("Argus review passed.")).toBeVisible();
   await expectNoHorizontalOverflow(page);
   await compare.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("studio-390-comparison.png") });
@@ -153,4 +160,22 @@ test("keeps four long patch paths and the frozen patch comparison inside the can
   const compare = page.getByRole("region", { name: "Patch version comparison" });
   await expect(compare.locator(".studio-compare-inline")).toBeVisible();
   await expectNoHorizontalOverflow(page);
+});
+
+test("retries the original frozen target after losing the rework response", async ({ page }) => {
+  await installStudio(page);
+  const attempts: Record<string, unknown>[] = [];
+  await page.route(`**/api/v1/tasks/${task}/rework`, async route => {
+    attempts.push(route.request().postDataJSON());
+    if (attempts.length === 1) return route.abort("connectionreset");
+    await route.fulfill({ status: 202, json: { command_id: "retry-rework-1", status: "accepted" } });
+  });
+  await page.getByRole("button", { name: "Request changes for this artifact" }).click();
+  const message = "  Revise the selected report.\nPreserve the evidence.  ";
+  await page.getByLabel("Request changes message").fill(message);
+  await page.getByRole("button", { name: "Request changes", exact: true }).click();
+  await page.getByRole("button", { name: "Retry Task decision" }).click();
+  await expect.poll(() => attempts.length).toBe(2);
+  expect(attempts[0]).toMatchObject({ target_artifact_id: "artifact-studio-2", message });
+  expect(attempts[1]).toEqual(attempts[0]);
 });

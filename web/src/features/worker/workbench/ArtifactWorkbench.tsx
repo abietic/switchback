@@ -14,7 +14,7 @@ import {
 import { FileDiff } from "@pierre/diffs/react";
 import { parseDiffFromFile } from "@pierre/diffs";
 import { FileTree as PierreFileTree } from "@pierre/trees/react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ArtifactSummary } from "../../../api/contracts";
 import { SafeMarkdown } from "../../../components/SafeMarkdown";
 import {
@@ -24,6 +24,7 @@ import {
 import { loadArtifactPreview, type ArtifactPreview } from "../../../projections/artifactPreview";
 import { productionViews } from "../../../projections/productionViewRegistry";
 import { useTheme, type ResolvedTheme } from "../../../providers/ThemeProvider";
+import { DeliveryReviewFeedback } from "../DeliveryReviewFeedback";
 import { createArtifactTree } from "./ArtifactTreeAdapter";
 import { parsePatchReview, type PatchReviewModel } from "./PatchReviewAdapter";
 
@@ -32,7 +33,6 @@ type WorkbenchTab = "report" | "diff" | "files";
 export function ArtifactWorkbench({
   artifacts,
   focusedRunId,
-  review,
   requestedArtifact,
   onRequestedArtifactHandled,
   canTargetRework,
@@ -41,7 +41,6 @@ export function ArtifactWorkbench({
 }: {
   artifacts: ArtifactSummary[];
   focusedRunId?: string;
-  review?: ReactNode;
   requestedArtifact?: string;
   onRequestedArtifactHandled: () => void;
   canTargetRework?: (artifact: ArtifactSummary) => boolean;
@@ -133,7 +132,6 @@ export function ArtifactWorkbench({
     {artifact && canTarget ? <div className="artifact-target-bar">
       <button type="button" className="secondary-button" onClick={() => onTargetRework?.(artifact)}>Request changes for this artifact</button>
     </div> : null}
-    {review}
     <div className="workbench-body">
       {!artifact ? <WorkbenchMessage title="No artifact" message="This stage has not published this artifact type." /> :
         comparison ? <section className="artifact-comparison" aria-label={tab === "report" ? "Report version comparison" : "Patch version comparison"}
@@ -148,18 +146,22 @@ export function ArtifactWorkbench({
           <div className="artifact-comparison-grid">
             <section aria-label="Comparison version">
               <h3>Base · Version {versions.indexOf(comparison) + 1}</h3>
-              <ArtifactPreviewContent view={baseView} tab={tab} resolvedTheme={resolvedTheme} />
+              <DeliveryReviewFeedback artifact={before} />
+              <div className="studio-version-body"><ArtifactPreviewContent view={baseView} tab={tab} resolvedTheme={resolvedTheme} /></div>
             </section>
             <section aria-label="Selected version">
               <h3>Current · Version {versions.indexOf(artifact) + 1}</h3>
-              <ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} />
+              <DeliveryReviewFeedback artifact={after} />
+              <div className="studio-version-body"><ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} /></div>
             </section>
           </div>
           {canCompareChanges ? <div className="studio-compare-inline">
-            <div className="studio-diff-versions"><span>Base · Version {versions.indexOf(comparison) + 1}</span><span>Current · Version {versions.indexOf(artifact) + 1}</span></div>
             <FrozenTextDiff before={before} after={after} theme={resolvedTheme} />
           </div> : null}
-        </section> : <ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} />}
+        </section> : <>
+          <DeliveryReviewFeedback artifact={after} />
+          <ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} />
+        </>}
     </div>
   </section>;
 }

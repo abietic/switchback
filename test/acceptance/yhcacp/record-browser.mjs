@@ -88,7 +88,8 @@ await context.route('**/*', async (route) => {
       assert.equal(payload.expected_task_revision, target.revision);
       if (action === 'rework') {
         assert.ok(payload.message.startsWith(reworkMarker + '\n'));
-        assert.ok(payload.message.endsWith('\n\nArtifact: ' + target.artifact_id));
+        assert.equal(payload.target_artifact_id, target.artifact_id);
+        assert.ok(!payload.message.includes(target.artifact_id));
       }
     }
     commands.push({ action, revision: payload.expected_task_revision });
@@ -142,15 +143,16 @@ async function compareFrozenReports() {
 }
 
 async function clickReview(target) {
-  const wanted = '/api/v1/tasks/' + target.task_id + '/delivery-review';
+  const wanted = '/api/v1/tasks/' + target.task_id + '/artifacts/' + target.artifact_id + '/delivery-review';
   const response = page.waitForResponse((r) => r.url() === origin + wanted && r.request().method() === 'GET');
   await reviewButton.click();
   const reply = await response;
   assert.equal(reply.status(), 200);
   const receipt = await reply.json();
-  assert.equal(receipt.task_revision, target.revision);
-  assert.equal(receipt.review.artifact_id, target.artifact_id);
-  return receipt.review;
+  assert.equal(receipt.expected_task_revision, target.revision);
+  assert.equal(receipt.artifact_id, target.artifact_id);
+  assert.equal("sha256:" + receipt.artifact_sha256, target.checksum);
+  return receipt;
 }
 function commandResponse(action, target) {
   return page.waitForResponse((r) => r.url() === origin + '/api/v1/tasks/' + target.task_id + '/' + action &&

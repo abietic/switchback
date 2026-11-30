@@ -172,3 +172,19 @@ function newestFirst(newest: number, oldest: number): WorkerTimelineTurn[] {
 function timelineResponse(page: WorkerTimelinePage): Response {
   return new Response(JSON.stringify(page), { status: 200 });
 }
+
+it("opens the frozen artifact from an older page only for a server-bound target", async () => {
+  const target = { artifact_id: "artifact-original", source_worker_run_id: "run-original", artifact_sha256: "f".repeat(64) };
+  const older = { ...turn(1), rework_target: target };
+  const latest = { ...turn(2), prompt: "Artifact: artifact-in-text" };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(timelineResponse({ turns: [older], has_more: false })));
+  const select = vi.fn();
+  render(<WorkerTimeline workerSessionId="session-1" initialGroups={[latest]} initialCursor="cursor-2" initialHasMore transient={[]} onArtifact={select} />);
+  expect(screen.queryByRole("group", { name: "Rework target" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+  const group = await screen.findByRole("group", { name: "Rework target" });
+  fireEvent.click(within(group).getByRole("button", { name: target.artifact_id }));
+  expect(select).toHaveBeenCalledWith(target.artifact_id);
+  expect(group).toHaveTextContent(target.source_worker_run_id);
+  expect(group).toHaveTextContent(target.artifact_sha256);
+});
