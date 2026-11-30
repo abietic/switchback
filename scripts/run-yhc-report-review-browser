@@ -75,7 +75,11 @@ jq -e --slurpfile summary "$out/summary.json" '
   .refreshed_revision == $summary[0].accepted_revision and
   ([.commands[].action] == ["create", "rework", "accept"]) and
   .first_findings == 3 and .second_findings == 0 and
-  .targeted_rework and .compared_frozen_reports and ([.execution_runs[]] | unique | length == 2)
+  .targeted_rework and .compared_frozen_reports and ([.execution_runs[]] | unique | length == 2) and
+  .reopened_delivery.status == "completed" and .reopened_delivery.revision == .refreshed_revision and
+  .reopened_delivery.decision_actions_hidden == true and
+  [.reopened_delivery.frozen_reports[].artifact_id] == [.first_artifact_id, .second_artifact_id] and
+  [.reopened_delivery.frozen_reports[].checksum] == [$summary[0].artifact_v1, $summary[0].artifact_v2]
 ' "$out/browser-proof.json" > /dev/null
 jq -e '.real_model_requests == 0 and .fake_model_requests == 2 and
   .same_resident_worker and .same_acp_session and .v1_immutable_after_rework' "$out/summary.json" >/dev/null

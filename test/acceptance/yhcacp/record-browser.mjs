@@ -116,6 +116,22 @@ async function showExecution(round, label) {
   await execution.getByText(round.turn_id, { exact: true }).waitFor();
 }
 
+async function compareFrozenReports() {
+  await workbench.getByLabel('Compare with').selectOption(first.artifact_id);
+  const comparison = workbench.getByRole('region', { name: 'Report version comparison' });
+  const baseline = comparison.getByRole('region', { name: 'Comparison version' });
+  const revised = comparison.getByRole('region', { name: 'Selected version' });
+  await baseline.getByText(first.checksum, { exact: true }).waitFor();
+  await revised.getByText(second.checksum, { exact: true }).waitFor();
+  await baseline.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  await revised.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  const baselineBody = await baseline.locator('.report-markdown').innerText();
+  const revisedBody = await revised.locator('.report-markdown').innerText();
+  assert.ok(baselineBody.trim() && revisedBody.trim());
+  assert.notEqual(baselineBody, revisedBody);
+  return { comparison, baselineBody, revisedBody };
+}
+
 async function clickReview(target) {
   const wanted = '/api/v1/tasks/' + target.task_id + '/delivery-review';
   const response = page.waitForResponse((r) => r.url() === origin + wanted && r.request().method() === 'GET');
@@ -218,20 +234,9 @@ try {
   await actualReport.scrollIntoViewIfNeeded();
   await mark('同一任务的第二版冻结报告', 2600);
   await screenshot('03-revised-report');
-  await workbench.getByLabel('Compare with').selectOption(first.artifact_id);
-  const comparison = workbench.getByRole('region', { name: 'Report version comparison' });
-  const baseline = comparison.getByRole('region', { name: 'Comparison version' });
-  const revised = comparison.getByRole('region', { name: 'Selected version' });
-  await baseline.getByText(first.checksum, { exact:true }).waitFor();
-  await revised.getByText(second.checksum, { exact:true }).waitFor();
-  await baseline.getByRole('heading', { name: /lets-quant/i }).waitFor();
-  await revised.getByRole('heading', { name: /lets-quant/i }).waitFor();
-  const baselineBody = await baseline.locator('.report-markdown').innerText();
-  const revisedBody = await revised.locator('.report-markdown').innerText();
-  assert.ok(baselineBody.trim() && revisedBody.trim());
-  assert.notEqual(baselineBody, revisedBody);
+  const beforeAcceptComparison = await compareFrozenReports();
   await conversations.scrollIntoViewIfNeeded();
-  await comparison.locator('h3').first().scrollIntoViewIfNeeded();
+  await beforeAcceptComparison.comparison.locator('h3').first().scrollIntoViewIfNeeded();
   await mark('双栏对照两份冻结报告', 3300);
   await screenshot('03b-report-comparison');
   await workbench.getByLabel('Compare with').selectOption('');
@@ -267,17 +272,50 @@ try {
   assert.equal(listed[0].status, 'completed');
   await page.getByRole('button', { name: 'Completed', exact: true }).click();
   await row.getByText('completed', { exact: true }).waitFor();
+  await mark('浏览器刷新后仍是 completed', 2800);
+  await screenshot('05-completed-after-refresh');
+
+  const workerPath = '/api/v1/views/worker_detail/' + first.worker_session_id;
+  const workerSnapshotReply = page.waitForResponse((response) =>
+    response.url() === origin + workerPath && response.request().method() === 'GET');
+  await row.getByRole('button', { name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle, exact: true }).click();
+  await page.waitForURL(origin + '/workers/' + first.worker_session_id);
+  const workerReply = await workerSnapshotReply;
+  assert.equal(workerReply.status(), 200);
+  const workerSnapshot = await workerReply.json();
+  assert.equal(workerSnapshot.view_type, 'worker_detail');
+  assert.equal(workerSnapshot.view_id, first.worker_session_id);
+  assert.equal(workerSnapshot.data.bound_task_id, first.task_id);
+  assert.equal(workerSnapshot.data.task_status, 'completed');
+  assert.equal(workerSnapshot.data.task_revision, detail.revision);
+  assert.ok(workerSnapshot.available_actions.every(({ action }) => !['task.accept', 'task.rework'].includes(action)));
+  await showExecution(first, /^Turn 1 Completed$/);
+  await showExecution(second, /^Turn 2 Completed$/);
+  await workbench.getByText(second.checksum, { exact: true }).waitFor();
+  assert.equal(await version.inputValue(), second.artifact_id);
+  const reopenedComparison = await compareFrozenReports();
+  assert.equal(reopenedComparison.baselineBody, beforeAcceptComparison.baselineBody);
+  assert.equal(reopenedComparison.revisedBody, beforeAcceptComparison.revisedBody);
+  assert.equal(await page.getByRole('button', { name: 'Accept', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Request changes', exact: true }).count(), 0);
+  assert.equal(await requestForArtifact.count(), 0);
   assert.deepEqual(commands.map((item) => item.action), ['create', 'rework', 'accept']);
   assert.equal(blockedOtherPosts, 0);
   assert.equal(routeFailure, undefined);
-  await mark('浏览器刷新后仍是 completed', 3600);
-  await screenshot('05-completed-after-refresh');
+  await conversations.scrollIntoViewIfNeeded();
+  await mark('重新打开已验收任务，核对两轮与冻结报告', 2800);
+  await screenshot('06-completed-worker-history');
   await writeFile(join(out, 'browser-proof.json'), JSON.stringify({
     task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
     refreshed_status: listed[0].status, refreshed_revision: detail.revision,
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
     first_findings: receipt.findings.length, second_findings: checked.findings.length,
-    targeted_rework: true, compared_frozen_reports: true, execution_runs: [first.run_id, second.run_id], marks
+    targeted_rework: true, compared_frozen_reports: true, execution_runs: [first.run_id, second.run_id],
+    reopened_delivery: {
+      status: workerSnapshot.data.task_status, revision: workerSnapshot.data.task_revision,
+      decision_actions_hidden: true,
+      frozen_reports: [first, second].map(({ artifact_id, checksum }) => ({ artifact_id, checksum })),
+    }, marks
   }, null, 2) + '\n', {mode:0o600});
   await context.close();
   await video.saveAs(join(out, 'Switchback-lets-quant-browser.webm'));
