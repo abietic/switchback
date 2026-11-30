@@ -87,9 +87,12 @@ requesting rework, and verifies that the previous version is read-only. It check
 both report previews against the Artifact checksums read by the guest. The guest
 reads each delivery from the API and PostgreSQL and verifies exact receipt bindings,
 unchanged first Artifact, resident Worker, one model observation per delivery,
-duplicate HTTP 409, two fake requests and zero real requests. The host joins
-browser and guest results by Task and final revision, then keeps the WebM and
-both JSON receipts in the private directory. Set `LIMA_HOME` for a non-default
+duplicate HTTP 409, two fake requests and zero real requests. After Accept, the
+browser reopens the Worker from the refreshed Completed list. It verifies both
+turns and the exact frozen previews, plus the absence of Task decision controls.
+The host joins browser and guest results by Task, final revision and both report
+checksums, then keeps the WebM and both JSON receipts in the private directory.
+Set `LIMA_HOME` for a non-default
 Lima installation. Supply `--market-fixture /absolute/guest/path` with the frozen
 facts, three evidence CSVs and two fixture reports to use the market review
 profile. Use the Argus or YHC version pinned by the corresponding runbook.

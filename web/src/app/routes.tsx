@@ -362,6 +362,7 @@ function WorkerRoute() {
           onTaskContinue={executeTaskContinuation}
           pendingCommands={state.pendingCommands}
           transient={state.transient}
+          viewEpoch={state.cursor?.epoch}
           worker={worker}
         />
       ) : null}

@@ -42,6 +42,7 @@ type ReworkArtifactTarget = { artifactId: string; taskId: string; revision: numb
 
 export function WorkerDetailPage({
   worker,
+  viewEpoch,
   transient = [],
   availableActions = [],
   pendingCommands = [],
@@ -52,6 +53,7 @@ export function WorkerDetailPage({
   onStale = async () => {},
 }: {
   worker: WorkerDetailData;
+  viewEpoch?: number;
   transient?: TransientDisplayDelta[];
   availableActions?: ActionRef[];
   pendingCommands?: readonly PendingCommand[];
@@ -145,7 +147,7 @@ export function WorkerDetailPage({
         <RuntimeRecoveryStatus worker={worker} />
         <div className="worker-execution-scroll" data-region="worker-execution">
           <WorkerTimeline
-            key={worker.worker_session_id}
+            key={`${worker.worker_session_id}:${viewEpoch ?? "initial"}`}
             workerSessionId={worker.worker_session_id}
             initialGroups={worker.timeline_groups ?? []}
             initialCursor={worker.timeline_cursor}
