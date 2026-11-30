@@ -57,10 +57,10 @@ const browser = await chromium.launch({
     '--no-first-run', '--disable-default-apps'],
 });
 const context = await browser.newContext({
-  viewport: { width: 1440, height: 1000 },
+  viewport: { width: 1440, height: 900 },
   locale: 'zh-CN',
   serviceWorkers: 'block',
-  recordVideo: { dir: join(out, 'video'), size: { width: 1440, height: 1000 } },
+  recordVideo: { dir: join(out, 'video'), size: { width: 1440, height: 900 } },
 });
 let blockedOtherPosts = 0;
 let routeFailure;
@@ -116,13 +116,22 @@ async function showExecution(round, label) {
   await execution.getByText(round.turn_id, { exact: true }).waitFor();
 }
 
+async function verifyProvenance(scope, checksum) {
+  const details = scope.locator("details.studio-provenance").filter({ hasText: checksum });
+  await details.waitFor();
+  if (!await details.getAttribute("open").then((value) => value !== null)) {
+    await details.locator("summary").click();
+  }
+  await details.getByText(checksum, { exact: true }).waitFor();
+}
+
 async function compareFrozenReports() {
   await workbench.getByLabel('Compare with').selectOption(first.artifact_id);
   const comparison = workbench.getByRole('region', { name: 'Report version comparison' });
   const baseline = comparison.getByRole('region', { name: 'Comparison version' });
   const revised = comparison.getByRole('region', { name: 'Selected version' });
-  await baseline.getByText(first.checksum, { exact: true }).waitFor();
-  await revised.getByText(second.checksum, { exact: true }).waitFor();
+  await verifyProvenance(baseline, first.checksum);
+  await verifyProvenance(revised, second.checksum);
   await baseline.getByRole('heading', { name: /lets-quant/i }).waitFor();
   await revised.getByRole('heading', { name: /lets-quant/i }).waitFor();
   const baselineBody = await baseline.locator('.report-markdown').innerText();
@@ -218,6 +227,7 @@ try {
   assert.notEqual(second.run_id, first.run_id);
   assert.notEqual(second.checksum, first.checksum);
   const actualReport = workbench.getByRole('heading', { name: /lets-quant/i });
+  await conversations.getByRole('button', { name: /^Turn 2 Completed$/ }).click();
   const currentRevision = page.getByText(`Task revision ${second.revision}`, { exact: true });
   if (!await currentRevision.waitFor({ timeout: 10000 }).then(() => true, () => false)) {
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -228,7 +238,7 @@ try {
     'A completed, selected turn must not replay live output');
   await page.getByRole('region', { name: 'Agent turn ' + second.turn_id }).getByText(first.artifact_id, { exact: false }).waitFor();
   await version.selectOption(first.artifact_id);
-  await workbench.getByText(first.checksum, { exact: true }).waitFor();
+  await verifyProvenance(workbench, first.checksum);
   assert.equal(await requestForArtifact.count(), 0, 'Historical artifacts cannot be targeted on the current Task revision');
   await version.selectOption(second.artifact_id);
   await actualReport.scrollIntoViewIfNeeded();
@@ -291,7 +301,7 @@ try {
   assert.ok(workerSnapshot.available_actions.every(({ action }) => !['task.accept', 'task.rework'].includes(action)));
   await showExecution(first, /^Turn 1 Completed$/);
   await showExecution(second, /^Turn 2 Completed$/);
-  await workbench.getByText(second.checksum, { exact: true }).waitFor();
+  await verifyProvenance(workbench, second.checksum);
   assert.equal(await version.inputValue(), second.artifact_id);
   const reopenedComparison = await compareFrozenReports();
   assert.equal(reopenedComparison.baselineBody, beforeAcceptComparison.baselineBody);
@@ -305,6 +315,19 @@ try {
   await conversations.scrollIntoViewIfNeeded();
   await mark('重新打开已验收任务，核对两轮与冻结报告', 2800);
   await screenshot('06-completed-worker-history');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const navigation = page.getByRole('navigation', { name: 'Worker views' });
+  await navigation.getByRole('button', { name: '对话与过程' }).click();
+  await page.getByLabel('Worker timeline').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await navigation.getByRole('button', { name: '任务与轮次' }).click();
+  await conversations.waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await navigation.getByRole('button', { name: '交付产物' }).click();
+  await reopenedComparison.comparison.locator('.studio-compare-inline').waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await reopenedComparison.comparison.locator('.studio-compare-inline').scrollIntoViewIfNeeded();
+  await screenshot('07-mobile-reopened-archived-versions');
   await writeFile(join(out, 'browser-proof.json'), JSON.stringify({
     task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
     refreshed_status: listed[0].status, refreshed_revision: detail.revision,

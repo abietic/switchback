@@ -629,6 +629,9 @@ describe("production route tree", () => {
     let snapshotRequest = 0;
     let commandRequests = 0;
     const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(_input).includes("/tasks/") || String(_input).includes("/task_summary/")) {
+        return new Response(null, { status: 404 });
+      }
       if (String(_input).includes("/diagnostics")) {
         return new Response(JSON.stringify({
           links: [], grafana_status: "disabled", langfuse_status: "identity_unavailable",

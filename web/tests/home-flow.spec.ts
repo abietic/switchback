@@ -31,7 +31,9 @@ test("Home uses canonical Worker and Artifact navigation", async ({ page }) => {
   const workerSnapshot = await (await workerSnapshotResponse).json();
   await expect(page).toHaveURL(/\/workers\/worker-home-idle$/);
   await expect(page.getByLabel("Execution status")).toContainText("TaskWaiting User");
-  await expect(page.getByText("Generation 2", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Generation 2/)).toBeHidden();
+  await page.getByText("运行诊断", { exact: true }).click();
+  await expect(page.getByText(/Generation 2/)).toBeVisible();
   await expect(page.getByText("task-switchback-counter", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Request changes" })).toHaveCount(0);

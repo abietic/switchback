@@ -1,0 +1,156 @@
+import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { displayPart, timelineTurn } from "../src/projections/testdata/workerFixtures";
+import { installFrontierEventHarness, mockFrontier, productionWorkerSnapshot } from "./frontierMock";
+
+const worker = "session-local-01";
+const task = "task-switchback-counter";
+const snapshot = productionWorkerSnapshot(worker);
+const taskTitle = "运营支持工单首次响应与服务质量复核";
+const title = "服务质量与响应报告";
+const longLabel = "regional_support_first_response_".repeat(6) + "verified.md";
+const changedFiles = Array.from({ length: 4 }, (_, index) =>
+  `internal/reports/${"first_response_".repeat(12)}channel_${index + 1}.go`);
+
+async function installStudio(page: Page, type: "report" | "patch" = "report") {
+  await mockFrontier(page);
+  await installFrontierEventHarness(page);
+  const reports = [1, 2].map((version) => {
+    const content = type === "report"
+      ? `# ${title}\n\n## 执行摘要\n\n第 ${version} 版正文。\n\n## 证据与结论\n\n` +
+        "报告提供可复核的窗口、场景和统计口径。\n\n".repeat(7)
+      : changedFiles.map((path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n`).join("");
+    const artifact_id = `artifact-studio-${version}`;
+    const summary = {
+      artifact_id, task_id: task, type, label: type === "report" ? longLabel : "四渠道统计逻辑变更",
+      worker_run_id: version === 1 ? "run-studio-old" : snapshot.data.active_worker_run_id!,
+      agent_turn_id: version === 1 ? "turn-studio-old" : snapshot.data.active_agent_turn_id!,
+      generated_at: `2026-11-30T00:0${version}:30Z`, runtime_generation: snapshot.data.runtime_generation,
+      completeness: "complete" as const, size_bytes: Buffer.byteLength(content),
+      checksum: "sha256:" + createHash("sha256").update(content).digest("hex"),
+    };
+    return { summary, content };
+  });
+  const turns = reports.map(({ summary }, index) => timelineTurn({
+    agent_turn_id: summary.agent_turn_id, worker_run_id: summary.worker_run_id,
+    display_stream_id: `display-studio-${index}`,
+    started_at: `2026-11-30T00:0${index + 1}:00Z`, terminal_at: summary.generated_at,
+    latest_checkpointed_at: summary.generated_at,
+    prompt: index ? "补齐各渠道样本与统计口径" : "分析各个渠道的首次响应表现，并输出可复查的报告。",
+    parts: [
+      displayPart({ part_id: `tool-${index}-1`, ordinal: 0, part_type: "tool", payload: { title: "读取渠道数据", duration_ms: 24 } }),
+      displayPart({ part_id: `tool-${index}-2`, ordinal: 1, part_type: "tool", payload: { title: "核对样本", duration_ms: 31 } }),
+      displayPart({ part_id: `artifact-part-${index}`, ordinal: 2, part_type: "artifact", payload: {
+        artifact_id: summary.artifact_id, type, label: "打开冻结产物",
+      } }),
+    ],
+  })).reverse();
+  await page.route(`**/api/v1/views/worker_detail/${worker}`, (route) => route.fulfill({ json: {
+    ...snapshot,
+    related_refs: reports.map(({ summary }) => ({
+      type: "artifact_detail", id: summary.artifact_id, href: `/api/v1/views/artifact_detail/${summary.artifact_id}`,
+    })),
+    data: { ...snapshot.data, artifacts: reports.map((report) => report.summary), timeline_groups: turns },
+  } }));
+  await page.route(`**/api/v1/views/task_summary/${task}`, (route) => route.fulfill({ json: {
+    view_type: "task_summary", view_id: task, data: { task_id: task, title: taskTitle },
+  } }));
+  await page.route(`**/api/v1/tasks/${task}/delivery-review`, (route) => route.fulfill({ json: {
+    task_revision: snapshot.data.task_revision, review: {
+      reviewer: "argus", verdict: "rework_required", findings: [{ code: "missing-coverage", summary: "说明数据覆盖范围。" }],
+    },
+  } }));
+  for (const { summary, content } of reports) {
+    await page.route(`**/api/v1/views/artifact_detail/${summary.artifact_id}`, (route) => route.fulfill({ json: {
+      schema_version: "frontier.projection_snapshot.v1", view_type: "artifact_detail", view_id: summary.artifact_id,
+      tenant_id: "tenant-local", view_epoch: 1, view_cursor: 1, projection_version: 1,
+      query_fingerprint: summary.artifact_id, generated_at: summary.generated_at,
+      available_actions: [{ action: "artifact.download", target_id: summary.artifact_id, expected_revision: 1 }],
+      related_refs: [], data: {
+        ...summary, content, availability: "online", download_url: `/api/v1/artifacts/${summary.artifact_id}/content`,
+        review_manifest: {
+          schema_version: "artifact.review_manifest.v1", outcome: "online", renderable: true, download_allowed: true,
+          media_type: type === "report" ? "text/markdown" : "text/x-diff", content_size_bytes: summary.size_bytes, diagnostics: [],
+        },
+      },
+    } }));
+  }
+  await page.goto(`/workers/${worker}`);
+  await page.getByRole("radio", { name: "浅色主题" }).check();
+  await expect(page.getByRole("heading", { name: taskTitle })).toBeVisible();
+  if (type === "report") await expect(page.getByRole("heading", { name: title })).toBeVisible();
+}
+
+async function expectNoHorizontalOverflow(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual((await page.viewportSize())!.width);
+}
+
+test("keeps the deliverable dominant at 1440 and locks historical decisions", async ({ page }, info) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installStudio(page);
+  await expect(page.getByText("说明数据覆盖范围。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept", exact: true })).toBeInViewport();
+  await expect(page.getByRole("heading", { name: title })).toBeInViewport();
+  await expect(page.getByLabel("Execution status")).toBeHidden();
+  await expect.poll(async () => (await page.locator(".studio-stage").boundingBox())!.width).toBeGreaterThan(800);
+  await page.screenshot({ path: info.outputPath("studio-1440.png") });
+
+  const rounds = page.getByRole("navigation", { name: "Conversation turns" });
+  await rounds.getByRole("button", { name: "Turn 1 Completed" }).click();
+  await expect(page.getByText("历史交付 · 只读")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
+  await expect(page.getByText("Argus 独立审核")).toHaveCount(0);
+  const tools = page.getByText("2 个执行步骤");
+  await expect(tools).toBeVisible();
+  await expect(page.getByText("核对样本")).toBeHidden();
+  await tools.click();
+  await expect(page.getByText("核对样本")).toBeVisible();
+
+  await rounds.getByRole("button", { name: "Turn 2 Completed" }).click();
+  await page.getByLabel("Compare with").selectOption("artifact-studio-1");
+  const compare = page.getByRole("region", { name: "Report version comparison" });
+  await expect(compare.getByText("Base · Version 1").filter({ visible: true })).toBeVisible();
+  await expect(compare.getByText("Current · Version 2").filter({ visible: true })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await page.screenshot({ path: info.outputPath("studio-1440-comparison.png") });
+});
+
+test("switches three views and shows the inline comparison at 390 without overflow", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installStudio(page);
+  const views = page.getByRole("navigation", { name: "Worker views" });
+  await expect(views.getByRole("button", { name: "交付产物" })).toHaveAttribute("aria-pressed", "true");
+  await expectNoHorizontalOverflow(page);
+  await page.screenshot({ path: info.outputPath("studio-390.png") });
+  await views.getByRole("button", { name: "对话与过程" }).click();
+  await expect(page.getByLabel("Worker timeline")).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await views.getByRole("button", { name: "任务与轮次" }).click();
+  await expect(page.getByRole("navigation", { name: "Conversation turns" })).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await page.getByRole("button", { name: "Turn 2 Completed" }).click();
+  await page.getByLabel("Compare with").selectOption("artifact-studio-1");
+  const compare = page.getByRole("region", { name: "Report version comparison" });
+  await expect(compare.locator(".studio-compare-inline")).toBeVisible();
+  await expect(compare.locator(".artifact-comparison-grid")).toBeHidden();
+  await expectNoHorizontalOverflow(page);
+  await compare.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("studio-390-comparison.png") });
+});
+
+test("keeps four long patch paths and the frozen patch comparison inside the canvas", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installStudio(page, "patch");
+  await expect(page.getByText("4 files", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  for (const path of changedFiles) {
+    await expect(page.locator(".file-inventory").getByText(path, { exact: true })).toBeVisible();
+  }
+  await expectNoHorizontalOverflow(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Diff", exact: true }).click();
+  await page.getByLabel("Compare with").selectOption("artifact-studio-1");
+  const compare = page.getByRole("region", { name: "Patch version comparison" });
+  await expect(compare.locator(".studio-compare-inline")).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+});

@@ -7,10 +7,12 @@ import {
   FileText,
   GitBranch,
   LoaderCircle,
+  List,
   Radio,
   Terminal,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   DisplayPart,
   TransientDisplayDelta,
@@ -26,6 +28,8 @@ export function WorkerTimeline({
   initialHasMore,
   transient,
   onArtifact,
+  navigationHost,
+  onRound,
 }: {
   workerSessionId: string;
   initialGroups: WorkerTimelineTurn[];
@@ -33,6 +37,8 @@ export function WorkerTimeline({
   initialHasMore: boolean;
   transient: TransientDisplayDelta[];
   onArtifact: (artifactId: string) => void;
+  navigationHost?: HTMLElement | null;
+  onRound?: (round?: Pick<WorkerTimelineTurn, "worker_run_id" | "agent_turn_id">) => void;
 }) {
   const latest = useMemo<WorkerTimelinePage>(() => ({
     turns: initialGroups, next_cursor: initialCursor, has_more: initialHasMore,
@@ -43,16 +49,20 @@ export function WorkerTimeline({
 
   const [pendingCursor, setPendingCursor] = useState<string>();
   const [loadError, setLoadError] = useState<{ cursor: string; message: string }>();
-  const [focusedTurn, setFocusedTurn] = useState<string>();
+  const [focusedRun, setFocusedRun] = useState<string>();
   const pending = useRef<{ cursor: string; controller: AbortController }>(null);
   const { next_cursor: cursor, has_more: hasMore } = page;
   const ordered = useMemo(() => [...page.turns].reverse(), [page.turns]);
-  const visibleTurn = page.turns.find((turn) => turn.agent_turn_id === focusedTurn);
+  const grouped = new Map<string, WorkerTimelineTurn>();
+  for (const turn of ordered) grouped.set(turn.worker_run_id, turn);
+  const focused = focusedRun !== undefined && grouped.has(focusedRun);
+  const visible = focused ? ordered.filter((turn) => turn.worker_run_id === focusedRun) : ordered;
+  const displayedStreams = new Set(visible.map((turn) => turn.display_stream_id));
   const settledStreams = new Set(page.turns.filter((turn) => turn.terminal_at ||
     ["completed", "failed", "cancelled", "timed_out"].includes(turn.status))
     .map((turn) => turn.display_stream_id));
   const liveParts = transient.filter((part) => !settledStreams.has(part.display_stream_id) &&
-    (!visibleTurn || visibleTurn.display_stream_id === part.display_stream_id));
+    (!focused || displayedStreams.has(part.display_stream_id)));
 
   useEffect(() => {
     if (pending.current?.cursor !== cursor) pending.current?.controller.abort();
@@ -98,31 +108,44 @@ export function WorkerTimeline({
   };
   const loading = pendingCursor !== undefined && pendingCursor === cursor;
 
-  return <div className="timeline" aria-label="Worker timeline">
-    {ordered.length > 0 ? <nav className="turn-navigation" aria-label="Conversation turns">
-      <strong>Conversation</strong>
+  const focus = (turn?: WorkerTimelineTurn) => {
+    setFocusedRun(turn?.worker_run_id);
+    onRound?.(turn);
+  };
+  const navigation = ordered.length > 0 ? <nav className="turn-navigation" aria-label="Conversation turns">
+      <strong>会话轮次</strong>
       <div>
-        <button type="button" aria-pressed={!visibleTurn} onClick={() => setFocusedTurn(undefined)}>All turns</button>
-        {ordered.map((turn, index) => <button key={turn.agent_turn_id} type="button"
-          aria-pressed={turn.agent_turn_id === visibleTurn?.agent_turn_id}
-          onClick={() => setFocusedTurn(turn.agent_turn_id)}>
-          {hasMore ? formatTime(turn.started_at) : `Turn ${index + 1}`}
-          <span>{humanStatus(turn.status)}</span>
-        </button>)}
+        <button type="button" aria-label="All turns" aria-pressed={!focused} onClick={() => focus()}><b><List size={13} /></b><span>全部轮次</span></button>
+        {[...grouped.values()].map((turn, index) => {
+          const label = hasMore ? formatTime(turn.started_at) : `Turn ${index + 1}`;
+          return <button key={turn.worker_run_id} type="button" aria-label={`${label} ${humanStatus(turn.status)}`}
+            aria-pressed={turn.worker_run_id === focusedRun} onClick={() => focus(turn)}>
+            <b>{hasMore ? "·" : `R${index + 1}`}</b>
+            <span><strong>{shortPrompt(turn.prompt) || label}</strong><small>{humanStatus(turn.status)}</small></span>
+          </button>;
+        })}
       </div>
-    </nav> : null}
+    </nav> : null;
+  const controls = <>{navigation}
     {hasMore ? <button className="load-history" onClick={() => void loadOlder()} disabled={loading}>
       {loading ? <LoaderCircle size={14} className="spin" /> : <Clock3 size={14} />}
       Load older activity
     </button> : null}
     {loadError && loadError.cursor === cursor ? <p className="timeline-warning" role="alert">{loadError.message}</p> : null}
+  </>;
+  return <div className="timeline" aria-label="Worker timeline">
+    {navigationHost ? createPortal(controls, navigationHost) : controls}
     <div aria-label="Durable Worker history">
-      {ordered.length > 0 ? (visibleTurn ? [visibleTurn] : ordered).map((turn) => (
+      {visible.length > 0 ? visible.map((turn) => (
         <TurnGroup key={turn.agent_turn_id} turn={turn} onArtifact={onArtifact} />
       )) : <p className="timeline-warning">No durable Worker activity yet.</p>}
     </div>
     <LiveActivity transient={liveParts} />
   </div>;
+}
+
+function shortPrompt(prompt: string): string {
+  return prompt.trim().split("\n", 1)[0] ?? "";
 }
 
 function extendHistory(previous: WorkerTimelinePage, latest: WorkerTimelinePage): WorkerTimelinePage {
@@ -141,14 +164,14 @@ function extendHistory(previous: WorkerTimelinePage, latest: WorkerTimelinePage)
 function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact: (artifactId: string) => void }) {
   return <section className="turn-group" aria-label={`Agent turn ${turn.agent_turn_id}`}>
     <header className="turn-group-header">
-      <div><span>Run {shortID(turn.worker_run_id)}</span><span>Turn {shortID(turn.agent_turn_id)}</span></div>
+      <div><time dateTime={turn.started_at}>{formatTime(turn.started_at)}</time></div>
       <span className={`turn-state turn-${turn.status}`}>{humanStatus(turn.status)}</span>
     </header>
     <article className="timeline-entry timeline-prompt">
       <span className="timeline-icon timeline-user"><GitBranch size={15} /></span>
       <div><header><strong>You</strong><time>{formatTime(turn.started_at)}</time></header><p>{turn.prompt}</p></div>
     </article>
-    {turn.parts.map((part) => <DisplayPartView key={part.part_id} part={part} onArtifact={onArtifact} />)}
+    <TurnParts parts={turn.parts} onArtifact={onArtifact} />
     <details className="turn-execution">
       <summary><Terminal size={15} /> Execution details <span>{humanStatus(turn.status)}</span></summary>
       <dl>
@@ -165,6 +188,26 @@ function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact:
   </section>;
 }
 
+function TurnParts({ parts, onArtifact }: { parts: DisplayPart[]; onArtifact: (artifactId: string) => void }) {
+  const groups: DisplayPart[][] = [];
+  for (const part of parts) {
+    const recent = groups.at(-1);
+    if (part.part_type === "tool" && recent?.[0].part_type === "tool") recent.push(part);
+    else groups.push([part]);
+  }
+  return <>{groups.map(([part, ...rest]) => {
+    if (rest.length === 0) return <DisplayPartView key={part.part_id} part={part} onArtifact={onArtifact} />;
+    const tools = [part, ...rest];
+    const duration = tools.reduce((total, tool) => total + numberValue(tool.payload.duration_ms), 0);
+    return <details className="studio-tool-group" key={part.part_id}>
+      <summary><Terminal size={14} /> {tools.length} 个执行步骤 {duration > 0 ? <small>{duration} ms</small> : null}</summary>
+      {tools.map((tool) => <ToolPart key={tool.part_id} part={tool} />)}
+    </details>;
+  })}
+    {parts.length > 0 && groups.every(([part]) => part.part_type !== "tool")
+      ? <small className="studio-no-tools">本轮无工具事件</small> : null}
+  </>;
+}
 function DisplayPartView({ part, onArtifact }: { part: DisplayPart; onArtifact: (artifactId: string) => void }) {
   const payload = part.payload;
   if (part.part_type === "text" || part.part_type === "reasoning_summary") {
@@ -244,10 +287,6 @@ function LiveActivity({ transient }: { transient: TransientDisplayDelta[] }) {
 
 function StatusText({ status }: { status: string }) {
   return <span className="part-status">{humanStatus(status)}</span>;
-}
-
-function shortID(value: string) {
-  return value.length > 18 ? `${value.slice(0, 9)}…${value.slice(-6)}` : value;
 }
 
 function formatTime(value: string) {

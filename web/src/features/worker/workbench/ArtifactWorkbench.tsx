@@ -12,8 +12,9 @@ import {
   WrapText,
 } from "lucide-react";
 import { FileDiff } from "@pierre/diffs/react";
+import { parseDiffFromFile } from "@pierre/diffs";
 import { FileTree as PierreFileTree } from "@pierre/trees/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ArtifactSummary } from "../../../api/contracts";
 import { SafeMarkdown } from "../../../components/SafeMarkdown";
 import {
@@ -30,24 +31,34 @@ type WorkbenchTab = "report" | "diff" | "files";
 
 export function ArtifactWorkbench({
   artifacts,
+  focusedRunId,
+  review,
   requestedArtifact,
   onRequestedArtifactHandled,
   canTargetRework,
   onTargetRework,
+  onSelectionChange,
 }: {
   artifacts: ArtifactSummary[];
+  focusedRunId?: string;
+  review?: ReactNode;
   requestedArtifact?: string;
   onRequestedArtifactHandled: () => void;
   canTargetRework?: (artifact: ArtifactSummary) => boolean;
   onTargetRework?: (artifact: ArtifactSummary) => void;
+  onSelectionChange?: (artifact?: ArtifactSummary) => void;
 }) {
   const { resolvedTheme } = useTheme();
   const [selectedArtifactIDs, setSelectedArtifactIDs] = useState<Partial<Record<ArtifactSummary["type"], string>>>({});
-  const report = artifactForType(artifacts, "report", selectedArtifactIDs.report);
-  const patch = artifactForType(artifacts, "patch", selectedArtifactIDs.patch);
+  const inRound = focusedRunId ? artifacts.filter((item) => item.worker_run_id === focusedRunId) : artifacts;
+  const report = artifacts.find((item) => item.type === "report" && item.artifact_id === selectedArtifactIDs.report) ??
+    artifactForType(inRound, "report");
+  const patch = artifacts.find((item) => item.type === "patch" && item.artifact_id === selectedArtifactIDs.patch) ??
+    artifactForType(inRound, "patch");
   const [selectedTab, setTab] = useState<WorkbenchTab>();
   const tab = selectedTab ?? (report ? "report" : "diff");
   const [comparisonID, setComparisonID] = useState<string>();
+  const [comparisonLayout, setComparisonLayout] = useState<"auto" | "split" | "inline">("auto");
   const artifact = tab === "report" ? report : patch;
   const versions = artifact?.task_id
     ? artifacts.filter((candidate) => candidate.task_id === artifact.task_id && candidate.type === artifact.type)
@@ -56,9 +67,16 @@ export function ArtifactWorkbench({
   const view = useArtifactSnapshot(artifact);
   const baseView = useArtifactSnapshot(comparison);
   const selectArtifact = (selected: ArtifactSummary) => {
+    onSelectionChange?.(selected);
     setSelectedArtifactIDs((current) => ({ ...current, [selected.type]: selected.artifact_id }));
     setComparisonID(undefined);
   };
+  const changeTab = (next: WorkbenchTab) => {
+    onSelectionChange?.(next === "report" ? report : patch);
+    setTab(next);
+  };
+
+  useEffect(() => onSelectionChange?.(artifact), [artifact, onSelectionChange]);
 
   useEffect(() => {
     if (!requestedArtifact) return;
@@ -77,18 +95,21 @@ export function ArtifactWorkbench({
     ? selectedSnapshot.data.download_url
     : undefined;
   const canTarget = Boolean(artifact && downloadURL && canTargetRework?.(artifact));
+  const before = baseView?.preview?.data;
+  const after = view?.preview?.data;
+  const canCompareChanges = canDiff(before) && canDiff(after);
   return <section className="artifact-workbench" aria-label="Artifact workbench">
     <header className="workbench-header">
-      <div><strong>Deliverables</strong><span>{artifacts.length} artifacts</span></div>
+      <div><strong>Deliverables</strong>{artifact ? <span title={artifact.label}>{artifact.label}</span> : null}</div>
       {downloadURL ?
         <a className="icon-button" href={downloadURL} download title="Download artifact" aria-label="Download artifact">
           <Download size={16} />
         </a> : null}
     </header>
     <nav className="workbench-tabs" aria-label="Artifact views">
-      <Tab selected={tab === "report"} disabled={!report} onClick={() => setTab("report")} icon={<FileText size={15} />} label="Report" />
-      <Tab selected={tab === "diff"} disabled={!patch} onClick={() => setTab("diff")} icon={<Code2 size={15} />} label="Diff" />
-      <Tab selected={tab === "files"} disabled={!patch} onClick={() => setTab("files")} icon={<FolderTree size={15} />} label="Files" />
+      <Tab selected={tab === "report"} disabled={!report} onClick={() => changeTab("report")} icon={<FileText size={15} />} label="Report" />
+      <Tab selected={tab === "diff"} disabled={!patch} onClick={() => changeTab("diff")} icon={<Code2 size={15} />} label="Diff" />
+      <Tab selected={tab === "files"} disabled={!patch} onClick={() => changeTab("files")} icon={<FolderTree size={15} />} label="Files" />
     </nav>
     {artifact && versions.length > 0 ? <div className="artifact-version-bar">
       <label>Delivery version
@@ -101,7 +122,7 @@ export function ArtifactWorkbench({
           </option>)}
         </select>
       </label>
-      {tab === "report" && versions.length > 1 ? <label><span><GitCompareArrows size={14} /> Compare with</span>
+      {versions.length > 1 ? <label><span><GitCompareArrows size={14} /> Compare with</span>
         <select value={comparison?.artifact_id ?? ""} onChange={(event) => setComparisonID(event.target.value || undefined)}>
           <option value="">Single preview</option>
           {versions.map((version, index) => version.artifact_id !== artifact.artifact_id ?
@@ -112,22 +133,62 @@ export function ArtifactWorkbench({
     {artifact && canTarget ? <div className="artifact-target-bar">
       <button type="button" className="secondary-button" onClick={() => onTargetRework?.(artifact)}>Request changes for this artifact</button>
     </div> : null}
+    {review}
     <div className="workbench-body">
       {!artifact ? <WorkbenchMessage title="No artifact" message="This stage has not published this artifact type." /> :
-        tab === "report" && comparison ? <section className="artifact-comparison" aria-label="Report version comparison">
+        comparison ? <section className="artifact-comparison" aria-label={tab === "report" ? "Report version comparison" : "Patch version comparison"}
+          data-mode={canCompareChanges ? comparisonLayout : "split"}>
+          <header className="studio-compare-header">
+            <strong>版本对照</strong>
+            {canCompareChanges ? <div className="segmented-control" aria-label="Version comparison layout">
+              <button type="button" className={comparisonLayout === "split" ? "selected" : ""} onClick={() => setComparisonLayout("split")}>并排预览</button>
+              <button type="button" className={comparisonLayout === "inline" ? "selected" : ""} onClick={() => setComparisonLayout("inline")}>行内差异</button>
+            </div> : null}
+          </header>
           <div className="artifact-comparison-grid">
             <section aria-label="Comparison version">
-              <h3>Version {versions.indexOf(comparison) + 1}</h3>
-              <ArtifactPreviewContent view={baseView} tab="report" resolvedTheme={resolvedTheme} />
+              <h3>Base · Version {versions.indexOf(comparison) + 1}</h3>
+              <ArtifactPreviewContent view={baseView} tab={tab} resolvedTheme={resolvedTheme} />
             </section>
             <section aria-label="Selected version">
-              <h3>Version {versions.indexOf(artifact) + 1} · selected</h3>
-              <ArtifactPreviewContent view={view} tab="report" resolvedTheme={resolvedTheme} />
+              <h3>Current · Version {versions.indexOf(artifact) + 1}</h3>
+              <ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} />
             </section>
           </div>
+          {canCompareChanges ? <div className="studio-compare-inline">
+            <div className="studio-diff-versions"><span>Base · Version {versions.indexOf(comparison) + 1}</span><span>Current · Version {versions.indexOf(artifact) + 1}</span></div>
+            <FrozenTextDiff before={before} after={after} theme={resolvedTheme} />
+          </div> : null}
         </section> : <ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} />}
     </div>
   </section>;
+}
+
+function canDiff(artifact?: ReadonlyArtifactDetailData): artifact is ReadonlyArtifactDetailData {
+  return artifact?.review_manifest?.renderable === true || (artifact?.type === "patch" && artifact.review_manifest?.outcome === "empty");
+}
+
+function FrozenTextDiff({ before, after, theme }: {
+  before: ReadonlyArtifactDetailData; after: ReadonlyArtifactDetailData; theme: ResolvedTheme;
+}) {
+  const diff = useMemo(() => {
+    try {
+      if (before.content.length + after.content.length > 256_000 ||
+          before.content.split("\n").length + after.content.split("\n").length > 2_000) return undefined;
+      const name = after.type === "report" ? "report.md" : "changes.patch";
+      return parseDiffFromFile(
+        { name, contents: before.content, cacheKey: before.checksum },
+        { name, contents: after.content, cacheKey: after.checksum },
+      );
+    } catch {
+      return undefined;
+    }
+  }, [before, after]);
+  if (before.content === after.content) return <p className="studio-diff-empty">两版正文一致。</p>;
+  if (!diff) return <WorkbenchMessage title="Version diff unavailable" message="Both frozen versions are available in the parallel preview." />;
+  return <FileDiff fileDiff={diff} disableWorkerPool options={{
+    diffStyle: "unified", overflow: "wrap", lineDiffType: "word", themeType: theme,
+  }} />;
 }
 
 type PreviewState = { artifactID: string; checksum: string; preview?: ArtifactPreview; error?: string };
@@ -172,10 +233,7 @@ function ArtifactPreviewContent({ view, tab, resolvedTheme }: {
 function artifactForType(
   artifacts: ArtifactSummary[],
   type: ArtifactSummary["type"],
-  selectedID?: string,
 ): ArtifactSummary | undefined {
-  const selected = artifacts.find((artifact) => artifact.type === type && artifact.artifact_id === selectedID);
-  if (selected) return selected;
   return artifacts.reduce<ArtifactSummary | undefined>((latest, artifact) => {
     if (artifact.type !== type) return latest;
     if (!latest) return artifact;
@@ -211,10 +269,26 @@ function ArtifactSurface({
       <ArtifactProvenance artifact={artifact} />
       {manifest.diagnostics.map((diagnostic) =>
         <WorkbenchMessage key={diagnostic.code} tone="warning" title="Runtime diagnostic" message={diagnostic.message} />)}
-      <SafeMarkdown className="report-markdown">{artifact.content}</SafeMarkdown>
+      <ReportDocument key={artifact.artifact_id} content={artifact.content} />
     </div>;
   }
   return <PatchSurface content={artifact.content} tab={tab} artifact={artifact} resolvedTheme={resolvedTheme} />;
+}
+
+function ReportDocument({ content }: { content: string }) {
+  const body = useRef<HTMLDivElement>(null);
+  const [headings, setHeadings] = useState<HTMLHeadingElement[]>([]);
+  useEffect(() => setHeadings(Array.from(body.current?.querySelectorAll<HTMLHeadingElement>("h2, h3") ?? [])), [content]);
+  return <>
+    {headings.length ? <nav className="studio-report-outline" aria-label="报告目录">
+      {headings.map((heading, index) => <button type="button" key={index} onClick={() => {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+        heading.scrollIntoView({ block: "nearest" });
+      }}>{heading.textContent}</button>)}
+    </nav> : null}
+    <div ref={body}><SafeMarkdown className="report-markdown">{content}</SafeMarkdown></div>
+  </>;
 }
 
 function PatchSurface({
@@ -318,11 +392,11 @@ function FileInventory({ review, selectedPath, onSelect }: { review: PatchReview
 }
 
 function ArtifactProvenance({ artifact }: { artifact: ReadonlyArtifactDetailData }) {
-  return <div className="workbench-provenance">
+  return <details className="studio-provenance"><summary>产物溯源</summary><div className="workbench-provenance">
     <span>{artifact.worker_run_id}</span><span>{artifact.agent_turn_id}</span>
     {artifact.generated_at ? <time>{new Date(artifact.generated_at).toLocaleString()}</time> : null}
     <span title={artifact.checksum}>{artifact.checksum}</span>
-  </div>;
+  </div></details>;
 }
 
 function WorkbenchFallback({ artifact }: { artifact: ReadonlyArtifactDetailData }) {

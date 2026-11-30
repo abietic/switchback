@@ -98,6 +98,9 @@ const demoHomeWorker: WorkerDetailData = {
 };
 
 export async function mockFrontier(page: Page) {
+  await page.route("**/api/v1/tasks/*/delivery-review", (route) => route.fulfill({
+    json: { task_revision: demoWorker.task_revision, review: null },
+  }));
   await page.route("**/api/v1/views/**", async (route) => {
     const path = new URL(route.request().url()).pathname.split("/").filter(Boolean);
     const viewType = decodeURIComponent(path[3] ?? "");

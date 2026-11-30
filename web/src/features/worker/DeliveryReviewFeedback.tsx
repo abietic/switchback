@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BadgeCheck, ShieldAlert, ShieldCheck } from "lucide-react";
 
 interface Receipt {
   reviewer: "argus";
@@ -14,10 +15,9 @@ interface CurrentReview {
 export function DeliveryReviewFeedback({ taskId, taskRevision }: { taskId: string; taskRevision: number }) {
   const [attempt, setAttempt] = useState(0);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState("Checking Argus review…");
 
   useEffect(() => {
-    if (attempt === 0) return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -47,18 +47,21 @@ export function DeliveryReviewFeedback({ taskId, taskRevision }: { taskId: strin
     return () => controller.abort();
   }, [attempt, taskId, taskRevision]);
 
-  return <div>
-    <button type="button" onClick={() => {
+  return <section className="studio-review" data-verdict={receipt?.verdict ?? "pending"} aria-label="Argus 审核">
+    <header><div>
+      {receipt?.verdict === "rework_required" ? <ShieldAlert size={18} /> : receipt ? <BadgeCheck size={18} /> : <ShieldCheck size={18} />}
+      <strong>Argus 独立审核</strong>
+    </div><button className="secondary-button" type="button" aria-label="Check Argus review" onClick={() => {
       setReceipt(null);
       setMessage("Checking Argus review…");
       setAttempt((value) => value + 1);
-    }}>Check Argus review</button>
+    }}>重新校验</button></header>
     {message ? <p role="status">{message}</p> : null}
     {receipt ? <>
       <p role="status">{receipt.verdict === "passed" ? "Argus review passed." : "Argus requested rework."}</p>
       {receipt.findings.length ? <ul>
-        {receipt.findings.map((finding, index) => <li key={`${finding.code}:${index}`}>{finding.summary}</li>)}
+        {receipt.findings.map((finding, index) => <li key={`${finding.code}:${index}`}><code>{finding.code}</code><span>{finding.summary}</span></li>)}
       </ul> : null}
     </> : null}
-  </div>;
+  </section>;
 }

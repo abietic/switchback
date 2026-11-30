@@ -16,7 +16,6 @@ it("displays findings for the current delivery and rejects a receipt for a diffe
   try {
     render(<DeliveryReviewFeedback taskId="task-example" taskRevision={4} />);
     const check = screen.getByRole("button", { name: "Check Argus review" });
-    fireEvent.click(check);
     expect(await screen.findByText("Disclose the scenario parameters.")).toBeInTheDocument();
     expect(request).toHaveBeenCalledWith("/api/v1/tasks/task-example/delivery-review", expect.objectContaining({ cache: "no-store" }));
 
