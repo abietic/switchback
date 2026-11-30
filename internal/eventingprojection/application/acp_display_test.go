@@ -91,6 +91,37 @@ func TestACPDisplayStreamCheckpointsSafeToolLifecycleAndTruncatesOutput(t *testi
 	}
 }
 
+func TestACPDisplayStreamKeepsCheckpointOrderedAcrossClockRollback(t *testing.T) {
+	stream := displayStream(t)
+	base := time.Date(2026, time.July, 25, 14, 0, 0, 0, time.UTC)
+	if _, err := stream.Start(base); err != nil {
+		t.Fatal(err)
+	}
+	lastAt := base.Add(2 * time.Second)
+	applyDisplay(t, stream, 1, "agent_message_chunk",
+		`{"messageId":"message-1","content":{"type":"text","text":"Done."}}`, lastAt)
+	terminal, err := stream.Terminate("end_turn", base.Add(time.Second))
+	if err != nil || terminal.Checkpoint == nil || len(terminal.Checkpoint.Parts) != 1 {
+		t.Fatalf("terminal emission=%+v error=%v", terminal, err)
+	}
+	if err := projectionapp.ValidateDisplayCheckpoint(*terminal.Checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	part := terminal.Checkpoint.Parts[0]
+	if terminal.Checkpoint.Status != "completed" || !terminal.Checkpoint.CheckpointedAt.Equal(lastAt) ||
+		!part.CreatedAt.Equal(lastAt) || !part.UpdatedAt.Equal(lastAt) || part.LifecycleStatus != "completed" {
+		t.Fatalf("terminal checkpoint=%+v part=%+v", terminal.Checkpoint, part)
+	}
+	late, err := stream.AppendArtifacts([]projectionapp.DisplayArtifact{{
+		ArtifactID: "artifact-report-1", Type: "report", Label: "Stage report",
+		Href: "/api/v1/views/artifact_detail/artifact-report-1",
+	}}, base.Add(time.Second))
+	if err != nil || len(late.Parts) != 2 || !late.CheckpointedAt.Equal(lastAt) ||
+		!late.Parts[1].CreatedAt.Equal(lastAt) {
+		t.Fatalf("late Artifact checkpoint=%+v error=%v", late, err)
+	}
+}
+
 func TestACPDisplayStreamDeduplicatesUpdatesAndAppendsLateArtifacts(t *testing.T) {
 	stream := displayStream(t)
 	base := time.Date(2026, time.July, 25, 14, 0, 0, 0, time.UTC)

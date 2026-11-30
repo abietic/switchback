@@ -171,7 +171,7 @@ func completeResidentStageWithLockedRuntimeTx(
 	var turnRevision uint64
 	if err := tx.QueryRow(ctx, `
 UPDATE agent_turns
-SET status=$2,revision=revision+1,terminal_at=$3,
+SET status=$2,revision=revision+1,terminal_at=GREATEST(created_at,started_at,$3),
     terminal_reason=CASE WHEN $2 IN ('cancelled','timed_out','failed') THEN NULLIF($4,'') ELSE NULL END
 WHERE agent_turn_id=$1 AND revision=$5 AND status=$6
 RETURNING revision`, record.Command.AgentTurnID, record.Command.TurnTarget, record.Now,
@@ -186,7 +186,7 @@ RETURNING revision`, record.Command.AgentTurnID, record.Command.TurnTarget, reco
 	if err := tx.QueryRow(ctx, `
 UPDATE worker_runs
 SET status=$2,revision=revision+1,
-    terminal_at=CASE WHEN $2 IN ('completed','failed','cancelled','timed_out') THEN $3::timestamptz ELSE NULL END,
+    terminal_at=CASE WHEN $2 IN ('completed','failed','cancelled','timed_out') THEN GREATEST(created_at,started_at,$3) ELSE NULL END,
     terminal_reason=CASE WHEN $2 IN ('failed','cancelled','timed_out') THEN NULLIF($4,'') ELSE NULL END
 WHERE worker_run_id=$1 AND revision=$5 AND status='running'
 RETURNING revision`, record.Command.WorkerRunID, record.Command.RunTarget, record.Now,
@@ -201,7 +201,7 @@ RETURNING revision`, record.Command.WorkerRunID, record.Command.RunTarget, recor
 UPDATE worker_sessions
 SET status=$2,session_revision=session_revision+1,
     active_worker_run_id=CASE WHEN $3 THEN NULL ELSE active_worker_run_id END,
-    updated_at=$4
+    updated_at=GREATEST(updated_at,$4)
 WHERE worker_session_id=$1 AND session_revision=$5 AND status='running'
   AND active_worker_run_id=$6
 RETURNING session_revision`, record.Command.WorkerSessionID, record.Command.SessionTarget,
@@ -215,7 +215,7 @@ RETURNING session_revision`, record.Command.WorkerSessionID, record.Command.Sess
 	}
 	if _, err := tx.Exec(ctx, `
 UPDATE scheduled_commands
-SET status='cancelled',updated_at=$2
+SET status='cancelled',updated_at=GREATEST(updated_at,$2)
 WHERE target_type='AgentTurn' AND target_id=$1 AND status='pending'`,
 		record.Command.AgentTurnID,
 		record.Now,

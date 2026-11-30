@@ -155,14 +155,16 @@ WHERE worker_session_id=$1`, allocated.WorkerSessionID, now.Add(2*time.Minute));
 
 func TestStageCompletionKeepsGenerationOneRuntimeResident(t *testing.T) {
 	tests := []struct {
-		name          string
-		sessionTarget domain.WorkerSessionStatus
-		runTarget     domain.WorkerRunStatus
-		wantActiveRun bool
+		name           string
+		sessionTarget  domain.WorkerSessionStatus
+		runTarget      domain.WorkerRunStatus
+		wantActiveRun  bool
+		clockStepsBack bool
 	}{
 		{name: "interactive", sessionTarget: domain.SessionInteractive, runTarget: domain.RunCompleted},
 		{name: "waiting user", sessionTarget: domain.SessionWaitingUser, runTarget: domain.RunWaitingUser, wantActiveRun: true},
 		{name: "idle", sessionTarget: domain.SessionIdle, runTarget: domain.RunCompleted},
+		{name: "interactive with clock rollback", sessionTarget: domain.SessionInteractive, runTarget: domain.RunCompleted, clockStepsBack: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -238,6 +240,11 @@ WHERE agent_turn_id=$1`, started.AgentTurnID).Scan(&turnStatus, &startedAt, &dea
 				!deadlineAt.Equal(startedAt.Add(24*time.Hour)) {
 				t.Fatalf("Turn dispatch status=%s started=%s deadline=%s", turnStatus, startedAt, deadlineAt)
 			}
+			stageAt := now.Add(6 * time.Minute)
+			if test.clockStepsBack {
+				stageAt = startedAt.Add(-time.Second)
+			}
+			residency.Now = func() time.Time { return stageAt }
 			completed, err := residency.CompleteStage(ctx, workerapplication.CompleteResidentStageCommand{
 				TenantID: "tenant-local", WorkerSessionID: started.WorkerSessionID,
 				WorkerRunID: started.WorkerRunID, AgentTurnID: started.AgentTurnID,
@@ -266,12 +273,35 @@ WHERE worker_session_id=$1`, started.WorkerSessionID).Scan(&activeRunID); err !=
 				t.Fatalf("active Run=%v want present=%v", activeRunID, test.wantActiveRun)
 			}
 			var deadlineStatus string
-			if err := pool.QueryRow(ctx, `SELECT status FROM scheduled_commands
-WHERE target_type='AgentTurn' AND target_id=$1`, started.AgentTurnID).Scan(&deadlineStatus); err != nil {
+			var deadlineCreatedAt, deadlineUpdatedAt time.Time
+			if err := pool.QueryRow(ctx, `SELECT status,created_at,updated_at FROM scheduled_commands
+WHERE target_type='AgentTurn' AND target_id=$1`, started.AgentTurnID).Scan(&deadlineStatus, &deadlineCreatedAt, &deadlineUpdatedAt); err != nil {
 				t.Fatal(err)
 			}
-			if deadlineStatus != "cancelled" {
-				t.Fatalf("terminal Turn deadline status=%s", deadlineStatus)
+			wantDeadlineUpdatedAt := stageAt
+			if stageAt.Before(deadlineCreatedAt) {
+				wantDeadlineUpdatedAt = deadlineCreatedAt
+			}
+			if deadlineStatus != "cancelled" || !deadlineUpdatedAt.Equal(wantDeadlineUpdatedAt) {
+				t.Fatalf("terminal Turn deadline status=%s updated=%s want updated=%s",
+					deadlineStatus, deadlineUpdatedAt, wantDeadlineUpdatedAt)
+			}
+			if test.clockStepsBack {
+				var turnOrdered, runOrdered, sessionOrdered bool
+				if err := pool.QueryRow(ctx, `
+SELECT turn.terminal_at >= GREATEST(turn.started_at,turn.created_at),
+       run.terminal_at >= GREATEST(run.started_at,run.created_at),
+       session.updated_at >= $2
+FROM agent_turns turn
+JOIN worker_runs run USING (worker_run_id)
+JOIN worker_sessions session ON session.worker_session_id=turn.worker_session_id
+WHERE turn.agent_turn_id=$1`, started.AgentTurnID, now.Add(5*time.Minute)).Scan(&turnOrdered, &runOrdered, &sessionOrdered); err != nil {
+					t.Fatal(err)
+				}
+				if !turnOrdered || !runOrdered || !sessionOrdered {
+					t.Fatalf("terminal timestamps moved backwards: turn=%v run=%v session=%v",
+						turnOrdered, runOrdered, sessionOrdered)
+				}
 			}
 		})
 	}
