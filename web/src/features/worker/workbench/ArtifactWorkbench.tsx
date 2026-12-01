@@ -33,6 +33,7 @@ type WorkbenchTab = "report" | "diff" | "files";
 export function ArtifactWorkbench({
   artifacts,
   focusedRunId,
+  preferredReportSeries,
   requestedArtifact,
   onRequestedArtifactHandled,
   canTargetRework,
@@ -41,6 +42,7 @@ export function ArtifactWorkbench({
 }: {
   artifacts: ArtifactSummary[];
   focusedRunId?: string;
+  preferredReportSeries?: { taskID: string; reportKey: string };
   requestedArtifact?: string;
   onRequestedArtifactHandled: () => void;
   canTargetRework?: (artifact: ArtifactSummary) => boolean;
@@ -50,8 +52,11 @@ export function ArtifactWorkbench({
   const { resolvedTheme } = useTheme();
   const [selectedArtifactIDs, setSelectedArtifactIDs] = useState<Partial<Record<ArtifactSummary["type"], string>>>({});
   const inRound = focusedRunId ? artifacts.filter((item) => item.worker_run_id === focusedRunId) : artifacts;
+  const matchingReports = preferredReportSeries
+    ? inRound.filter((item) => item.task_id === preferredReportSeries.taskID && item.report_key === preferredReportSeries.reportKey)
+    : [];
   const report = artifacts.find((item) => item.type === "report" && item.artifact_id === selectedArtifactIDs.report) ??
-    artifactForType(inRound, "report");
+    artifactForType(matchingReports, "report") ?? artifactForType(inRound, "report");
   const patch = artifacts.find((item) => item.type === "patch" && item.artifact_id === selectedArtifactIDs.patch) ??
     artifactForType(inRound, "patch");
   const [selectedTab, setTab] = useState<WorkbenchTab>();

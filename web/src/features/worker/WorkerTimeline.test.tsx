@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { TransientDisplayDelta, WorkerTimelinePage, WorkerTimelineTurn } from "../../api/contracts";
+import type { ArtifactSummary, TransientDisplayDelta, WorkerTimelinePage, WorkerTimelineTurn } from "../../api/contracts";
 import { WorkerTimeline } from "./WorkerTimeline";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -39,6 +39,39 @@ describe("WorkerTimeline", () => {
     fireEvent.click(screen.getByText("Run tests"));
     expect(details).toHaveAttribute("open");
     expect(screen.getByText("x".repeat(2048))).toBeInTheDocument();
+  });
+
+  it("collapses completed named report output and links the exact frozen reports", () => {
+    const delivery = turn(1);
+    const first = delivery.parts[0];
+    const raw = ':::switchback-reports-v1\n[{"key":"B","markdown":"# B"},{"key":"A","markdown":"# A"}]';
+    delivery.parts = [
+      { ...first, part_id: "wire", part_type: "text", payload: { content: raw } },
+      first,
+      { ...first, part_id: "sibling", payload: { artifact_id: "artifact-b", label: "Stage report" } },
+    ];
+    const a: ArtifactSummary = {
+      artifact_id: "artifact-1", label: "Report A", report_key: "A", type: "report",
+      size_bytes: 3, checksum: "sha256:" + "a".repeat(64), completeness: "complete",
+      worker_run_id: delivery.worker_run_id, agent_turn_id: delivery.agent_turn_id,
+    };
+    const b = { ...a, artifact_id: "artifact-b", label: "Report B", report_key: "B" };
+    const onArtifact = vi.fn();
+    const show = (artifacts: ArtifactSummary[]) => <WorkerTimeline
+      workerSessionId="session-1" initialGroups={[delivery]} initialHasMore={false}
+      artifacts={artifacts} transient={[]} onArtifact={onArtifact}
+    />;
+    const view = render(show([a, b]));
+    const details = screen.getByText("查看原始交付数据").closest("details");
+    expect(details).not.toHaveAttribute("open");
+    expect(details?.querySelector("pre")?.textContent).toBe(raw);
+    fireEvent.click(screen.getByRole("button", { name: "Report B" }));
+    expect(onArtifact).toHaveBeenCalledWith(b.artifact_id);
+    expect(screen.getByRole("button", { name: "Report A" })).toBeInTheDocument();
+
+    view.rerender(show([a, { ...b, agent_turn_id: "another-turn" }]));
+    expect(screen.queryByText("查看原始交付数据")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Durable Worker history")).toHaveTextContent(":::switchback-reports-v1");
   });
 
   it("renders durable checkpoint history separately from a transient overlay", () => {

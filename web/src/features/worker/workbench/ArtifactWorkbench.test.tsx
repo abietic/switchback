@@ -96,6 +96,22 @@ describe("ArtifactWorkbench", () => {
     expect(await screen.findByRole("heading", {name:a.artifact_id})).toBeInTheDocument();
   });
 
+  it("prefers a matching report series from the selected run and task", async () => {
+    const b = { ...artifact, artifact_id: "b1", task_id: "task", report_key: "B" };
+    const a = { ...b, artifact_id: "a1", report_key: "A" };
+    const later = { ...b, artifact_id: "b2", worker_run_id: "run-2", agent_turn_id: "turn-2" };
+    const foreign = { ...b, artifact_id: "foreign", task_id: "other-task" };
+    const refs = [b, a, foreign, later];
+    mockArtifacts(Object.fromEntries(refs.map((ref) => [ref.artifact_id, { ...ref, availability: "online",
+      content: "# " + ref.artifact_id, review_manifest: manifest("online", true, true) }])));
+    renderWorkbench({ artifacts: refs, focusedRunId: "run-1",
+      preferredReportSeries: { taskID: "task", reportKey: "B" }, onRequestedArtifactHandled: vi.fn() });
+    expect(screen.getByLabelText("Delivery version")).toHaveValue("b1");
+    expect(await screen.findByRole("heading", { name: "b1" })).toBeInTheDocument();
+    const comparison = within(screen.getByLabelText("Compare with"));
+    expect(comparison.getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", "b2"]);
+  });
+
   it("renders a checksum-reviewed Markdown report with provenance", async () => {
     mockArtifact({
       ...artifact,

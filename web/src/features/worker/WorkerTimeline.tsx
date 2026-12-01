@@ -14,6 +14,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
+  ArtifactSummary,
   DisplayPart,
   TransientDisplayDelta,
   WorkerTimelinePage,
@@ -25,6 +26,7 @@ import { SafeMarkdown } from "../../components/SafeMarkdown";
 export function WorkerTimeline({
   workerSessionId,
   initialGroups,
+  artifacts,
   initialCursor,
   initialHasMore,
   transient,
@@ -34,6 +36,7 @@ export function WorkerTimeline({
 }: {
   workerSessionId: string;
   initialGroups: WorkerTimelineTurn[];
+  artifacts?: ArtifactSummary[];
   initialCursor?: string;
   initialHasMore: boolean;
   transient: TransientDisplayDelta[];
@@ -44,6 +47,7 @@ export function WorkerTimeline({
   const latest = useMemo<WorkerTimelinePage>(() => ({
     turns: initialGroups, next_cursor: initialCursor, has_more: initialHasMore,
   }), [initialCursor, initialGroups, initialHasMore]);
+  const artifactIndex = useMemo(() => new Map(artifacts?.map((artifact) => [artifact.artifact_id, artifact])), [artifacts]);
   const [history, setHistory] = useState({ latest, page: latest });
   const page = history.latest === latest ? history.page : extendHistory(history.page, latest);
   if (history.latest !== latest) setHistory({ latest, page });
@@ -144,7 +148,7 @@ export function WorkerTimeline({
     {navigationHost ? createPortal(controls, navigationHost) : controls}
     <div aria-label="Durable Worker history">
       {visible.length > 0 ? visible.map((turn) => (
-        <TurnGroup key={turn.agent_turn_id} turn={turn} onArtifact={onArtifact} />
+        <TurnGroup key={turn.agent_turn_id} turn={turn} artifactIndex={artifactIndex} onArtifact={onArtifact} />
       )) : <p className="timeline-warning">No durable Worker activity yet.</p>}
     </div>
     <LiveActivity transient={liveParts} />
@@ -168,8 +172,21 @@ function extendHistory(previous: WorkerTimelinePage, latest: WorkerTimelinePage)
   };
 }
 
-function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact: (artifactId: string) => void }) {
+function TurnGroup({ turn, artifactIndex, onArtifact }: {
+  turn: WorkerTimelineTurn;
+  artifactIndex: ReadonlyMap<string, ArtifactSummary>;
+  onArtifact: (artifactId: string) => void;
+}) {
   const target = turn.rework_target;
+  const reports = new Map<string, ArtifactSummary>();
+  for (const part of turn.parts) {
+    if (part.part_type !== "artifact") continue;
+    const artifact = artifactIndex.get(stringValue(part.payload.artifact_id));
+    if (artifact?.type === "report" && artifact.report_key && artifact.completeness === "complete" &&
+        artifact.worker_run_id === turn.worker_run_id && artifact.agent_turn_id === turn.agent_turn_id) {
+      reports.set(artifact.artifact_id, artifact);
+    }
+  }
   return <section className="turn-group" aria-label={`Agent turn ${turn.agent_turn_id}`}>
     <header className="turn-group-header">
       <div><time dateTime={turn.started_at}>{formatTime(turn.started_at)}</time></div>
@@ -188,7 +205,7 @@ function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact:
         </dl></details>
       </div>
     </div> : null}
-    <TurnParts parts={turn.parts} onArtifact={onArtifact} />
+    <TurnParts parts={turn.parts} reports={reports} settled={turn.status === "completed" && turn.checkpoint_complete} onArtifact={onArtifact} />
     <details className="turn-execution">
       <summary><Terminal size={15} /> Execution details <span>{humanStatus(turn.status)}</span></summary>
       <dl>
@@ -205,15 +222,24 @@ function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact:
   </section>;
 }
 
-function TurnParts({ parts, onArtifact }: { parts: DisplayPart[]; onArtifact: (artifactId: string) => void }) {
+function TurnParts({ parts, reports, settled, onArtifact }: {
+  parts: DisplayPart[];
+  reports: ReadonlyMap<string, ArtifactSummary>;
+  settled: boolean;
+  onArtifact: (artifactId: string) => void;
+}) {
   const groups: DisplayPart[][] = [];
   for (const part of parts) {
     const recent = groups.at(-1);
     if (part.part_type === "tool" && recent?.[0].part_type === "tool") recent.push(part);
     else groups.push([part]);
   }
+  const reportKeys = settled
+    ? new Set([...reports.values()].flatMap((report) => report.report_key ? [report.report_key] : []))
+    : undefined;
   return <>{groups.map(([part, ...rest]) => {
-    if (rest.length === 0) return <DisplayPartView key={part.part_id} part={part} onArtifact={onArtifact} />;
+    if (rest.length === 0) return <DisplayPartView key={part.part_id} part={part}
+      reportLabel={reports.get(stringValue(part.payload.artifact_id))?.label} reportKeys={reportKeys} onArtifact={onArtifact} />;
     const tools = [part, ...rest];
     const duration = tools.reduce((total, tool) => total + numberValue(tool.payload.duration_ms), 0);
     return <details className="studio-tool-group" key={part.part_id}>
@@ -225,13 +251,38 @@ function TurnParts({ parts, onArtifact }: { parts: DisplayPart[]; onArtifact: (a
       ? <small className="studio-no-tools">本轮无工具事件</small> : null}
   </>;
 }
-function DisplayPartView({ part, onArtifact }: { part: DisplayPart; onArtifact: (artifactId: string) => void }) {
+function isNamedReportOutput(content: string, reportKeys: ReadonlySet<string>): boolean {
+  const marker = /^:::switchback-reports-v1\r?\n/.exec(content);
+  if (!marker || reportKeys.size === 0) return false;
+  try {
+    const entries: unknown = JSON.parse(content.slice(marker[0].length));
+    if (!Array.isArray(entries) || entries.length !== reportKeys.size) return false;
+    const remaining = new Set(reportKeys);
+    return entries.every((entry) => typeof entry?.key === "string" && typeof entry?.markdown === "string" &&
+      entry.markdown.trim() && Object.keys(entry).length === 2 && remaining.delete(entry.key));
+  } catch {
+    return false;
+  }
+}
+
+function DisplayPartView({ part, reportLabel, reportKeys, onArtifact }: {
+  part: DisplayPart;
+  reportLabel?: string;
+  reportKeys?: ReadonlySet<string>;
+  onArtifact: (artifactId: string) => void;
+}) {
   const payload = part.payload;
   if (part.part_type === "text" || part.part_type === "reasoning_summary") {
+    const content = stringValue(payload.content);
+    const namedOutput = part.part_type === "text" && part.lifecycle_status === "completed" &&
+      reportKeys && isNamedReportOutput(content, reportKeys);
     return <article className="timeline-entry">
       <span className="timeline-icon timeline-agent"><Bot size={15} /></span>
       <div className="timeline-rich"><header><strong>Agent</strong><StatusText status={part.lifecycle_status} /></header>
-        <SafeMarkdown>{stringValue(payload.content)}</SafeMarkdown>
+        {namedOutput ? <details className="studio-tool-group">
+          <summary>查看原始交付数据</summary>
+          <pre>{content}</pre>
+        </details> : <SafeMarkdown>{content}</SafeMarkdown>}
       </div>
     </article>;
   }
@@ -242,7 +293,7 @@ function DisplayPartView({ part, onArtifact }: { part: DisplayPart; onArtifact: 
       <span className="timeline-icon timeline-artifact"><FileText size={15} /></span>
       <div><header><strong>Artifact ready</strong><StatusText status={part.lifecycle_status} /></header>
         <button className="timeline-artifact-link" onClick={() => onArtifact(artifactID)}>
-          {stringValue(payload.label) || humanStatus(stringValue(payload.type))}
+          {reportLabel || stringValue(payload.label) || humanStatus(stringValue(payload.type))}
         </button>
       </div>
     </article>;
