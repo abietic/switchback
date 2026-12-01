@@ -604,6 +604,10 @@
       "sha256": "8c8aca6b28ded5124adaab4a34e2b55ef82b8132cbfa8325728dbc6a6cec02d6"
     },
     {
+      "id": "internal/localproduct/TestArgusAPIMigrationProfileRequiresExactPinnedEvidence",
+      "sha256": "026d19321e01093326f99ec4e45cb0bbd225d2c166c4a72f4795ab6f9adf1cf7"
+    },
+    {
       "id": "internal/localproduct/TestArgusReportReviewBoundsStdout",
       "sha256": "9a070506fc15e2c6ac35909b9f16a6a533b21f6270d58e9453f9d8bd06160aa3"
     },
@@ -2131,6 +2135,7 @@
         "internal/localproduct/TestApplyRuntimeSettlementSourceDispatchesCleanupWithDurableTerminalWitness",
         "internal/localproduct/TestApplyRuntimeSettlementSourceDispatchesCleanupWithoutTerminalEvent",
         "internal/localproduct/TestApplyRuntimeSettlementSourceRejectsPartialBackendDeadlineWitness",
+        "internal/localproduct/TestArgusAPIMigrationProfileRequiresExactPinnedEvidence",
         "internal/localproduct/TestArgusReportReviewBoundsStdout",
         "internal/localproduct/TestArgusReportReviewRejectsResultForWrongDelivery",
         "internal/localproduct/TestArgusReportReviewSubprocessPinsInputsAndReturnsBoundReceipt",
@@ -2371,6 +2376,7 @@
         "internal/localproduct/TestApplyRuntimeSettlementSourceDispatchesCleanupWithDurableTerminalWitness",
         "internal/localproduct/TestApplyRuntimeSettlementSourceDispatchesCleanupWithoutTerminalEvent",
         "internal/localproduct/TestApplyRuntimeSettlementSourceRejectsPartialBackendDeadlineWitness",
+        "internal/localproduct/TestArgusAPIMigrationProfileRequiresExactPinnedEvidence",
         "internal/localproduct/TestArgusReportReviewBoundsStdout",
         "internal/localproduct/TestArgusReportReviewRejectsResultForWrongDelivery",
         "internal/localproduct/TestArgusReportReviewSubprocessPinsInputsAndReturnsBoundReceipt",
