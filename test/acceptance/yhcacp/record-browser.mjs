@@ -126,6 +126,23 @@ async function verifyProvenance(scope, checksum) {
   await details.getByText(checksum, { exact: true }).waitFor();
 }
 
+async function reopenCompletedTask(row, taskId) {
+  await page.goto(origin + '/tasks', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Completed', exact: true }).click();
+  await row.getByText('completed', { exact: true }).waitFor();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Completed', exact: true }).click();
+  await row.getByText('completed', { exact: true }).waitFor();
+
+  // An in-flight index response from before reload can lose its body on navigation.
+  const response = await context.request.get(origin + '/api/v1/views/task_summary/index');
+  assert.equal(response.status(), 200);
+  const matches = (await response.json()).data.tasks.filter(task => task.task_id === taskId);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].status, 'completed');
+  return matches[0];
+}
+
 async function verifyMetricTable(scope, target) {
   if (!target.metric_table) return;
   const table = scope.getByRole('table', { name: '冻结数据表', exact: true });
@@ -345,16 +362,7 @@ try {
   }
   assert.equal(detail?.status, 'completed');
   assert.ok(detail.revision > second.revision);
-  await page.goto(origin + '/tasks', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: 'Completed', exact: true }).click();
-  await row.getByText('completed', { exact: true }).waitFor();
-  const indexReply = page.waitForResponse((r) => r.url() === origin + '/api/v1/views/task_summary/index' && r.status() === 200);
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  const listed = (await (await indexReply).json()).data.tasks.filter((task) => task.task_id === first.task_id);
-  assert.equal(listed.length, 1);
-  assert.equal(listed[0].status, 'completed');
-  await page.getByRole('button', { name: 'Completed', exact: true }).click();
-  await row.getByText('completed', { exact: true }).waitFor();
+  const listed = await reopenCompletedTask(row, first.task_id);
   await mark('浏览器刷新后仍是 completed', 2800);
   await screenshot('05-completed-after-refresh');
 
@@ -404,14 +412,7 @@ try {
   await mark('重新打开已验收任务，核对两轮与冻结报告', 2800);
   await screenshot('06-completed-worker-history');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(origin + '/tasks', { waitUntil: 'domcontentloaded' });
-  const mobileIndexReply = page.waitForResponse((r) => r.url() === origin + '/api/v1/views/task_summary/index' && r.status() === 200);
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  const mobileTasks = (await (await mobileIndexReply).json()).data.tasks.filter(task => task.task_id === first.task_id);
-  assert.equal(mobileTasks.length, 1);
-  assert.equal(mobileTasks[0].status, 'completed');
-  await page.getByRole('button', { name: 'Completed', exact: true }).click();
-  await row.getByText('completed', { exact: true }).waitFor();
+  const mobileTask = await reopenCompletedTask(row, first.task_id);
   await screenshot('07a-mobile-completed-after-refresh');
   await row.getByRole('button', { name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle }).click();
   await page.waitForURL(origin + '/workers/' + first.worker_session_id);
@@ -450,9 +451,9 @@ try {
   await screenshot('07-mobile-reopened-archived-versions');
   await writeFile(join(out, 'browser-proof.json'), JSON.stringify({
     task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
-    refreshed_status: listed[0].status, refreshed_revision: detail.revision,
+    refreshed_status: listed.status, refreshed_revision: detail.revision,
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
-    reopened_viewports: [1440, 390], mobile_refreshed_status: mobileTasks[0].status,
+    reopened_viewports: [1440, 390], mobile_refreshed_status: mobileTask.status,
     named_reports: namedReports, a1_receipt: siblingReceipt ? compactReceipt(siblingReceipt) : null,
     metric_tables: [sibling, first, second].filter(item => item?.metric_table).map(item => ({
       artifact_id: item.artifact_id, checksum: item.checksum, rows: item.metric_table,
