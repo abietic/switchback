@@ -105,6 +105,13 @@ with a reviewer build that supports it. Pin exactly `facts.json` and
 columns `check_id,expected,observed`. Each version receives its own receipt
 bound to that frozen report.
 
+The Linux/ARM64 reference reviewer for this profile uses Argus
+[`9aaf61a54c9f303011007858a2c0c9d37a00995b`](https://github.com/abietic/argus/commit/9aaf61a54c9f303011007858a2c0c9d37a00995b).
+Build it with Go 1.26.4, `GOOS=linux`, `GOARCH=arm64`, `GOARM64=v8.0`,
+`CGO_ENABLED=0`, `-mod=readonly -trimpath -buildvcs=false`, and
+`-ldflags "-X main.version=9aaf61a54c9f303011007858a2c0c9d37a00995b"`.
+Set `executable_sha256` to `107fd9e135408501a1a86e4d9720df44d11ea2a832f6968e370dcd24233f82ce` for this binary.
+
 ### Frozen CSV table preview
 
 A verified Markdown report can include a fenced code block with the language
