@@ -294,3 +294,34 @@
     align-items: flex-start;
   }
 }
+
+.frozen-csv {
+  margin: 1rem 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.frozen-csv figcaption {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-subtle);
+}
+.frozen-csv figcaption span, .frozen-csv summary {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.frozen-csv-scroll {
+  overflow: auto;
+  max-height: 22rem;
+}
+.frozen-csv-scroll table { width: 100%; border-collapse: collapse; }
+.frozen-csv-scroll :is(th, td) {
+  padding: 6px 8px;
+  text-align: start;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+.frozen-csv-scroll th { position: sticky; top: 0; background: var(--surface); }
+.frozen-csv summary { padding: 6px 12px; cursor: pointer; }

@@ -116,6 +116,12 @@ refreshes the completed Task at both 1440×900 and 390×844. The relay permits
 one local fake request per Turn and rejects duplicates with HTTP 409. Expected
 real model requests are zero.
 
+The generated named scenario includes a frozen CSV metric table in each report.
+At both viewport sizes the browser checks each cell against rows read from the
+input fixture, alongside its own version’s Argus receipt. Market fixture reports
+can include a `Frozen review metrics` heading and a tilde-fenced CSV block to
+exercise the same assertions.
+
 The host output directory contains the browser proof and recording. The
 guest evidence directory keeps the original report bytes and Argus results.
 Keep these outputs local. The command without `--named-reports` still runs

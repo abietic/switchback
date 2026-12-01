@@ -96,3 +96,21 @@ with the same request and Argus store. Changed profile, executable or evidence d
 produce a new profile identity. Restore the approved configuration to resume
 a pending job bound to the previous profile. Review failures leave the delivery
 available for human Rework or Accept.
+
+### Frozen CSV table preview
+
+A verified Markdown report can include a fenced code block with the language
+`csv`. The Worker workbench and Artifact detail page display its first record as
+column headers. Cells retain their strings, including leading zeroes and decimal
+precision. Each version comparison pane reads its own frozen report. The CSV
+source remains available next to the table.
+
+~~~csv
+Metric,Value
+Evaluation sessions,244
+Delayed execution difference (bp),33.69
+~~~
+
+A block up to 64 Ki UTF-16 code units, 200 data rows and 32 columns can render
+as a table. Invalid or larger blocks display their source. The block uses the
+existing report Artifact ID, checksum, access checks and Argus receipt.
