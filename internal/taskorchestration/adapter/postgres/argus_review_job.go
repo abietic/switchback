@@ -35,11 +35,11 @@ WHERE t.tenant_id=$1 AND t.initiator_user_id=$2 AND t.workspace_id=$3
  AND a.object_checksum ~ '^sha256:[0-9a-f]{64}$'
  AND t.result_refs @> jsonb_build_array(jsonb_build_object(
    'artifact_id',a.artifact_id,'worker_run_id',a.worker_run_id,'sha256',substr(a.object_checksum,8)))
- AND NOT EXISTS (SELECT 1 FROM argus_report_review_jobs j WHERE j.task_id=t.task_id AND j.task_revision=t.revision)
+ AND NOT EXISTS (SELECT 1 FROM argus_report_review_jobs j WHERE j.task_id=t.task_id AND j.task_revision=t.revision AND j.artifact_id=a.artifact_id)
  AND NOT EXISTS (SELECT 1 FROM delivery_reviews r WHERE r.task_id=t.task_id AND r.artifact_id=a.artifact_id)
-ORDER BY t.updated_at,t.task_id
+ORDER BY t.updated_at,t.task_id,a.artifact_id
 LIMIT 32
-ON CONFLICT (task_id,task_revision) DO NOTHING`, scope.TenantID, scope.UserID, scope.WorkspaceID, profileSHA256)
+ON CONFLICT (task_id,task_revision,artifact_id) DO NOTHING`, scope.TenantID, scope.UserID, scope.WorkspaceID, profileSHA256)
 	return err
 }
 
@@ -47,17 +47,17 @@ func (store *DeliveryStore) ClaimArgusReview(ctx context.Context, scope taskapp.
 	job := taskapp.ArgusReviewJob{DeliveryReviewScope: scope, ProfileSHA256: profileSHA256}
 	err := store.pool.QueryRow(ctx, `
 WITH candidate AS (
- SELECT j.task_id,j.task_revision FROM argus_report_review_jobs j
+ SELECT j.task_id,j.task_revision,j.artifact_id FROM argus_report_review_jobs j
  JOIN tasks t ON t.task_id=j.task_id
  WHERE t.tenant_id=$1 AND t.initiator_user_id=$2 AND t.workspace_id=$3 AND j.profile_sha256=$4
    AND ((j.status='pending' AND j.available_at <= clock_timestamp())
      OR (j.status='running' AND j.lease_until <= clock_timestamp()))
- ORDER BY j.available_at,j.task_id,j.task_revision
+ ORDER BY j.available_at,j.task_id,j.task_revision,j.artifact_id
  LIMIT 1 FOR UPDATE OF j SKIP LOCKED
 )
 UPDATE argus_report_review_jobs j
 SET status='running',attempt=j.attempt+1,lease_until=clock_timestamp()+$5::bigint*interval '1 second'
-FROM candidate c WHERE j.task_id=c.task_id AND j.task_revision=c.task_revision
+FROM candidate c WHERE j.task_id=c.task_id AND j.task_revision=c.task_revision AND j.artifact_id=c.artifact_id
 RETURNING j.task_id,j.task_revision,j.worker_run_id,j.artifact_id,j.artifact_sha256,j.attempt`,
 		scope.TenantID, scope.UserID, scope.WorkspaceID, profileSHA256, int64(lease/time.Second)).
 		Scan(&job.TaskID, &job.TaskRevision, &job.WorkerRunID, &job.ArtifactID, &job.ArtifactSHA256, &job.Attempt)
@@ -129,9 +129,9 @@ func updateArgusReviewJob(ctx context.Context, db argusReviewJobWriter, job task
 UPDATE argus_report_review_jobs
 SET status=$5,last_error_code=nullif($6,''),lease_until=NULL,
     available_at=clock_timestamp()+$7::bigint*interval '1 second'
-WHERE task_id=$1 AND task_revision=$2 AND attempt=$3 AND profile_sha256=$4
+WHERE task_id=$1 AND task_revision=$2 AND attempt=$3 AND profile_sha256=$4 AND artifact_id=$8
  AND status='running' AND lease_until > clock_timestamp()
-RETURNING task_id`, job.TaskID, job.TaskRevision, job.Attempt, job.ProfileSHA256, status, code, backoff).Scan(&taskID)
+RETURNING task_id`, job.TaskID, job.TaskRevision, job.Attempt, job.ProfileSHA256, status, code, backoff, job.ArtifactID).Scan(&taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrArgusReviewLeaseLost
 	}

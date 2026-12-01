@@ -34,7 +34,8 @@ JOIN artifact_refs report ON report.trace_stream_id=current.trace_stream_id AND 
  AND report.workspace_id=current.workspace_id AND report.worker_session_id=current.worker_session_id
  AND report.worker_run_id=current.worker_run_id AND report.runtime_instance_id=current.runtime_instance_id
  AND report.runtime_generation=current.runtime_generation
-WHERE current.trace_stream_id=$1 AND current.manifest_checksum=$2`, source.TraceStreamID, source.ManifestChecksum).Scan(
+WHERE current.trace_stream_id=$1 AND current.manifest_checksum=$2
+ORDER BY report.artifact_ref->>'report_key' COLLATE "C" LIMIT 1`, source.TraceStreamID, source.ManifestChecksum).Scan(
 		&result.Root.TenantID, &result.Root.UserID, &result.Root.WorkspaceID, &result.Root.WorkerSessionID, &result.Root.WorkerRunID,
 		&result.Root.StartedAt, &result.Root.Input, &anchorCount, &result.RootManifest, &result.Manifest,
 		&result.ManifestObject.Key, &result.ManifestObject.Size, &result.ManifestObject.Checksum, &result.Report)

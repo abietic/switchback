@@ -52,16 +52,14 @@ FROM tasks WHERE task_id=$1 FOR UPDATE`, record.Command.TaskID).Scan(
 			return platformpostgres.ErrRevisionConflict
 		}
 		kinds := make([]domain.ArtifactKind, 0, len(record.Command.ArtifactRefs))
-		seen := make(map[string]struct{}, len(record.Command.ArtifactRefs))
+		if err := contractsv1.ValidateStageArtifactSet(record.Command.ArtifactRefs); err != nil {
+			return err
+		}
 		for _, ref := range record.Command.ArtifactRefs {
 			if err := ref.Validate(); err != nil || string(ref.TaskID) != record.Command.TaskID ||
 				string(ref.WorkerSessionID) != record.Command.WorkerSessionID || string(ref.WorkerRunID) != record.Command.WorkerRunID {
 				return fmt.Errorf("stage ArtifactRef does not match Task delivery identity")
 			}
-			if _, duplicate := seen[ref.Type]; duplicate {
-				return fmt.Errorf("stage ArtifactRef type is duplicated")
-			}
-			seen[ref.Type] = struct{}{}
 			kinds = append(kinds, domain.ArtifactKind(ref.Type))
 		}
 		decision, err := domain.DecideStageResult(domain.StageResult{

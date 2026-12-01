@@ -33,6 +33,7 @@ type FinalizeTurnEvidenceCommand struct {
 	RawACPJSONL            []byte
 	ObservationSourceJSONL []byte
 	Patch                  []byte
+	TargetReportKey        string
 	NoFilesChanged         bool
 	SourceCheckpointRef    contractsv1.CheckpointRef
 	// FrozenArtifacts makes evidence finalization replayable after a crash.
@@ -44,8 +45,9 @@ type FinalizeTurnEvidenceCommand struct {
 type FrozenArtifactMetadata = workerapp.FrozenArtifactMetadata
 
 type FinalizedObject struct {
-	Kind   string
-	Stored workerapp.StoredObject
+	ReportKey string `json:",omitempty"`
+	Kind      string
+	Stored    workerapp.StoredObject
 }
 
 // FinalizedTurnEvidence is checksum-verified content pending metadata publication.
@@ -93,6 +95,7 @@ func (finalizer TurnEvidenceFinalizer) Execute(
 		Identity: command.Identity, ServerRecordedAt: command.ServerRecordedAt,
 		WorkerRecordedAt: command.WorkerRecordedAt, RawACPJSONL: command.RawACPJSONL,
 		ObservationSourceJSONL: command.ObservationSourceJSONL,
+		TargetReportKey:        command.TargetReportKey,
 		Patch:                  command.Patch, NoFilesChanged: command.NoFilesChanged,
 	})
 	if err != nil {
@@ -102,12 +105,13 @@ func (finalizer TurnEvidenceFinalizer) Execute(
 	storedByKind := make(map[string]workerapp.StoredObject, len(bundle.Objects))
 	objects := make([]FinalizedObject, 0, len(bundle.Objects))
 	for _, object := range bundle.Objects {
-		stored, err := finalizer.finalizeObject(ctx, bundle.Identity, object.Kind, object.Payload, object.Checksum, object.SizeBytes)
+		slot := contractsv1.ArtifactSlot(object.Kind, object.ReportKey)
+		stored, err := finalizer.finalizeObject(ctx, bundle.Identity, slot, object.Payload, object.Checksum, object.SizeBytes)
 		if err != nil {
 			return FinalizedTurnEvidence{}, fmt.Errorf("finalize %s evidence: %w", object.Kind, err)
 		}
-		storedByKind[object.Kind] = stored
-		objects = append(objects, FinalizedObject{Kind: object.Kind, Stored: stored})
+		storedByKind[slot] = stored
+		objects = append(objects, FinalizedObject{Kind: object.Kind, ReportKey: object.ReportKey, Stored: stored})
 	}
 
 	artifactRefs, err := finalizer.buildArtifactRefs(
@@ -283,11 +287,21 @@ func (finalizer TurnEvidenceFinalizer) buildArtifactRefs(
 	checkpoint contractsv1.CheckpointRef,
 	metadata resolvedArtifactMetadata,
 ) ([]contractsv1.ArtifactRef, error) {
-	artifactKinds := []string{artifactdomain.KindReport, artifactdomain.KindPatch}
-	refs := make([]contractsv1.ArtifactRef, 0, len(artifactKinds))
-	for _, kind := range artifactKinds {
+	var refs []contractsv1.ArtifactRef
+	var primaryKey string
+	for _, object := range bundle.Objects {
+		kind := object.Kind
+		if kind != artifactdomain.KindReport && kind != artifactdomain.KindPatch {
+			continue
+		}
 		artifactID := metadata.ids[kind]
-		stored, ok := storedByKind[kind]
+		if kind == artifactdomain.KindReport {
+			if len(refs) == 0 {
+				primaryKey = object.ReportKey
+			}
+			artifactID = contractsv1.FrozenReportID(artifactID, object.ReportKey, primaryKey)
+		}
+		stored, ok := storedByKind[contractsv1.ArtifactSlot(kind, object.ReportKey)]
 		if !ok {
 			return nil, fmt.Errorf("verified %s Artifact content is missing", kind)
 		}
@@ -297,7 +311,7 @@ func (finalizer TurnEvidenceFinalizer) buildArtifactRefs(
 			WorkspaceID: bundle.Identity.WorkspaceID, TaskID: bundle.Identity.TaskID,
 			WorkerSessionID: bundle.Identity.WorkerSessionID, WorkerRunID: bundle.Identity.WorkerRunID,
 			AgentTurnID: bundle.Identity.AgentTurnID, RuntimeInstanceID: bundle.Identity.RuntimeInstanceID,
-			RuntimeGeneration: bundle.Identity.RuntimeGeneration, Type: kind,
+			RuntimeGeneration: bundle.Identity.RuntimeGeneration, Type: kind, ReportKey: object.ReportKey,
 			URI: "object://" + stored.Key, SHA256: strings.TrimPrefix(stored.Checksum, "sha256:"),
 			SizeBytes: stored.Size, Permission: finalizer.Policy.ArtifactPermission,
 			RetentionPolicyRef: finalizer.Policy.ArtifactRetentionPolicyRef,

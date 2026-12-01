@@ -307,18 +307,22 @@ func publicationObjectRefs(evidence artifactapp.FinalizedTurnEvidence) ([]eviden
 		seen[ref.Key] = struct{}{}
 		kindCounts[ref.Kind]++
 	}
-	for _, kind := range []string{"trace-manifest", artifactdomain.KindRawACP, artifactdomain.KindNormalized, artifactdomain.KindReport, artifactdomain.KindPatch} {
+	for _, kind := range []string{"trace-manifest", artifactdomain.KindRawACP, artifactdomain.KindNormalized, artifactdomain.KindPatch} {
 		if kindCounts[kind] != 1 {
 			return nil, fmt.Errorf("terminal evidence publication requires exactly one %s object", kind)
 		}
 		delete(kindCounts, kind)
 	}
+	if count := kindCounts[artifactdomain.KindReport]; count < 1 || count > contractsv1.MaxReportsPerTurn {
+		return nil, fmt.Errorf("invalid terminal report count")
+	}
+	delete(kindCounts, artifactdomain.KindReport)
 	if count := kindCounts[artifactapp.ObservationSourceSegmentKind]; count > 1 {
 		return nil, fmt.Errorf("terminal evidence publication permits at most one observation source object")
 	} else if count == 1 {
 		delete(kindCounts, artifactapp.ObservationSourceSegmentKind)
 	}
-	if len(kindCounts) != 0 || (len(refs) != 5 && len(refs) != 6) {
+	if len(kindCounts) != 0 {
 		return nil, fmt.Errorf("terminal evidence publication contains unsupported objects")
 	}
 	return refs, nil
@@ -347,18 +351,26 @@ WHERE tenant_id=$1 AND publication_idempotency_key=$2`,
 		return artifactapp.PublishedTurnEvidence{}, false, ErrPublicationConflict
 	}
 	rows, err := tx.Query(ctx, `
-SELECT artifact_id FROM artifact_refs
-WHERE trace_stream_id=$1
-ORDER BY CASE artifact_type WHEN 'report' THEN 1 ELSE 2 END`, traceStreamID)
+SELECT artifact_id,coalesce(artifact_ref->>'report_key',''),object_checksum
+FROM artifact_refs WHERE trace_stream_id=$1
+ORDER BY CASE artifact_type WHEN 'report' THEN 1 ELSE 2 END, artifact_ref->>'report_key' COLLATE "C"`, traceStreamID)
 	if err != nil {
 		return artifactapp.PublishedTurnEvidence{}, false, fmt.Errorf("read idempotent ArtifactRefs: %w", err)
 	}
 	defer rows.Close()
 	var artifactIDs []string
 	for rows.Next() {
-		var artifactID string
-		if err := rows.Scan(&artifactID); err != nil {
+		var artifactID, reportKey, checksum string
+		if err := rows.Scan(&artifactID, &reportKey, &checksum); err != nil {
 			return artifactapp.PublishedTurnEvidence{}, false, err
+		}
+		index := len(artifactIDs)
+		if index >= len(record.Command.Evidence.ArtifactRefs) {
+			return artifactapp.PublishedTurnEvidence{}, false, ErrPublicationConflict
+		}
+		ref := record.Command.Evidence.ArtifactRefs[index]
+		if reportKey != ref.ReportKey || checksum != "sha256:"+ref.SHA256 {
+			return artifactapp.PublishedTurnEvidence{}, false, ErrPublicationConflict
 		}
 		artifactIDs = append(artifactIDs, artifactID)
 	}

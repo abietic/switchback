@@ -76,6 +76,26 @@ describe("ArtifactWorkbench", () => {
     expect(screen.queryByRole("button", { name: "Request changes for this artifact" })).toBeNull();
   });
 
+  it("pairs only versions of the selected report in the same Task", async () => {
+    const a = { ...artifact, task_id: "task", report_key: "A", label: "Report A" };
+    const b1 = { ...a, artifact_id: "b1", report_key: "B", label: "Report B" };
+    const b2 = { ...b1, artifact_id: "b2", worker_run_id: "run-2", agent_turn_id: "turn-2",
+      generated_at: "2026-07-26T00:00:00Z" };
+    const foreign = { ...b2, task_id: "another-task", artifact_id: "foreign" };
+    const refs = [foreign, a, b1, b2];
+    mockArtifacts(Object.fromEntries(refs.map((ref) => [ref.artifact_id, { ...ref, availability: "online",
+      content: "# " + ref.artifact_id, review_manifest: manifest("online", true, true) }])));
+    renderWorkbench({ artifacts: refs, onRequestedArtifactHandled: vi.fn() });
+    const versions = () => within(screen.getByLabelText("Delivery version")).getAllByRole("option").map((option) => option.getAttribute("value"));
+    expect(versions()).toEqual(["b1", "b2"]);
+    fireEvent.change(screen.getByLabelText("Compare with"), { target: { value: "b1" } });
+    expect(await within(screen.getByRole("region", {name: "Comparison version"})).findByRole("heading", {name:"b1"})).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Report series"), { target: { value: "A" } });
+    expect(versions()).toEqual([a.artifact_id]);
+    expect(screen.queryByLabelText("Compare with")).toBeNull();
+    expect(await screen.findByRole("heading", {name:a.artifact_id})).toBeInTheDocument();
+  });
+
   it("renders a checksum-reviewed Markdown report with provenance", async () => {
     mockArtifact({
       ...artifact,

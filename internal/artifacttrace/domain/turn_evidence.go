@@ -63,11 +63,13 @@ type BuildTurnEvidenceInput struct {
 	WorkerRecordedAt       time.Time
 	RawACPJSONL            []byte
 	Patch                  []byte
+	TargetReportKey        string
 	NoFilesChanged         bool
 	ObservationSourceJSONL []byte
 }
 
 type EvidenceObject struct {
+	ReportKey     string
 	Kind          string
 	ContentType   string
 	Payload       []byte
@@ -136,7 +138,7 @@ func BuildTurnEvidence(input BuildTurnEvidenceInput) (TurnEvidenceBundle, error)
 	if err != nil {
 		return TurnEvidenceBundle{}, err
 	}
-	report, err := buildReport(events, input.NoFilesChanged)
+	reports, err := buildReports(events, input.NoFilesChanged, input.TargetReportKey)
 	if err != nil {
 		return TurnEvidenceBundle{}, err
 	}
@@ -147,10 +149,7 @@ func BuildTurnEvidence(input BuildTurnEvidenceInput) (TurnEvidenceBundle, error)
 		Objects: appendObservationSource([]EvidenceObject{
 			newTraceObject(KindRawACP, raw, count, lastSequence),
 			newTraceObject(KindNormalized, normalized, count, lastSequence),
-		}, input.ObservationSourceJSONL, []EvidenceObject{
-			newObject(KindReport, "text/markdown; charset=utf-8", report),
-			newObject(KindPatch, "text/x-diff; charset=utf-8", input.Patch),
-		}...),
+		}, input.ObservationSourceJSONL, append(reports, newObject(KindPatch, "text/x-diff; charset=utf-8", input.Patch))...),
 		FirstRecordedAt: input.ServerRecordedAt.UTC(),
 		LastRecordedAt:  input.ServerRecordedAt.UTC(),
 		LastSequence:    lastSequence,
@@ -345,8 +344,9 @@ func normalizeEvent(event rawTraceEvent) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"direction": event.Direction, "frame": frame})
 }
 
-func buildReport(events []rawTraceEvent, noFilesChanged bool) ([]byte, error) {
+func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string) ([]EvidenceObject, error) {
 	var message strings.Builder
+	var afterTool int
 	verifications := make(map[string]*verification)
 	var order []string
 	for index, event := range events {
@@ -378,6 +378,7 @@ func buildReport(events []rawTraceEvent, noFilesChanged bool) ([]byte, error) {
 				message.WriteString(content.Text)
 			}
 		case "tool_call", "tool_call_update":
+			afterTool = message.Len()
 			call := verifications[update.ToolCallID]
 			if call == nil {
 				call = &verification{ID: update.ToolCallID}
@@ -399,8 +400,30 @@ func buildReport(events []rawTraceEvent, noFilesChanged bool) ([]byte, error) {
 		}
 	}
 
+	text := message.String()
+	final := stripKnownModelMetadataWarning(text[afterTool:])
+	header, _, _ := strings.Cut(final, "\n")
+	if strings.TrimSuffix(header, "\r") != reportSetMarker {
+		// Preserve the original single-report transcript, including progress before tools.
+		final = stripKnownModelMetadataWarning(text)
+	}
+	bodies, err := decodeReportBodies(final, targetKey)
+	if err != nil {
+		return nil, err
+	}
+	objects := make([]EvidenceObject, 0, len(bodies))
+	for _, body := range bodies {
+		data := renderReport(body.Markdown, noFilesChanged, order, verifications)
+		object := newObject(KindReport, "text/markdown; charset=utf-8", data)
+		object.ReportKey = body.Key
+		objects = append(objects, object)
+	}
+	return objects, nil
+}
+
+func renderReport(markdown string, noFilesChanged bool, order []string, verifications map[string]*verification) []byte {
 	var report strings.Builder
-	report.WriteString(stripKnownModelMetadataWarning(message.String()))
+	report.WriteString(markdown)
 	if noFilesChanged {
 		if report.Len() > 0 {
 			report.WriteString("\n\n")
@@ -436,7 +459,7 @@ func buildReport(events []rawTraceEvent, noFilesChanged bool) ([]byte, error) {
 	if written == 0 {
 		report.WriteString("- No commands or tests were observed in ACP updates.\n")
 	}
-	return []byte(report.String()), nil
+	return []byte(report.String())
 }
 
 func stripKnownModelMetadataWarning(value string) string {

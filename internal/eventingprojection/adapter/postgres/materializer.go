@@ -1335,6 +1335,7 @@ ORDER BY created_at DESC LIMIT 1`, sessionID, tenantID, m.UserID).Scan(&taskID)
 }
 
 type artifactRow struct {
+	ReportKey         string
 	ArtifactID        string
 	TaskID            string
 	Type              string
@@ -1588,7 +1589,7 @@ ORDER BY created_at,approval_request_id`, tenantID, m.UserID, sessionID, m.Now()
 func (m Materializer) artifacts(ctx context.Context, tenantID, sessionID string) ([]artifactRow, error) {
 	rows, err := m.Pool.Query(ctx, `
 SELECT artifact_id,COALESCE(task_id,''),artifact_type,object_key,object_checksum,size_bytes,worker_run_id,agent_turn_id,
-       runtime_generation,visible_at,COALESCE(artifact_ref->>'completeness','unverified')
+       runtime_generation,visible_at,COALESCE(artifact_ref->>'completeness','unverified'),coalesce(artifact_ref->>'report_key','')
 FROM artifact_refs WHERE tenant_id=$1 AND user_id=$2 AND worker_session_id=$3
 ORDER BY visible_at,artifact_id`, tenantID, m.UserID, sessionID)
 	if err != nil {
@@ -1600,7 +1601,7 @@ ORDER BY visible_at,artifact_id`, tenantID, m.UserID, sessionID)
 		var artifact artifactRow
 		if err := rows.Scan(&artifact.ArtifactID, &artifact.TaskID, &artifact.Type, &artifact.ObjectKey, &artifact.Checksum,
 			&artifact.SizeBytes, &artifact.RunID, &artifact.TurnID, &artifact.RuntimeGeneration,
-			&artifact.GeneratedAt, &artifact.Completeness); err != nil {
+			&artifact.GeneratedAt, &artifact.Completeness, &artifact.ReportKey); err != nil {
 			return nil, fmt.Errorf("scan Worker artifact: %w", err)
 		}
 		result = append(result, artifact)
@@ -1610,16 +1611,23 @@ ORDER BY visible_at,artifact_id`, tenantID, m.UserID, sessionID)
 
 func (artifact artifactRow) summary() map[string]any {
 	label := "Stage report"
+	if artifact.ReportKey != "" {
+		label = "Report " + artifact.ReportKey
+	}
 	if artifact.Type == "patch" {
 		label = "Patch review"
 	}
-	return map[string]any{
+	summary := map[string]any{
 		"artifact_id": artifact.ArtifactID, "task_id": emptyOmit(artifact.TaskID), "type": artifact.Type, "label": label,
 		"size_bytes": artifact.SizeBytes, "checksum": artifact.Checksum,
 		"completeness": artifact.Completeness, "worker_run_id": artifact.RunID,
 		"agent_turn_id": artifact.TurnID, "runtime_generation": artifact.RuntimeGeneration,
 		"generated_at": artifact.GeneratedAt.UTC().Format(time.RFC3339),
 	}
+	if artifact.ReportKey != "" {
+		summary["report_key"] = artifact.ReportKey
+	}
+	return summary
 }
 
 func (m Materializer) artifactDetail(

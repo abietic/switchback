@@ -1,4 +1,5 @@
 import {
+  readReportKey,
   requireArray,
   requireBoolean,
   requireNonNegativeInteger,
@@ -75,6 +76,7 @@ export function parseArtifactDetailData(
     artifact_id: artifactId,
     ...(artifact.task_id == null ? {} : { task_id: canonicalIdentity(artifact.task_id, "Artifact Task identity") }),
     type,
+    ...readReportKey(artifact.report_key, type),
     label: requireString(artifact.label, "Artifact label"),
     size_bytes: nonNegativeSafeInteger(artifact.size_bytes, "Artifact size"),
     checksum: sha256Digest(artifact.checksum, "Artifact checksum"),

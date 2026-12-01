@@ -9,6 +9,7 @@ import (
 
 // ReworkTarget identifies the frozen artifact verified at Task continuation.
 type ReworkTarget struct {
+	ReportKey         string `json:"report_key,omitempty"`
 	ArtifactID        string `json:"artifact_id"`
 	ArtifactSHA256    string `json:"artifact_sha256"`
 	SourceWorkerRunID string `json:"source_worker_run_id"`
@@ -17,6 +18,9 @@ type ReworkTarget struct {
 func ValidateArtifactID(id string) error { return requireID("artifact_id", id) }
 
 func (target ReworkTarget) Validate() error {
+	if target.ReportKey != "" && !ValidReportKey(target.ReportKey) {
+		return fmt.Errorf("invalid target report_key")
+	}
 	if err := ValidateArtifactID(target.ArtifactID); err != nil {
 		return err
 	}
