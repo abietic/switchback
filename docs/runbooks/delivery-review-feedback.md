@@ -97,6 +97,14 @@ produce a new profile identity. Restore the approved configuration to resume
 a pending job bound to the previous profile. Review failures leave the delivery
 available for human Rework or Accept.
 
+### API migration checks
+
+Select `api-migration-checks.v1` in the operator-approved Argus configuration
+with a reviewer build that supports it. Pin exactly `facts.json` and
+`checks.csv` for this profile. The report has a fenced CSV block with the
+columns `check_id,expected,observed`. Each version receives its own receipt
+bound to that frozen report.
+
 ### Frozen CSV table preview
 
 A verified Markdown report can include a fenced code block with the language

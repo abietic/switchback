@@ -11,7 +11,6 @@ const { chromium } = await import(pathToFileURL(modulePath).href);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const marks = [];
 const commands = [];
-const taskTitle = 'lets-quant 研究报告';
 const profile = 'deepseek-yhc-first-report-v1';
 const reworkMarker = 'REWORK-RESEARCH-REPORT';
 let taskId;
@@ -35,6 +34,10 @@ async function gate(stage, timeout = 120000) {
 }
 const listener = await gate('listen');
 const namedReports = listener.named_reports === true;
+const apiMigration = listener.api_migration === true;
+const taskTitle = apiMigration ? '接口迁移检查报告' : 'lets-quant 研究报告';
+const reportHeading = apiMigration ? taskTitle : /lets-quant/i;
+const initialMarker = apiMigration ? 'OFFLINE-API-MIGRATION-INITIAL-REPORT' : 'OFFLINE-LETS-QUANT-INITIAL-REPORT';
 assert.match(listener.guest_evidence, /^\/var\/lib\/switchback-engine\/switchback-first-report-stub-[a-z0-9_]+$/);
 
 async function signal(name) {
@@ -159,8 +162,8 @@ async function compareFrozenReports() {
   const revised = comparison.getByRole('region', { name: 'Selected version' });
   await verifyProvenance(baseline, first.checksum);
   await verifyProvenance(revised, second.checksum);
-  await baseline.getByRole('heading', { name: /lets-quant/i }).waitFor();
-  await revised.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  await baseline.getByRole('heading', { name: reportHeading }).waitFor();
+  await revised.getByRole('heading', { name: reportHeading }).waitFor();
   await verifyMetricTable(baseline, first);
   await verifyMetricTable(revised, second);
   const baselineBody = await baseline.locator('.report-markdown').innerText();
@@ -243,7 +246,7 @@ try {
   await page.getByRole('button', { name: 'Create task', exact: true }).click();
   await page.getByLabel('Title').fill(taskTitle);
   const goal = namedReports ? 'Deliver two independent named reports A and B together.' : 'Deliver the first frozen research report.';
-  await page.getByLabel('Goal').fill('OFFLINE-LETS-QUANT-INITIAL-REPORT. ' + goal);
+  await page.getByLabel('Goal').fill(initialMarker + '. ' + goal);
   await page.getByLabel('Agent').selectOption(profile);
   await mark('在网页选择 YHC 并填写任务');
   await screenshot('00-create-yhc-task');
@@ -281,17 +284,17 @@ try {
     await screenshot('01a-original-A1');
   }
   await selectTargetSeries(first);
-  await workbench.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  await workbench.getByRole('heading', { name: reportHeading }).waitFor();
   assert.equal(await version.inputValue(), first.artifact_id);
   await mark('首版冻结报告');
   await screenshot('01-first-report');
   const receipt = await clickReview(first);
   assert.equal(receipt.verdict, 'rework_required');
   assert.deepEqual(receipt.findings.map((item) => item.code), first.findings);
-  assert.equal(receipt.findings.length, 3);
+  assert.equal(receipt.findings.length, apiMigration ? 2 : 3);
   await page.getByText('Argus requested rework.', {exact:true}).waitFor();
-  await page.getByText(receipt.findings[2].summary, {exact:true}).scrollIntoViewIfNeeded();
-  await mark('Argus 首审指出三项问题', 3100);
+  await page.getByText(receipt.findings.at(-1).summary, {exact:true}).scrollIntoViewIfNeeded();
+  await mark(`Argus 首审指出${receipt.findings.length}项问题`, 3100);
   await screenshot('02-three-findings');
 
   const field = page.getByLabel('Request changes message');
@@ -311,7 +314,7 @@ try {
   assert.notEqual(second.artifact_id, first.artifact_id);
   assert.notEqual(second.run_id, first.run_id);
   assert.notEqual(second.checksum, first.checksum);
-  const actualReport = workbench.getByRole('heading', { name: /lets-quant/i });
+  const actualReport = workbench.getByRole('heading', { name: reportHeading });
   await conversations.getByRole('button', { name: /^Turn 2 Completed$/ }).click();
   const currentRevision = page.getByText(`Task revision ${second.revision}`, { exact: true });
   if (!await currentRevision.waitFor({ timeout: 10000 }).then(() => true, () => false)) {
@@ -454,7 +457,7 @@ try {
     refreshed_status: listed.status, refreshed_revision: detail.revision,
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
     reopened_viewports: [1440, 390], mobile_refreshed_status: mobileTask.status,
-    named_reports: namedReports, a1_receipt: siblingReceipt ? compactReceipt(siblingReceipt) : null,
+    named_reports: namedReports, api_migration: apiMigration, a1_receipt: siblingReceipt ? compactReceipt(siblingReceipt) : null,
     metric_tables: [sibling, first, second].filter(item => item?.metric_table).map(item => ({
       artifact_id: item.artifact_id, checksum: item.checksum, rows: item.metric_table,
     })),

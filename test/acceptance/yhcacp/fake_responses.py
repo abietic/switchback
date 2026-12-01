@@ -4,6 +4,7 @@ import hmac
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 
 import secrets
@@ -12,7 +13,7 @@ from threading import Thread
 import model_relay
 
 
-FIRST = "OFFLINE-LETS-QUANT-INITIAL-REPORT"
+FIRST = os.environ.get("SWITCHBACK_TEST_INITIAL_MARKER", "OFFLINE-LETS-QUANT-INITIAL-REPORT")
 REWORK = "REWORK-RESEARCH-REPORT"
 ROOT = Path("/run/fixture")
 PERMITS = Path("/run/fixture-permit")
@@ -67,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.refuse(400, "incorrect_rework_target_in_worker_prompt")
                     return
                 summaries = json.loads((CONTROL / "review-findings.json").read_bytes())
-                if len(summaries) != 3 or not all(summary in latest for summary in summaries):
+                if not summaries or not all(summary in latest for summary in summaries):
                     self.refuse(400, "review_findings_missing_from_rework")
                     return
                 history = [text(message.get("content")) for message in messages
