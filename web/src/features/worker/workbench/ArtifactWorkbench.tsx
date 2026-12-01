@@ -59,8 +59,14 @@ export function ArtifactWorkbench({
   const [comparisonID, setComparisonID] = useState<string>();
   const [comparisonLayout, setComparisonLayout] = useState<"auto" | "split" | "inline">("auto");
   const artifact = tab === "report" ? report : patch;
+  const reportSeries = new Map<string, ArtifactSummary>();
+  for (const item of artifacts) {
+    if (report?.task_id && item.task_id === report.task_id && item.type === "report") {
+      reportSeries.set(item.report_key ?? "", item);
+    }
+  }
   const versions = artifact?.task_id
-    ? artifacts.filter((candidate) => candidate.task_id === artifact.task_id && candidate.type === artifact.type)
+    ? artifacts.filter((candidate) => candidate.task_id === artifact.task_id && candidate.type === artifact.type && candidate.report_key === artifact.report_key)
     : [];
   const comparison = versions.find((version) => version.artifact_id === comparisonID && version.artifact_id !== artifact?.artifact_id);
   const view = useArtifactSnapshot(artifact);
@@ -111,6 +117,14 @@ export function ArtifactWorkbench({
       <Tab selected={tab === "files"} disabled={!patch} onClick={() => changeTab("files")} icon={<FolderTree size={15} />} label="Files" />
     </nav>
     {artifact && versions.length > 0 ? <div className="artifact-version-bar">
+      {tab === "report" && (reportSeries.size > 1 || report?.report_key) ? <label>Report series
+        <select value={artifact.report_key ?? ""} onChange={(event) => {
+          const selected = reportSeries.get(event.target.value);
+          if (selected) selectArtifact(selected);
+        }}>
+          {Array.from(reportSeries, ([key, item]) => <option key={key} value={key}>{item.label}</option>)}
+        </select>
+      </label> : null}
       <label>Delivery version
         <select value={artifact.artifact_id} onChange={(event) => {
           const selected = versions.find((version) => version.artifact_id === event.target.value);
@@ -196,7 +210,7 @@ function FrozenTextDiff({ before, after, theme }: {
 type PreviewState = { artifactID: string; checksum: string; preview?: ArtifactPreview; error?: string };
 
 function useArtifactSnapshot(artifact?: ArtifactSummary): PreviewState | undefined {
-  const { artifact_id: artifactID, checksum, task_id: taskID, type, worker_run_id: runID, agent_turn_id: turnID } = artifact ?? {};
+  const { artifact_id: artifactID, checksum, task_id: taskID, report_key: reportKey, type, worker_run_id: runID, agent_turn_id: turnID } = artifact ?? {};
   const [state, setState] = useState<PreviewState>();
   useEffect(() => {
     if (!artifactID || !checksum) return;
@@ -205,7 +219,7 @@ function useArtifactSnapshot(artifact?: ArtifactSummary): PreviewState | undefin
       if (controller.signal.aborted) return;
       if (outcome.kind !== "available") throw new Error("Artifact review is unavailable.");
       const { data } = outcome.preview;
-      if (data.checksum !== checksum || (taskID && data.task_id !== taskID) || data.type !== type ||
+      if (data.checksum !== checksum || (taskID && data.task_id !== taskID) || data.type !== type || data.report_key !== reportKey ||
           data.worker_run_id !== runID || data.agent_turn_id !== turnID) {
         throw new Error("The Artifact metadata no longer matches this delivery.");
       }
@@ -215,9 +229,9 @@ function useArtifactSnapshot(artifact?: ArtifactSummary): PreviewState | undefin
       setState({ artifactID, checksum, error: cause instanceof Error ? cause.message : "Artifact review is unavailable." });
     });
     return () => controller.abort();
-  }, [artifactID, checksum, runID, taskID, turnID, type]);
+  }, [artifactID, checksum, runID, taskID, turnID, type, reportKey]);
   if (state?.artifactID !== artifactID || state?.checksum !== checksum) return undefined;
-  if (state?.preview && ((taskID && state.preview.data.task_id !== taskID) || state.preview.data.type !== type ||
+  if (state?.preview && ((taskID && state.preview.data.task_id !== taskID) || state.preview.data.type !== type || state.preview.data.report_key !== reportKey ||
       state.preview.data.worker_run_id !== runID || state.preview.data.agent_turn_id !== turnID)) return undefined;
   return state;
 }

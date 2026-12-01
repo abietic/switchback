@@ -101,10 +101,9 @@ func runtimeObservationReport(turn pendingTurn, recordedAt time.Time, raw, patch
 	var report []byte
 	for _, object := range bundle.Objects {
 		if object.Kind == artifactdomain.KindReport {
-			if report != nil {
-				return nil, errors.New("multiple Turn reports")
-			}
+			// Legacy Turn observations carry the first report in canonical key order.
 			report = object.Payload
+			break
 		}
 	}
 	if len(report) == 0 {

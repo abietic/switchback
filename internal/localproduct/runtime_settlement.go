@@ -61,6 +61,7 @@ type runtimeSettlementEvidenceInput struct {
 	NoFilesChanged                bool      `json:"no_files_changed,omitempty"`
 	ServerRecordedAt              time.Time `json:"server_recorded_at,omitempty"`
 	WorkerRecordedAt              time.Time `json:"worker_recorded_at,omitempty"`
+	TargetReportKey               string    `json:"target_report_key,omitempty"`
 	ReportArtifactID              string    `json:"report_artifact_id,omitempty"`
 	PatchArtifactID               string    `json:"patch_artifact_id,omitempty"`
 	ArtifactCreatedAt             time.Time `json:"artifact_created_at,omitempty"`
@@ -1413,6 +1414,19 @@ func (runner *runtimeRunner) prepareRuntimeSettlementEvidence(
 			"terminal AgentTurn trace range is empty",
 		)
 	}
+	var targetKey string
+	if len(turn.Content) == 0 {
+		if err := runner.loadRuntimeObservationTurn(ctx, &turn); err != nil {
+			return runtimeTurnSettlementCheckpoint{}, err
+		}
+	}
+	content, err := contractsv1.DecodeTurnPromptContent(turn.Content)
+	if err != nil {
+		return runtimeTurnSettlementCheckpoint{}, fmt.Errorf("read frozen Turn target: %w", err)
+	}
+	if content.ReworkTarget != nil {
+		targetKey = content.ReworkTarget.ReportKey
+	}
 	patch, err := buildWorkspacePatch(
 		ctx,
 		runner.configuration.WorkspaceSourceRoot,
@@ -1516,6 +1530,7 @@ func (runner *runtimeRunner) prepareRuntimeSettlementEvidence(
 			ServerRecordedAt:              recordedAt,
 			WorkerRecordedAt:              recordedAt,
 			ReportArtifactID:              reportArtifactID,
+			TargetReportKey:               targetKey,
 			PatchArtifactID:               patchArtifactID,
 			ArtifactCreatedAt:             recordedAt,
 			SourceCheckpointID:            "working-copy-start-" + turn.WorkerRunID,
@@ -1731,6 +1746,7 @@ func (runner *runtimeRunner) finalizeRuntimeSettlementEvidence(
 			ServerRecordedAt:       input.ServerRecordedAt,
 			WorkerRecordedAt:       input.WorkerRecordedAt,
 			RawACPJSONL:            rawTrace,
+			TargetReportKey:        input.TargetReportKey,
 			ObservationSourceJSONL: observationSource,
 			Patch:                  patch,
 			NoFilesChanged:         input.NoFilesChanged,

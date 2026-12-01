@@ -24,6 +24,29 @@ Use `passed` with `findings: []`, or `rework_required` with one to twenty findin
 
 `GET /api/v1/tasks/{task_id}/delivery-review` returns the current Task revision and its current report's review, or `review: null`. In the production Worker page, select **Check Argus review** under **Delivery review**. A rework replaces the current report's review view as the Task moves to a new delivery. The separate **Accept** and **Request rework** actions remain available through the Task initiator's command path.
 
+## Named report versions
+
+Migration `000030` gives each report its own review job within a delivery.
+A Worker delivering multiple reports starts its final response with the marker
+on its own line, followed by a JSON array (up to 16 entries).
+
+```text
+:::switchback-reports-v1
+[{"key":"A","markdown":"# Cost analysis\n..."},{"key":"B","markdown":"# Risk analysis\n..."}]
+```
+
+Keys are case-sensitive and scoped to the Task. Use the same key for revisions
+of the same report. A plain Markdown response to a targeted rework inherits
+the selected report's key. A named response to that rework must contain only
+that key. Existing single reports retain their unnamed version history.
+
+In the Worker workbench, choose **Report series**, then **Delivery version**.
+**Compare with** lists versions of that series in the same Task. Each panel
+loads its own frozen receipt through
+`GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}/delivery-review`.
+On an A+B delivery followed by a B-only rework, A keeps its original version
+and receipt. The latest Task result contains the artifacts from the B delivery.
+
 ## Automatic local Argus review
 
 Apply migration `000029`. Point `SWITCHBACK_ARGUS_REPORT_REVIEW_CONFIG` to an

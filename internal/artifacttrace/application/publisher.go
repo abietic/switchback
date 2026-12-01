@@ -160,10 +160,9 @@ func (publisher ArtifactMetadataPublisher) verifyArtifactRefs(
 	ctx context.Context,
 	evidence FinalizedTurnEvidence,
 ) error {
-	if len(evidence.ArtifactRefs) != 2 {
-		return fmt.Errorf("%w: terminal Turn requires report and patch ArtifactRefs", ErrEvidenceIdentity)
+	if _, err := contractsv1.TerminalReportKey(evidence.ArtifactRefs); err != nil {
+		return fmt.Errorf("%w: %v", ErrEvidenceIdentity, err)
 	}
-	seen := make(map[string]struct{}, 2)
 	manifest := evidence.Manifest
 	for _, artifact := range evidence.ArtifactRefs {
 		if err := artifact.Validate(); err != nil {
@@ -176,21 +175,12 @@ func (publisher ArtifactMetadataPublisher) verifyArtifactRefs(
 			artifact.RuntimeGeneration != manifest.RuntimeGeneration {
 			return fmt.Errorf("%w: Artifact %s provenance differs from TraceManifest", ErrEvidenceIdentity, artifact.ArtifactID)
 		}
-		if _, exists := seen[artifact.Type]; exists {
-			return fmt.Errorf("%w: duplicate %s ArtifactRef", ErrEvidenceIdentity, artifact.Type)
-		}
-		seen[artifact.Type] = struct{}{}
 		key, err := objectKey(artifact.URI)
 		if err != nil {
 			return fmt.Errorf("%w: Artifact URI: %v", ErrEvidenceIdentity, err)
 		}
 		if err := publisher.Objects.Verify(ctx, key, "sha256:"+artifact.SHA256); err != nil {
 			return fmt.Errorf("%w: verify Artifact %s: %v", ErrEvidenceIntegrity, artifact.ArtifactID, err)
-		}
-	}
-	for _, kind := range []string{"report", "patch"} {
-		if _, exists := seen[kind]; !exists {
-			return fmt.Errorf("%w: missing %s ArtifactRef", ErrEvidenceIdentity, kind)
 		}
 	}
 	return nil

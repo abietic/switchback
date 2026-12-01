@@ -5,6 +5,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version","artifact_id","tenant_id","user_id","workspace_id","task_id","worker_session_id","worker_run_id","agent_turn_id","runtime_instance_id","runtime_generation","type","uri","sha256","size_bytes","permission","retention_policy_ref","storage_tier","availability","completeness","completeness_reason","source_checkpoint_ref","available_actions","created_at"],
+  "allOf": [{"if":{"required":["report_key"]},"then":{"properties":{"type":{"const":"report"}}}}],
   "properties": {
     "schema_version": {"const":"artifact.v1"},
     "artifact_id": {"type":"string","minLength":1},
@@ -18,6 +19,7 @@
     "runtime_instance_id": {"type":"string","minLength":1},
     "runtime_generation": {"type":"integer","minimum":1},
     "type": {"enum":["report","patch"]},
+    "report_key": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
     "uri": {"type":"string","minLength":1},
     "sha256": {"type":"string","pattern":"^[a-f0-9]{64}$"},
     "size_bytes": {"type":"integer","minimum":0},

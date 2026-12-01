@@ -65,6 +65,7 @@ type turnSettlementEvidenceInputProof struct {
 	NoFilesChanged                bool      `json:"no_files_changed"`
 	ServerRecordedAt              time.Time `json:"server_recorded_at"`
 	WorkerRecordedAt              time.Time `json:"worker_recorded_at"`
+	TargetReportKey               string    `json:"target_report_key,omitempty"`
 	ReportArtifactID              string    `json:"report_artifact_id"`
 	PatchArtifactID               string    `json:"patch_artifact_id"`
 	ArtifactCreatedAt             time.Time `json:"artifact_created_at"`
@@ -96,8 +97,9 @@ type turnSettlementFinalizedEvidenceProof struct {
 }
 
 type turnSettlementFinalizedObjectProof struct {
-	Kind   string       `json:"Kind"`
-	Stored StoredObject `json:"Stored"`
+	ReportKey string       `json:"ReportKey,omitempty"`
+	Kind      string       `json:"Kind"`
+	Stored    StoredObject `json:"Stored"`
 }
 
 type turnSettlementDomainProof struct {
@@ -449,7 +451,7 @@ func validateTurnSettlementFinalizedObjects(
 	proof turnSettlementCheckpointProof,
 ) error {
 	hasObservationSource := proof.EvidenceInput.ObservationSourceSnapshotFile != ""
-	expectedObjectCount := 4
+	expectedObjectCount := 2 + len(finalized.ArtifactRefs)
 	expectedSegmentCount := 2
 	if hasObservationSource {
 		expectedObjectCount++
@@ -476,7 +478,11 @@ func validateTurnSettlementFinalizedObjects(
 				object.Kind,
 			)
 		}
-		if _, exists := objects[object.Kind]; exists {
+		if object.ReportKey != "" && (object.Kind != "report" || !contractsv1.ValidReportKey(object.ReportKey)) {
+			return turnSettlementCheckpointProofError("invalid object report key")
+		}
+		slot := contractsv1.ArtifactSlot(object.Kind, object.ReportKey)
+		if _, exists := objects[slot]; exists {
 			return turnSettlementCheckpointProofError(
 				"finalized evidence contains duplicate object %q",
 				object.Kind,
@@ -488,7 +494,7 @@ func validateTurnSettlementFinalizedObjects(
 		); err != nil {
 			return err
 		}
-		objects[object.Kind] = object.Stored
+		objects[slot] = object.Stored
 	}
 	if objects["patch"].Checksum != proof.EvidenceInput.PatchDigest ||
 		objects["patch"].Size != proof.EvidenceInput.PatchSize {
@@ -553,12 +559,12 @@ func validateTurnSettlementArtifactRefs(
 	finalized turnSettlementFinalizedEvidenceProof,
 	proof turnSettlementCheckpointProof,
 ) error {
-	if len(finalized.ArtifactRefs) != 2 {
+	primaryKey, err := contractsv1.TerminalReportKey(finalized.ArtifactRefs)
+	if err != nil {
 		return turnSettlementCheckpointProofError(
 			"finalized evidence must contain both frozen Artifact refs",
 		)
 	}
-	artifacts := make(map[string]string, len(finalized.ArtifactRefs))
 	for _, artifact := range finalized.ArtifactRefs {
 		if err := artifact.Validate(); err != nil {
 			return turnSettlementCheckpointProofError(
@@ -569,7 +575,10 @@ func validateTurnSettlementArtifactRefs(
 		var expectedID string
 		switch artifact.Type {
 		case "report":
-			expectedID = proof.FrozenArtifacts.ReportArtifactID
+			if target := proof.EvidenceInput.TargetReportKey; target != "" && artifact.ReportKey != target {
+				return turnSettlementCheckpointProofError("report differs from rework target")
+			}
+			expectedID = contractsv1.FrozenReportID(proof.FrozenArtifacts.ReportArtifactID, artifact.ReportKey, primaryKey)
 		case "patch":
 			expectedID = proof.FrozenArtifacts.PatchArtifactID
 		default:
@@ -578,14 +587,8 @@ func validateTurnSettlementArtifactRefs(
 				artifact.Type,
 			)
 		}
-		if _, exists := artifacts[artifact.Type]; exists {
-			return turnSettlementCheckpointProofError(
-				"finalized evidence contains duplicate %s Artifact",
-				artifact.Type,
-			)
-		}
 		input := proof.EvidenceInput
-		stored := finalizedObjectByKind(finalized.Objects, artifact.Type)
+		stored := finalizedObjectByKind(finalized.Objects, artifact.Type, artifact.ReportKey)
 		if artifact.ArtifactID != expectedID ||
 			artifact.TenantID != input.TenantID ||
 			artifact.UserID != input.UserID ||
@@ -608,17 +611,16 @@ func validateTurnSettlementArtifactRefs(
 				artifact.Type,
 			)
 		}
-		artifacts[artifact.Type] = artifact.ArtifactID
 	}
 	return nil
 }
 
 func finalizedObjectByKind(
 	objects []turnSettlementFinalizedObjectProof,
-	kind string,
+	kind, reportKey string,
 ) StoredObject {
 	for _, object := range objects {
-		if object.Kind == kind {
+		if object.Kind == kind && object.ReportKey == reportKey {
 			return object.Stored
 		}
 	}
@@ -704,7 +706,8 @@ func validateTurnSettlementPublicationProof(
 			"publication Trace differs from finalized evidence",
 		)
 	}
-	if len(proof.Publication.ArtifactIDs) != 2 {
+	refs := proof.Evidence.Finalized.ArtifactRefs
+	if len(proof.Publication.ArtifactIDs) != len(refs) {
 		return turnSettlementCheckpointProofError(
 			"publication must contain both frozen Artifacts",
 		)
@@ -716,16 +719,13 @@ func validateTurnSettlementPublicationProof(
 		}
 		published[artifactID] = struct{}{}
 	}
-	if len(published) != 2 {
+	if len(published) != len(refs) {
 		return turnSettlementCheckpointProofError(
 			"publication contains duplicate Artifact proof",
 		)
 	}
-	for _, artifactID := range []string{
-		proof.FrozenArtifacts.ReportArtifactID,
-		proof.FrozenArtifacts.PatchArtifactID,
-	} {
-		if _, exists := published[artifactID]; !exists {
+	for _, ref := range refs {
+		if _, exists := published[ref.ArtifactID]; !exists {
 			return turnSettlementCheckpointProofError(
 				"publication differs from frozen Artifact proof",
 			)

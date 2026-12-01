@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -427,4 +428,65 @@ func assertCount(t *testing.T, pool *pgxpool.Pool, table string, want int) {
 	if count != want {
 		t.Fatalf("%s count=%d, want %d", table, count, want)
 	}
+}
+
+func TestNamedReportPublicationReplaysExactFrozenArtifacts(t *testing.T) {
+	pool := postgrestest.Open(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seedEvidenceTarget(t, pool, now)
+	objects, err := artifactlocal.NewObjectStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := finalizeCommand(t, now)
+	var event map[string]string
+	if err := json.Unmarshal(input.RawACPJSONL, &event); err != nil {
+		t.Fatal(err)
+	}
+	message, _ := json.Marshal(":::switchback-reports-v1\n" + `[{"key":"B","markdown":"same bytes"},{"key":"A","markdown":"same bytes"}]`)
+	event["frame"] = strings.Replace(event["frame"], `"Done."`, string(message), 1)
+	input.RawACPJSONL, err = json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalized, err := (artifactapp.TurnEvidenceFinalizer{
+		Store: objects, IDs: &sequenceIDs{values: []string{"artifact-report-1", "artifact-patch-1"}},
+		Now: func() time.Time { return now.Add(time.Minute) },
+		Policy: artifactapp.FinalizationPolicy{
+			ArtifactPermission:         contractsv1.ArtifactPermission{Visibility: "private", PolicyRevision: "single-user-local-v1"},
+			ArtifactRetentionPolicyRef: "artifact-default-v1", TraceLifecyclePolicyRef: "trace-default-v1",
+		},
+	}).Execute(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := artifactapp.ArtifactMetadataPublisher{
+		Objects: objects, Metadata: artifactpostgres.NewMetadataStore(pool),
+		IDs: &sequenceIDs{values: []string{"event-evidence-1", "event-replay", "event-conflict"}},
+		Now: func() time.Time { return now.Add(2 * time.Minute) },
+	}
+	command := artifactapp.PublishTurnEvidenceCommand{
+		Evidence: finalized, ExpectedSessionRevision: 4, ExpectedRunRevision: 3,
+		ExpectedTurnRevision: 2, ExpectedRuntimeRevision: 2, IdempotencyKey: "publish-turn-1",
+	}
+
+	first, err := publisher.Execute(ctx, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := finalized.ArtifactRefs
+	if len(refs) != 3 || refs[0].ReportKey != "A" || refs[1].ReportKey != "B" || refs[0].ArtifactID == refs[1].ArtifactID || refs[0].SHA256 != refs[1].SHA256 || refs[0].URI == refs[1].URI {
+		t.Fatalf("named refs %+v", refs)
+	}
+	second, err := publisher.Execute(ctx, command)
+	if err != nil || !reflect.DeepEqual(first, second) {
+		t.Fatalf("replay %+v: %v", second, err)
+	}
+	command.Evidence.ArtifactRefs[0].ReportKey = "C"
+	if _, err := publisher.Execute(ctx, command); !errors.Is(err, artifactpostgres.ErrPublicationConflict) {
+		t.Fatalf("rebound report key: %v", err)
+	}
+	assertCount(t, pool, "artifact_refs", 3)
+	assertCount(t, pool, "outbox_events", 1)
 }

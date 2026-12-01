@@ -122,6 +122,7 @@ type ArtifactRef struct {
 	RuntimeInstanceID   RuntimeInstanceID  `json:"runtime_instance_id"`
 	RuntimeGeneration   uint32             `json:"runtime_generation"`
 	Type                string             `json:"type"`
+	ReportKey           string             `json:"report_key,omitempty"`
 	URI                 string             `json:"uri"`
 	SHA256              string             `json:"sha256"`
 	SizeBytes           int64              `json:"size_bytes"`
@@ -161,6 +162,9 @@ func (artifact ArtifactRef) Validate() error {
 	}
 	if artifact.RuntimeGeneration == 0 || artifact.SizeBytes < 0 || artifact.CreatedAt.IsZero() {
 		return fmt.Errorf("Artifact runtime generation, size, and created_at are invalid")
+	}
+	if artifact.ReportKey != "" && (artifact.Type != "report" || !ValidReportKey(artifact.ReportKey)) {
+		return fmt.Errorf("invalid report_key on ArtifactRef")
 	}
 	if artifact.Type != "report" && artifact.Type != "patch" {
 		return fmt.Errorf("unsupported M1 Artifact type %q", artifact.Type)
