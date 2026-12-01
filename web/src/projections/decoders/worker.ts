@@ -6,6 +6,7 @@ import {
   type StatusTone,
   type WorkerDetailData,
   type WorkerTimelineTurn,
+  readReworkTarget,
   requireArray,
   requireBoolean,
   requireNonNegativeInteger,
@@ -386,11 +387,18 @@ function parseApproval(value: unknown): ApprovalRequest {
   };
 }
 
+// Older Worker snapshots stored pgx's local offset on these three timeline clocks.
+function timelineTimestamp(value: unknown, label: string): string {
+  const timestamp = requireString(value, label);
+  requireTimestamp(timestamp.replace(/[+-](?:[01]\d|2[0-3]):[0-5]\d$/, "Z"), label);
+  return timestamp;
+}
+
 function parseTimelineTurn(value: unknown): WorkerTimelineTurn {
   const turn = requireRecord(value, "Worker timeline turn");
   const status = closedString(turn.status, turnStatuses, "timeline AgentTurn status");
   const terminalAt = optionalOmitted(turn, "terminal_at", (item) => (
-    requireTimestamp(item, "timeline terminal_at")
+    timelineTimestamp(item, "timeline terminal_at")
   ));
   if (terminalStatuses.has(status) !== (terminalAt !== undefined)) {
     throw new Error("Worker timeline terminal authority is invalid");
@@ -401,19 +409,21 @@ function parseTimelineTurn(value: unknown): WorkerTimelineTurn {
   const latestCheckpointedAt = optionalOmitted(
     turn,
     "latest_checkpointed_at",
-    (item) => requireTimestamp(item, "timeline latest_checkpointed_at"),
+    (item) => timelineTimestamp(item, "timeline latest_checkpointed_at"),
   );
   const projectionLagMillis = optionalOmitted(
     turn,
     "projection_lag_millis",
     (item) => nonNegativeSafeInteger(item, "timeline projection lag"),
   );
+  const target = readReworkTarget(turn.rework_target);
   const parsed = {
+    ...(target ? { rework_target: target } : {}),
     worker_run_id: canonicalIdentity(turn.worker_run_id, "timeline WorkerRun id"),
     agent_turn_id: canonicalIdentity(turn.agent_turn_id, "timeline AgentTurn id"),
     display_stream_id: canonicalIdentity(turn.display_stream_id, "timeline Display stream id"),
     status,
-    started_at: requireTimestamp(turn.started_at, "timeline started_at"),
+    started_at: timelineTimestamp(turn.started_at, "timeline started_at"),
     ...(terminalAt === undefined ? {} : { terminal_at: terminalAt }),
     prompt: requireText(turn.prompt, "timeline prompt"),
     parts,

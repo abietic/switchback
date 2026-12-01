@@ -31,6 +31,7 @@ type CurrentDeliveryReview struct {
 }
 
 type DeliveryReviewStore interface {
+	ReadArtifactDeliveryReview(context.Context, DeliveryReviewScope, string) (DeliveryReviewReceipt, error)
 	RecordDeliveryReview(context.Context, DeliveryReviewScope, contractsv1.DeliveryReview) (DeliveryReviewReceipt, error)
 	ReadDeliveryReview(context.Context, DeliveryReviewScope) (CurrentDeliveryReview, error)
 }

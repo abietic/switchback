@@ -58,7 +58,7 @@ const browser = await chromium.launch({
 });
 const context = await browser.newContext({
   viewport: { width: 1440, height: 900 },
-  locale: 'zh-CN',
+  locale: 'zh-CN', timezoneId: 'Asia/Shanghai',
   serviceWorkers: 'block',
   recordVideo: { dir: join(out, 'video'), size: { width: 1440, height: 900 } },
 });
@@ -88,10 +88,11 @@ await context.route('**/*', async (route) => {
       assert.equal(payload.expected_task_revision, target.revision);
       if (action === 'rework') {
         assert.ok(payload.message.startsWith(reworkMarker + '\n'));
-        assert.ok(payload.message.endsWith('\n\nArtifact: ' + target.artifact_id));
+        assert.equal(payload.target_artifact_id, target.artifact_id);
+        assert.ok(!payload.message.includes(target.artifact_id));
       }
     }
-    commands.push({ action, revision: payload.expected_task_revision });
+    commands.push({ action, revision: payload.expected_task_revision, target_artifact_id: payload.target_artifact_id });
     await route.continue();
   } catch (error) {
     routeFailure = error;
@@ -102,7 +103,6 @@ const started = performance.now();
 const page = await context.newPage();
 page.setDefaultTimeout(25000);
 const workbench = page.getByRole('region', { name: 'Artifact workbench' });
-const reviewButton = page.getByRole('button', { name: 'Check Argus review', exact: true });
 const conversations = page.getByRole('navigation', { name: 'Conversation turns' });
 const version = workbench.getByLabel('Delivery version');
 const requestForArtifact = workbench.getByRole('button', { name: 'Request changes for this artifact', exact: true });
@@ -141,16 +141,30 @@ async function compareFrozenReports() {
   return { comparison, baselineBody, revisedBody };
 }
 
-async function clickReview(target) {
-  const wanted = '/api/v1/tasks/' + target.task_id + '/delivery-review';
+async function clickReview(target, scope = workbench) {
+  const wanted = '/api/v1/tasks/' + target.task_id + '/artifacts/' + target.artifact_id + '/delivery-review';
   const response = page.waitForResponse((r) => r.url() === origin + wanted && r.request().method() === 'GET');
-  await reviewButton.click();
+  await scope.getByRole('button', { name: 'Check Argus review', exact: true }).click();
   const reply = await response;
   assert.equal(reply.status(), 200);
   const receipt = await reply.json();
-  assert.equal(receipt.task_revision, target.revision);
-  assert.equal(receipt.review.artifact_id, target.artifact_id);
-  return receipt.review;
+  assert.equal(receipt.expected_task_revision, target.revision);
+  assert.equal(receipt.artifact_id, target.artifact_id);
+  assert.equal(receipt.worker_run_id, target.run_id);
+  assert.equal("sha256:" + receipt.artifact_sha256, target.checksum);
+  return receipt;
+}
+async function verifyArchivedReviews(firstReceipt, secondReceipt) {
+  for (const [side, round, receipt] of [
+    ['Comparison version', first, firstReceipt], ['Selected version', second, secondReceipt],
+  ]) {
+    const scope = workbench.getByRole('region', { name: side, exact: true });
+    assert.deepEqual(await clickReview(round, scope), receipt);
+    await scope.getByText(receipt.verdict === 'passed' ? 'Argus review passed.' : 'Argus requested rework.',
+      { exact: true }).waitFor();
+    for (const finding of receipt.findings) await scope.getByText(finding.code, { exact: true }).waitFor();
+    assert.equal(await scope.locator('.studio-review li').count(), receipt.findings.length);
+  }
 }
 function commandResponse(action, target) {
   return page.waitForResponse((r) => r.url() === origin + '/api/v1/tasks/' + target.task_id + '/' + action &&
@@ -236,7 +250,11 @@ try {
   await showExecution(second, /^Turn 2 Completed$/);
   assert.equal(await page.getByLabel('Live Worker activity').count(), 0,
     'A completed, selected turn must not replay live output');
-  await page.getByRole('region', { name: 'Agent turn ' + second.turn_id }).getByText(first.artifact_id, { exact: false }).waitFor();
+  const targetGroup = page.getByRole('group', { name: 'Rework target' });
+  await targetGroup.getByRole('button', { name: first.artifact_id }).waitFor();
+  await targetGroup.locator('summary').click();
+  await targetGroup.getByText(first.run_id, { exact: true }).waitFor();
+  await targetGroup.getByText(first.checksum.slice(7), { exact: true }).waitFor();
   await version.selectOption(first.artifact_id);
   await verifyProvenance(workbench, first.checksum);
   assert.equal(await requestForArtifact.count(), 0, 'Historical artifacts cannot be targeted on the current Task revision');
@@ -299,11 +317,17 @@ try {
   assert.equal(workerSnapshot.data.task_status, 'completed');
   assert.equal(workerSnapshot.data.task_revision, detail.revision);
   assert.ok(workerSnapshot.available_actions.every(({ action }) => !['task.accept', 'task.rework'].includes(action)));
+  for (const turn of workerSnapshot.data.timeline_groups) {
+    for (const field of ['started_at', 'terminal_at', 'latest_checkpointed_at']) {
+      assert.match(turn[field], /Z$/, 'UTC clock on completed Worker turn: ' + field);
+    }
+  }
   await showExecution(first, /^Turn 1 Completed$/);
   await showExecution(second, /^Turn 2 Completed$/);
   await verifyProvenance(workbench, second.checksum);
   assert.equal(await version.inputValue(), second.artifact_id);
   const reopenedComparison = await compareFrozenReports();
+  await verifyArchivedReviews(receipt, checked);
   assert.equal(reopenedComparison.baselineBody, beforeAcceptComparison.baselineBody);
   assert.equal(reopenedComparison.revisedBody, beforeAcceptComparison.revisedBody);
   assert.equal(await page.getByRole('button', { name: 'Accept', exact: true }).count(), 0);
@@ -316,6 +340,12 @@ try {
   await mark('重新打开已验收任务，核对两轮与冻结报告', 2800);
   await screenshot('06-completed-worker-history');
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(origin + '/tasks', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'Completed', exact: true }).click();
+  await row.getByText('completed', { exact: true }).waitFor();
+  await row.getByRole('button', { name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle }).click();
+  await page.waitForURL(origin + '/workers/' + first.worker_session_id);
+  await page.reload({ waitUntil: 'domcontentloaded' });
   const navigation = page.getByRole('navigation', { name: 'Worker views' });
   await navigation.getByRole('button', { name: '对话与过程' }).click();
   await page.getByLabel('Worker timeline').waitFor();
@@ -324,7 +354,16 @@ try {
   await conversations.waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await navigation.getByRole('button', { name: '交付产物' }).click();
+  await version.selectOption(second.artifact_id);
+  await workbench.getByLabel('Compare with').selectOption(first.artifact_id);
+  await verifyArchivedReviews(receipt, checked);
+  await workbench.getByRole('button', {name:'并排预览', exact:true}).click();
+  const mobileComparison = await compareFrozenReports();
+  assert.equal(mobileComparison.baselineBody, beforeAcceptComparison.baselineBody);
+  assert.equal(mobileComparison.revisedBody, beforeAcceptComparison.revisedBody);
+  await workbench.getByRole('button', {name:'行内差异', exact:true}).click();
   await reopenedComparison.comparison.locator('.studio-compare-inline').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Accept', exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await reopenedComparison.comparison.locator('.studio-compare-inline').scrollIntoViewIfNeeded();
   await screenshot('07-mobile-reopened-archived-versions');
@@ -332,6 +371,10 @@ try {
     task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
     refreshed_status: listed[0].status, refreshed_revision: detail.revision,
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
+    reopened_viewports: [1440, 390], historical_reviews: [receipt, checked].map((r) => ({
+      artifact_id: r.artifact_id, worker_run_id: r.worker_run_id, artifact_sha256: r.artifact_sha256,
+      expected_task_revision: r.expected_task_revision, review_run_id: r.review_run_id, verdict: r.verdict,
+    })),
     first_findings: receipt.findings.length, second_findings: checked.findings.length,
     targeted_rework: true, compared_frozen_reports: true, execution_runs: [first.run_id, second.run_id],
     reopened_delivery: {

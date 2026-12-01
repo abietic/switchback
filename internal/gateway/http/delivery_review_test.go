@@ -67,6 +67,11 @@ func TestDeliveryReviewRouteRequiresReviewerAndUsesDeploymentScope(t *testing.T)
 		})
 	}
 	want := taskapp.DeliveryReviewScope{Actor: taskapp.Actor{TenantID: "tenant-local", UserID: "user-local"}, WorkspaceID: "workspace-local", TaskID: "task-example"}
+	historic := httptest.NewRecorder()
+	handler.ServeHTTP(historic, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/task-example/artifacts/artifact-example/delivery-review", nil))
+	if historic.Code != http.StatusOK || store.artifactID != "artifact-example" {
+		t.Fatalf("artifact review path: %d %s", historic.Code, historic.Body)
+	}
 	if store.read != want || store.write != want || store.writes != 1 {
 		t.Fatalf("unexpected store calls: %+v", store)
 	}
@@ -75,11 +80,17 @@ func TestDeliveryReviewRouteRequiresReviewerAndUsesDeploymentScope(t *testing.T)
 type deliveryReviewTestStore struct {
 	read, write taskapp.DeliveryReviewScope
 	writes      int
+	artifactID  string
 }
 
 func (store *deliveryReviewTestStore) ReadDeliveryReview(_ context.Context, scope taskapp.DeliveryReviewScope) (taskapp.CurrentDeliveryReview, error) {
 	store.read = scope
 	return taskapp.CurrentDeliveryReview{TaskRevision: 4}, nil
+}
+
+func (store *deliveryReviewTestStore) ReadArtifactDeliveryReview(_ context.Context, scope taskapp.DeliveryReviewScope, id string) (taskapp.DeliveryReviewReceipt, error) {
+	store.read, store.artifactID = scope, id
+	return taskapp.DeliveryReviewReceipt{DeliveryReview: contractsv1.DeliveryReview{ArtifactID: id}, Reviewer: "argus"}, nil
 }
 
 func (store *deliveryReviewTestStore) RecordDeliveryReview(_ context.Context, scope taskapp.DeliveryReviewScope, review contractsv1.DeliveryReview) (taskapp.DeliveryReviewReceipt, error) {

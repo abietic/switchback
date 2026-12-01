@@ -101,4 +101,29 @@ WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace
 	return result, json.Unmarshal(payload, &result.Review)
 }
 
+// ReadArtifactDeliveryReview resolves a previously accepted receipt against its frozen report.
+func (store *DeliveryStore) ReadArtifactDeliveryReview(ctx context.Context, scope application.DeliveryReviewScope, artifactID string) (application.DeliveryReviewReceipt, error) {
+	receipt := application.DeliveryReviewReceipt{Reviewer: "argus"}
+	var payload []byte
+	err := store.pool.QueryRow(ctx, `SELECT r.payload,r.recorded_at
+FROM tasks t JOIN delivery_reviews r ON r.task_id=t.task_id AND r.artifact_id=$5
+JOIN artifact_refs a ON a.artifact_id=r.artifact_id AND a.task_id=t.task_id
+ AND a.tenant_id=t.tenant_id AND a.user_id=t.initiator_user_id AND a.workspace_id=t.workspace_id
+ AND a.worker_run_id=r.worker_run_id AND a.artifact_type='report' AND a.object_checksum='sha256:'||r.artifact_sha256
+WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace_id=$4
+ AND a.artifact_ref @> jsonb_build_object('artifact_id',r.artifact_id,'worker_run_id',r.worker_run_id,
+   'sha256',r.artifact_sha256,'completeness','complete','availability','online')
+ AND r.payload @> jsonb_build_object('review_run_id',r.review_run_id,'artifact_id',r.artifact_id,
+   'worker_run_id',r.worker_run_id,'artifact_sha256',r.artifact_sha256)`,
+		scope.TaskID, scope.TenantID, scope.UserID, scope.WorkspaceID, artifactID).Scan(&payload, &receipt.RecordedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return receipt, application.ErrDeliveryReviewUnavailable
+	}
+	if err != nil {
+		return receipt, err
+	}
+	receipt.DeliveryReview, err = contractsv1.DecodeDeliveryReview(payload)
+	return receipt, err
+}
+
 var _ application.DeliveryReviewStore = (*DeliveryStore)(nil)

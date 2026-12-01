@@ -1,5 +1,6 @@
 """Exercise production delivery paths against generated offline evidence."""
 from argparse import ArgumentParser
+from datetime import datetime
 from hashlib import sha256
 import importlib.util
 import json
@@ -70,6 +71,8 @@ class YHCReviewAcceptance(harness["Acceptance"]):
             reports = [arg for version in (1, 2) for arg in bind(
                 self.fixture / f"report-v{version}.md", f"/run/fixture/report-v{version}.md")]
             options = (*reports, *(new if item == old else item for item in options))
+        if name in (self.backend, self.postgres):
+            options = ("-e", "TZ=Asia/Shanghai", *options)
         if name == self.backend:
             review_config = self.path / "argus-review.json"
             review_config.write_text(json.dumps({
@@ -265,6 +268,9 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
             view = json.loads(self.request("/api/v1/tasks", command, expected=202))["view_ref"]
         require(re.fullmatch(r"/api/v1/views/task_summary/task-[a-z0-9]+", view), "unexpected Task reference")
         task = view.rsplit("/", 1)[1]
+        backend_offset = docker("exec", self.backend, "date", "+%z")
+        db_zone = self.sql("SHOW TimeZone")
+        require(backend_offset == "+0800" and db_zone == "Asia/Shanghai", "UTC+8 fixture timezone mismatch")
         self.save("submitted-task.json", {"task_id": task, "view": view})
         worker, = wait(self.workers, "Backend did not create the authorized Worker", 40)
         wait(lambda: self.service_ready(worker) and f"worker runtime ready profile={PROFILE}" in harness["container_log"](worker),
@@ -272,6 +278,9 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
         first = self.delivered(view)
         before = self.verify_worker(worker, 1)
         body, v1, receipt1, turn1 = self.verify_delivery(task, first["revision"], 1, "rework_required")
+        target = {"artifact_id": v1["artifact"], "source_worker_run_id": v1["run"],
+                  "artifact_sha256": v1["checksum"].removeprefix("sha256:")}
+        (self.path / "control" / "rework-target.json").write_text(json.dumps(target))
         summaries = [finding["summary"] for finding in receipt1["findings"]]
         require(len(summaries) == 3, "expected three independent findings on report one")
         (self.path / "control" / "review-findings.json").write_text(json.dumps(summaries) + "\n")
@@ -283,6 +292,7 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
         (permits / "current").mkdir(mode=0o700)
 
         rework = {"schema_version": "gateway.task_command.v1", "idempotency_key": "offline-yhc-one-rework",
+                  "target_artifact_id": v1["artifact"],
                   "expected_task_revision": first["revision"], "message": "REWORK-RESEARCH-REPORT\n" + "\n".join(summaries)}
         if self.args.browser:
             self.browser_gate("first", task_id=task, worker_session_id=first["worker_session_id"],
@@ -293,6 +303,10 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
             self.request(f"/api/v1/tasks/{task}/rework", rework, expected=202)
         second = self.delivered(view, first["revision"])
         revised, v2, receipt2, turn2 = self.verify_delivery(task, second["revision"], 2, "passed")
+        saved_target = json.loads(self.sql(f"""
+SELECT content->'rework_target' FROM agent_turns
+WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
+        require(saved_target == target, "persisted rework Turn points at a different frozen artifact")
         after = self.verify_worker(worker, 2)
         require(self.workers() == [worker], "another Worker was allocated")
         for key in ("container", "pid", "started_at", "restart_count", "session_id", "runtime", "generation", "epoch", "process_nonce", "yhc_pid"):
@@ -333,6 +347,18 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
                 "Accept did not persist in PostgreSQL")
         require(self.request(f"/api/v1/artifacts/{v2['artifact']}/content") == revised,
                 "Accept changed the revised Artifact")
+        history = []
+        for revision, original in ((first["revision"], receipt1), (second["revision"], receipt2)):
+            artifact_id = original["artifact_id"]
+            frozen = json.loads(self.request(f"/api/v1/tasks/{task}/artifacts/{artifact_id}/delivery-review"))
+            require(frozen["expected_task_revision"] == revision, "receipt delivery revision differs")
+            # Current-delivery SQL and the historical endpoint may format the same instant differently.
+            require(datetime.fromisoformat(frozen["recorded_at"]) == datetime.fromisoformat(original["recorded_at"])
+                    and {k: v for k, v in frozen.items() if k != "recorded_at"} ==
+                        {k: v for k, v in original.items() if k != "recorded_at"},
+                    "historical receipt changed after Accept")
+            history.append({k: frozen[k] for k in ("artifact_id", "artifact_sha256", "worker_run_id",
+                                                   "expected_task_revision", "review_run_id", "verdict")})
         self.save("task-completed.json", after_accept)
         self.require_consumed_permit()
 
@@ -358,6 +384,8 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
                 "same_acp_session": True, "first_delivery_revision": first["revision"], "second_delivery_revision": second["revision"],
                 "first_verdict": receipt1["verdict"], "first_findings": len(summaries),
                 "second_verdict": receipt2["verdict"], "second_findings": len(receipt2["findings"]),
+                "persisted_rework_target": saved_target, "historical_receipts": history,
+                "backend_offset": backend_offset, "database_timezone": db_zone,
                 "artifact_v1": v1["checksum"], "artifact_v2": v2["checksum"], "v1_immutable_after_rework": True,
                 "trace_v1": v1["trace_checksum"], "trace_v2": v2["trace_checksum"],
                 "model_observations": [turn1["observation_count"], turn2["observation_count"]],

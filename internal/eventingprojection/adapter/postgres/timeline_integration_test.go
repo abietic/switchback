@@ -42,6 +42,15 @@ VALUES
 		!first.HasMore || first.NextCursor == "" || len(first.Turns[0].Parts) != 1 {
 		t.Fatalf("first timeline page=%+v error=%v", first, err)
 	}
+	turn := first.Turns[0]
+	for name, at := range map[string]*time.Time{
+		"started_at": &turn.StartedAt, "terminal_at": turn.TerminalAt,
+		"latest_checkpointed_at": turn.LatestCheckpointedAt,
+	} {
+		if at == nil || at.Location() != time.UTC {
+			t.Errorf("timeline %s must serialize in UTC, got %v", name, at)
+		}
+	}
 	second, err := store.ReadWorkerTimeline(ctx, projectionapp.WorkerTimelineQuery{
 		Viewer:          projectionapp.Viewer{TenantID: "tenant-local", UserID: "user-local"},
 		WorkerSessionID: "session-1", BeforeCursor: first.NextCursor, Limit: 1,

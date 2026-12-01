@@ -75,6 +75,8 @@ jq -e --slurpfile summary "$out/summary.json" '
   .refreshed_revision == $summary[0].accepted_revision and
   ([.commands[].action] == ["create", "rework", "accept"]) and
   .first_findings == 3 and .second_findings == 0 and
+  .reopened_viewports == [1440, 390] and .historical_reviews == $summary[0].historical_receipts and
+  .commands[1].target_artifact_id == $summary[0].persisted_rework_target.artifact_id and
   .targeted_rework and .compared_frozen_reports and ([.execution_runs[]] | unique | length == 2) and
   .reopened_delivery.status == "completed" and .reopened_delivery.revision == .refreshed_revision and
   .reopened_delivery.decision_actions_hidden == true and

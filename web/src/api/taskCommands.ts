@@ -44,6 +44,7 @@ export interface TaskCommandRequest {
   expectedTaskRevision: number;
   idempotencyKey: string;
   message?: string;
+  targetArtifactId?: string;
 }
 
 export interface TaskContinuationRequest {
@@ -84,6 +85,7 @@ export async function submitTaskCommand(fetcher: typeof fetch, request: TaskComm
     idempotency_key: request.idempotencyKey,
     expected_task_revision: request.expectedTaskRevision,
     ...(request.message ? { message: request.message } : {}),
+    ...(request.action === "rework" && request.targetArtifactId ? { target_artifact_id: request.targetArtifactId } : {}),
   });
 }
 

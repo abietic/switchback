@@ -46,6 +46,36 @@ afterEach(() => {
 });
 
 describe("ArtifactWorkbench", () => {
+  it("binds the two read-only comparison receipts to their own frozen versions", async () => {
+    const base = { ...artifact, task_id: "task-completed" };
+    const next = { ...base, artifact_id: "report-2", worker_run_id: "run-2", agent_turn_id: "turn-2",
+      generated_at: "2026-07-25T00:01:00Z", checksum: `sha256:${"b".repeat(64)}` };
+    const online = { availability: "online" as const, review_manifest: manifest("online", true, true) };
+    const audit = { schema_version: "gateway.delivery_review.v1", reviewer: "argus",
+      expected_task_revision: 4, review_run_id: "argus-1", review_result_sha256: "c".repeat(64),
+      recorded_at: "2026-07-25T00:02:00Z" };
+    mockArtifacts({
+      [base.artifact_id]: { ...base, ...online, content: "# First delivery" },
+      [next.artifact_id]: { ...next, ...online, content: "# Revised delivery" },
+    }, {
+      [base.artifact_id]: { ...audit, artifact_id: base.artifact_id, worker_run_id: base.worker_run_id,
+        artifact_sha256: base.checksum.slice(7), verdict: "rework_required",
+        findings: [{ code: "coverage", summary: "Give the sample size." }] },
+      [next.artifact_id]: { ...audit, artifact_id: next.artifact_id, worker_run_id: next.worker_run_id,
+        artifact_sha256: next.checksum.slice(7), expected_task_revision: 6, review_run_id: "argus-2",
+        verdict: "passed", findings: [] },
+    });
+    renderWorkbench({ artifacts: [base, next], onRequestedArtifactHandled: vi.fn() });
+    fireEvent.change(screen.getByLabelText("Compare with"), { target: { value: base.artifact_id } });
+    const left = within(screen.getByRole("region", { name: "Comparison version" }));
+    const right = within(screen.getByRole("region", { name: "Selected version" }));
+    expect(await left.findByText("Give the sample size.")).toBeInTheDocument();
+    expect(await right.findByText("Argus review passed.")).toBeInTheDocument();
+    expect(right.queryByText("Give the sample size.")).toBeNull();
+    expect(left.queryByText("Argus review passed.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Request changes for this artifact" })).toBeNull();
+  });
+
   it("renders a checksum-reviewed Markdown report with provenance", async () => {
     mockArtifact({
       ...artifact,
@@ -447,8 +477,14 @@ function mockArtifact(detail: ArtifactDetailData) {
   mockArtifacts({ [detail.artifact_id]: detail });
 }
 
-function mockArtifacts(details: Record<string, ArtifactDetailData>) {
+function mockArtifacts(details: Record<string, ArtifactDetailData>, receipts: Record<string, unknown> = {}) {
   vi.stubGlobal("fetch", vi.fn().mockImplementation((input: RequestInfo | URL) => {
+    const review = String(input).match(/^\/api\/v1\/tasks\/([^/]+)\/artifacts\/([^/]+)\/delivery-review$/);
+    if (review) {
+      const id = decodeURIComponent(review[2]);
+      const receipt = details[id]?.task_id === decodeURIComponent(review[1]) ? receipts[id] : undefined;
+      return Promise.resolve(receipt ? Response.json(receipt) : Response.json({ code: "target_unavailable" }, { status: 404 }));
+    }
     const artifactID = decodeURIComponent(String(input).split("/").pop() ?? "");
     const detail = details[artifactID];
     const snapshot = artifactSnapshot(detail, artifactID);

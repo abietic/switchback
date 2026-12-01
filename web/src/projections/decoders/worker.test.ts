@@ -101,6 +101,25 @@ describe("WorkerDetail production view contract", () => {
     });
   });
 
+  it("reads older Worker turns persisted with local timezone offsets", () => {
+    const clocks = {
+      started_at: "2024-03-01T00:04:56.123456789+08:00",
+      terminal_at: "2024-02-29T12:35:00.123456-03:30",
+      latest_checkpointed_at: "2024-02-29T21:50:01+05:45",
+    };
+    const data = workerData({ timeline_groups: [timelineTurn(clocks)] });
+    expect(decodeSnapshot(data).effective.data.timeline_groups?.[0]).toMatchObject(clocks);
+  });
+
+  it.each([
+    "2026-02-29T12:00:00+08:00", "2026-07-01T24:00:00-03:00",
+    "2026-07-01T12:00:00+24:00", "2026-07-01T12:00:00+08:60",
+    "2026-07-01T12:00:00", "2026-07-01T12:00:00Z+08:00",
+  ])("rejects an invalid legacy timeline timestamp %s", (terminal_at) => {
+    const data = workerData({ timeline_groups: [timelineTurn({ terminal_at })] });
+    expectMalformed(() => decodeSnapshot(data));
+  });
+
   it("decodes an exact-next effective Delta for both Worker event families", () => {
     for (const eventType of ["view.entity_upserted.v1", "view.stream_checkpointed.v1"]) {
       const decoder = createWorkerViewDecoder(WORKER_SESSION_ID);

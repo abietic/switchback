@@ -841,7 +841,7 @@ func decodeStartCommand(command application.WorkerControlCommand, bootstrap runt
 	decoder := json.NewDecoder(bytes.NewReader(command.Payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&payload); err != nil || decoder.Decode(&struct{}{}) != io.EOF ||
-		payload.Prompt == "" || strings.TrimSpace(payload.Prompt) != payload.Prompt || len(payload.Prompt) > 256<<10 {
+		payload.Prompt == "" || strings.TrimSpace(payload.Prompt) != payload.Prompt || len(payload.Prompt) > contractsv1.MaxWorkerPromptBytes {
 		return "", fmt.Errorf("AgentTurn prompt is invalid")
 	}
 	return payload.Prompt, nil

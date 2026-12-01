@@ -59,6 +59,21 @@ func registerDeliveryReview(mux *http.ServeMux, actor FixedActor, options Delive
 		}
 		writeJSON(response, http.StatusOK, result)
 	})
+	mux.HandleFunc("GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}/delivery-review", func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Cache-Control", "private, no-store")
+		scope := scopeFor(request)
+		artifactID := request.PathValue("artifact_id")
+		if !canonical(scope.TaskID) || contractsv1.ValidateArtifactID(artifactID) != nil {
+			writeCommandError(response, http.StatusBadRequest, "invalid_request", "")
+			return
+		}
+		receipt, err := options.Store.ReadArtifactDeliveryReview(request.Context(), scope, artifactID)
+		if err != nil {
+			writeDeliveryReviewError(response, err)
+			return
+		}
+		writeJSON(response, http.StatusOK, receipt)
+	})
 	if options.TokenSHA256 == "" {
 		return
 	}

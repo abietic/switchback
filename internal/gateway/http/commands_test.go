@@ -43,6 +43,43 @@ func TestGatewayExposesCreateTaskAndExactTaskCommands(t *testing.T) {
 	}
 }
 
+func TestArtifactTargetIsExclusiveToRework(t *testing.T) {
+	commands := &recordingCommands{result: gatewayhttp.CommandResult{CommandID: "event-1", Status: "accepted"}}
+	handler := commandHandler(t, commands)
+	for _, tc := range []struct {
+		action string
+		target any
+		want   int
+	}{
+		{"rework", "artifact-1", 202}, {"rework", nil, 400}, {"rework", "", 400},
+		{"rework", "artifact/path", 400}, {"rework", 123, 400}, {"accept", "artifact-1", 400},
+		{"cancel", "artifact-1", 400}, {"continue", "artifact-1", 400},
+	} {
+		t.Run(fmt.Sprintf("%s/%v", tc.action, tc.target), func(t *testing.T) {
+			body := map[string]any{"schema_version": "gateway.task_command.v1", "idempotency_key": "fixture", "expected_task_revision": 1, "message": "original", "target_artifact_id": tc.target}
+			if tc.action == "continue" {
+				body["schema_version"] = "gateway.task_continuation.v1"
+				body["worker_session_id"], body["worker_run_id"], body["agent_turn_id"] = "session", "run", "turn"
+				body["expected_session_revision"], body["expected_run_revision"], body["expected_turn_revision"] = 1, 1, 1
+				body["interaction_kind"] = "rework"
+			}
+			count := len(commands.taskCommands)
+			response := serveJSON(t, handler, "/api/v1/tasks/task/"+tc.action, marshalJSON(t, body))
+			if response.Code != tc.want {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			}
+			if tc.want == 202 {
+				c := commands.taskCommands[count]
+				if c.TargetArtifactID != tc.target || c.Message != "original" {
+					t.Fatalf("rework command: %+v", c)
+				}
+			} else if len(commands.taskCommands) != count {
+				t.Fatal("invalid command reached service")
+			}
+		})
+	}
+}
+
 func TestGatewayExposesExactWorkerCommands(t *testing.T) {
 	commands := &recordingCommands{result: gatewayhttp.CommandResult{CommandID: "command-worker", Status: "accepted"}}
 	handler := commandHandler(t, commands)

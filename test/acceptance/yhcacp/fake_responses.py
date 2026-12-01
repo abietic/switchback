@@ -60,6 +60,12 @@ class Handler(BaseHTTPRequestHandler):
                           if isinstance(message, dict) and message.get("role") == "user")
             if REWORK in latest:
                 version = 2
+                target = json.loads((CONTROL / "rework-target.json").read_text())
+                marker = "Switchback verified rework target:\n"
+                _, header, remainder = latest.partition(marker)
+                if not header or json.loads(remainder.split("\n", 1)[0]) != target:
+                    self.refuse(400, "incorrect_rework_target_in_worker_prompt")
+                    return
                 summaries = json.loads((CONTROL / "review-findings.json").read_bytes())
                 if len(summaries) != 3 or not all(summary in latest for summary in summaries):
                     self.refuse(400, "review_findings_missing_from_rework")

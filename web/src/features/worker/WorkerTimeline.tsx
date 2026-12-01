@@ -19,6 +19,7 @@ import type {
   WorkerTimelinePage,
   WorkerTimelineTurn,
 } from "../../api/contracts";
+import { readReworkTarget } from "../../api/contracts";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 
 export function WorkerTimeline({
@@ -87,7 +88,13 @@ export function WorkerTimeline({
         { headers: { Accept: "application/json" }, signal: controller.signal },
       );
       if (!response.ok) throw new Error("Older Worker history is unavailable.");
-      const older = await response.json() as WorkerTimelinePage;
+      const raw = await response.json();
+      if (!Array.isArray(raw?.turns) || typeof raw.has_more !== "boolean" ||
+          (raw.has_more && (typeof raw.next_cursor !== "string" || !raw.next_cursor))) {
+        throw new Error("Invalid Worker timeline page.");
+      }
+      const older: WorkerTimelinePage = { turns: raw.turns.map((turn: WorkerTimelineTurn) => ({ ...turn, rework_target: readReworkTarget(turn.rework_target) })),
+        has_more: raw.has_more, next_cursor: raw.next_cursor };
       if (controller.signal.aborted) return;
       setHistory((current) => {
         if (current.page.next_cursor !== cursor) return current;
@@ -162,6 +169,7 @@ function extendHistory(previous: WorkerTimelinePage, latest: WorkerTimelinePage)
 }
 
 function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact: (artifactId: string) => void }) {
+  const target = turn.rework_target;
   return <section className="turn-group" aria-label={`Agent turn ${turn.agent_turn_id}`}>
     <header className="turn-group-header">
       <div><time dateTime={turn.started_at}>{formatTime(turn.started_at)}</time></div>
@@ -171,6 +179,15 @@ function TurnGroup({ turn, onArtifact }: { turn: WorkerTimelineTurn; onArtifact:
       <span className="timeline-icon timeline-user"><GitBranch size={15} /></span>
       <div><header><strong>You</strong><time>{formatTime(turn.started_at)}</time></header><p>{turn.prompt}</p></div>
     </article>
+    {target ? <div className="timeline-entry timeline-rework-target" role="group" aria-label="Rework target">
+      <GitBranch size={15} /><div><strong>返工产物</strong>
+        <button type="button" className="timeline-artifact-link" onClick={() => onArtifact(target.artifact_id)}>{target.artifact_id}</button>
+        <details><summary>来源与摘要</summary><dl>
+          <dt>来源 Run</dt><dd>{target.source_worker_run_id}</dd>
+          <dt>SHA-256</dt><dd>{target.artifact_sha256}</dd>
+        </dl></details>
+      </div>
+    </div> : null}
     <TurnParts parts={turn.parts} onArtifact={onArtifact} />
     <details className="turn-execution">
       <summary><Terminal size={15} /> Execution details <span>{humanStatus(turn.status)}</span></summary>

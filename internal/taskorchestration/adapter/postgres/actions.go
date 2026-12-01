@@ -26,7 +26,7 @@ func (store *Store) ReworkTask(ctx context.Context, record application.ReworkTas
 		WorkerRunID: record.WorkerRunID, AgentTurnID: record.AgentTurnID,
 		ScheduledCommandID: record.ScheduledCommandID, TransitionID: record.TransitionID,
 		EventID: record.EventID, RequestDigest: record.RequestDigest, Now: record.Now,
-	}, false)
+	}, &record.Command)
 	if err != nil {
 		return application.ReworkedTask{}, err
 	}
@@ -41,16 +41,41 @@ func (store *Store) ContinueTaskWithWorker(
 	ctx context.Context,
 	record application.ContinueTaskWithWorkerRecord,
 ) (application.ContinuedTask, error) {
-	return store.continueTaskWithWorker(ctx, record, true)
+	return store.continueTaskWithWorker(ctx, record, nil)
 }
 
 func (store *Store) continueTaskWithWorker(
 	ctx context.Context,
 	record application.ContinueTaskWithWorkerRecord,
-	requireExactTarget bool,
+	rework *application.ReworkTaskCommand,
 ) (application.ContinuedTask, error) {
+	requireExactTarget := rework == nil
 	var result application.ContinuedTask
-	err := platformpostgres.InTransaction(ctx, store.pool, func(tx platformpostgres.Tx) error {
+	err := pgx.BeginTxFunc(ctx, store.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		// Serialize the shared /continue and /rework idempotency key, including across Tasks.
+		// The following statements take fresh READ COMMITTED snapshots after the wait.
+		actor := record.Command.Actor
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(
+jsonb_build_array('continue_task_with_worker'::text,$1::text,$2::text,$3::text)::text,0))`,
+			actor.TenantID, actor.UserID, record.Command.IdempotencyKey); err != nil {
+			return err
+		}
+		var tenantID, initiatorID, workspaceID, status, sessionID, previousRunID string
+		var taskRevision uint64
+		err := tx.QueryRow(ctx, `SELECT tenant_id,initiator_user_id,workspace_id,status,
+COALESCE(worker_session_id,''),COALESCE(current_worker_run_id,''),revision FROM tasks
+WHERE task_id=$1 AND tenant_id=$2 AND initiator_user_id=$3 FOR UPDATE`,
+			record.Command.TaskID, actor.TenantID, actor.UserID).Scan(&tenantID, &initiatorID, &workspaceID, &status, &sessionID, &previousRunID, &taskRevision)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return platformpostgres.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		targeted := rework != nil && rework.TargetArtifactID != ""
+		if targeted && workspaceID != rework.WorkspaceID {
+			return platformpostgres.ErrNotFound
+		}
 		if existing, found, err := readContinuationIdempotencyResult(
 			ctx, tx, record.Command, record.RequestDigest,
 		); err != nil {
@@ -58,19 +83,6 @@ func (store *Store) continueTaskWithWorker(
 		} else if found {
 			result = existing
 			return nil
-		}
-		var tenantID, initiatorID, status, sessionID, previousRunID string
-		var taskRevision uint64
-		err := tx.QueryRow(ctx, `SELECT tenant_id,initiator_user_id,status,
-COALESCE(worker_session_id,''),COALESCE(current_worker_run_id,''),revision
-FROM tasks WHERE task_id=$1 FOR UPDATE`, record.Command.TaskID).Scan(
-			&tenantID, &initiatorID, &status, &sessionID, &previousRunID, &taskRevision)
-		if errors.Is(err, pgx.ErrNoRows) || tenantID != record.Command.Actor.TenantID ||
-			initiatorID != record.Command.Actor.UserID {
-			return platformpostgres.ErrNotFound
-		}
-		if err != nil {
-			return err
 		}
 		if status != string(domain.TaskDelivered) ||
 			taskRevision != record.Command.ExpectedTaskRevision ||
@@ -131,6 +143,16 @@ WHERE runtime_instance_id=$1 AND worker_session_id=$2 FOR UPDATE`, runtimeID, se
 			&runtimeStatus, &runtimeRevision); err != nil || runtimeStatus != "active" {
 			return platformpostgres.ErrRevisionConflict
 		}
+		prompt := contractsv1.TurnPromptContent{Text: record.Command.Message, InteractionKind: string(record.Command.InteractionKind)}
+		if targeted {
+			prompt.ReworkTarget, err = readReworkTarget(ctx, tx, record.Command.TaskID, sessionID, previousRunID, rework.TargetArtifactID)
+			if err != nil {
+				return err
+			}
+			if _, err = prompt.WorkerPrompt(); err != nil {
+				return err
+			}
+		}
 		startSnapshot, _ := json.Marshal(map[string]any{
 			"continued_from_worker_run_id": previousRunID,
 			"resident_runtime_instance_id": runtimeID,
@@ -144,9 +166,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'running',1,$10,$10)`, record.WorkerRunID,
 			profileID, profileRevision, profileDigest, record.Now); err != nil {
 			return err
 		}
-		content, _ := json.Marshal(map[string]any{
-			"text": record.Command.Message, "interaction_kind": record.Command.InteractionKind,
-		})
+		content, err := json.Marshal(prompt)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_turns
   (agent_turn_id,worker_session_id,worker_run_id,agent_session_id,mode,content,status,revision,
    idempotency_key,created_at,started_at,deadline_at)
@@ -184,9 +207,16 @@ AND status='delivered' RETURNING revision`, record.Command.TaskID, plan.TargetTa
 			record.WorkerRunID, record.Now, taskRevision).Scan(&nextTaskRevision); err != nil {
 			return platformpostgres.ErrRevisionConflict
 		}
-		transitionResult, _ := json.Marshal(map[string]any{"worker_session_id": sessionID,
+		transition := map[string]any{"worker_session_id": sessionID,
 			"worker_run_id": record.WorkerRunID, "agent_turn_id": record.AgentTurnID,
-			"interaction_kind": record.Command.InteractionKind, "event_id": record.EventID})
+			"interaction_kind": record.Command.InteractionKind, "event_id": record.EventID}
+		if targeted {
+			transition["rework_target"] = prompt.ReworkTarget
+		}
+		transitionResult, err := json.Marshal(transition)
+		if err != nil {
+			return err
+		}
 		transitionTrigger := "initiator_chat"
 		eventType := "TaskContinuationStarted.v1"
 		if record.Command.InteractionKind == application.TaskContinuationRework {
@@ -240,12 +270,13 @@ func readContinuationIdempotencyResult(
 	requestDigest string,
 ) (application.ContinuedTask, bool, error) {
 	var storedDigest string
+	var matchesTask bool
 	var payload json.RawMessage
-	err := tx.QueryRow(ctx, `SELECT request_digest,response_body FROM idempotency_results
+	err := tx.QueryRow(ctx, `SELECT request_digest,response_body,(resource_type='Task' AND resource_id=$4) FROM idempotency_results
 WHERE tenant_id=$1 AND actor_user_id=$2 AND operation='continue_task_with_worker'
   AND idempotency_key=$3`,
-		command.Actor.TenantID, command.Actor.UserID, command.IdempotencyKey,
-	).Scan(&storedDigest, &payload)
+		command.Actor.TenantID, command.Actor.UserID, command.IdempotencyKey, command.TaskID,
+	).Scan(&storedDigest, &payload, &matchesTask)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ContinuedTask{}, false, nil
 	}
@@ -256,7 +287,7 @@ WHERE tenant_id=$1 AND actor_user_id=$2 AND operation='continue_task_with_worker
 		return application.ContinuedTask{}, false, application.ErrIdempotencyConflict
 	}
 	var result application.ContinuedTask
-	if err := json.Unmarshal(payload, &result); err != nil || result.TaskID != command.TaskID {
+	if err := json.Unmarshal(payload, &result); err != nil || !matchesTask || result.TaskID != command.TaskID {
 		return application.ContinuedTask{}, false, platformpostgres.ErrRevisionConflict
 	}
 	return result, true, nil

@@ -334,6 +334,7 @@ func (service *CommandService) ExecuteTaskCommand(ctx context.Context, command g
 	}
 	if command.Type == "rework" {
 		result, err := service.taskActions.Rework(ctx, taskapp.ReworkTaskCommand{
+			TargetArtifactID: command.TargetArtifactID, WorkspaceID: service.options.Workspace.WorkspaceID,
 			Actor:  taskapp.Actor{TenantID: command.Actor.TenantID, UserID: command.Actor.UserID},
 			TaskID: command.TaskID, ExpectedTaskRevision: command.ExpectedTaskRevision,
 			Message: command.Message, IdempotencyKey: command.IdempotencyKey,
@@ -583,6 +584,8 @@ func mapAssistantCommandError(err error) error {
 
 func mapCommandError(err error) error {
 	switch {
+	case errors.Is(err, contractsv1.ErrReworkPromptTooLarge):
+		return gatewayhttp.ErrInvalidTaskCommand
 	case errors.Is(err, platformpostgres.ErrNotFound):
 		return gatewayhttp.ErrTargetUnavailable
 	case errors.Is(err, platformpostgres.ErrRevisionConflict):
