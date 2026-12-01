@@ -1136,6 +1136,10 @@
       "sha256": "df768c17539317f3cdabce680c8e94923add8e93446927b6248947a632c66c83"
     },
     {
+      "id": "internal/localproduct/TestTargetedReworkAndHistoricalReceipt",
+      "sha256": "8896a49ac916904e4103271732a843d7b32bc759474b4a136024dd66ea474548"
+    },
+    {
       "id": "internal/localproduct/TestTelemetryBlockedSourceKeepsSnapshotAndScrapeIndependent",
       "sha256": "bf667e64cc9d8a2827bbab2a3ebd3441cba2c37e5916f8ab9bfc43f68e4481da"
     },
@@ -1252,6 +1256,14 @@
       "sha256": "1e3ffc4cfc92c2ad74128ca70a558961ab7277ddc4dcf5e43635a3e2d94e5141"
     },
     {
+      "id": "internal/localproduct/TestWorkspacePatchAppliesFromProjectRoot",
+      "sha256": "ce0290bf73d0fbee69c809c160a8cd9e8ef566aa661e27b046fc4c7134d35064"
+    },
+    {
+      "id": "internal/localproduct/TestWorkspacePatchRejectsMissingRoot",
+      "sha256": "e3db57bf676e63acba64260f337efbfb8c99191b97780c1629041526e7497d67"
+    },
+    {
       "id": "internal/localproduct/VerifyHostPaths/recoveryAbsentDocker",
       "sha256": "3f0b6870cb60d758d5bbd625b46f298aa98a823ea6cd6f5d6c7351210ac4491c"
     },
@@ -1358,6 +1370,10 @@
     {
       "id": "internal/localproduct/configureCleanupPrepare",
       "sha256": "a178500603bec9ab435778cd70a6e4633e93082b317e0a2cc0b9cbc1d2630b5c"
+    },
+    {
+      "id": "internal/localproduct/contendTargetedReworks",
+      "sha256": "e01e9bb6fa99e91b29e5051cc6dbdf8626e4348ed7f4d3f0ff9ead793d922a0e"
     },
     {
       "id": "internal/localproduct/count/*supplementFixture",
@@ -1600,6 +1616,14 @@
       "sha256": "eb52513aa2a628f92beea6f85abe48debcc3287b78a4551da2e33742711e63ae"
     },
     {
+      "id": "internal/localproduct/setDeliveryRefs",
+      "sha256": "7b6bd2a0eb2bb7793a3d13aa81f7d720ce390159a68290cf7c028e76e8494519"
+    },
+    {
+      "id": "internal/localproduct/setFrozenField",
+      "sha256": "ae067652e557552f9fd07d5ed7d9ae104bba31300f18c79017a78a48b7197740"
+    },
+    {
       "id": "internal/localproduct/settled/*supplementFixture",
       "sha256": "9dabb989d6698a8aa30b3cb8eb032c95707ad1644efca004dd1f500fe9ba907c"
     },
@@ -1676,6 +1700,10 @@
       "sha256": "8a861167a05a749dd30a14979b66eb598108594c1941ca6bf80ed8bce60819ee"
     },
     {
+      "id": "internal/localproduct/testTargetedDelivery",
+      "sha256": "487c3b1fa11ba161130cf0bff607f2c7f8ea892a32cf3b21ce03b55d89414678"
+    },
+    {
       "id": "internal/localproduct/unchanged/*supplementFixture",
       "sha256": "cd18e59ff668416842b970b3fbc98803ec630f7ba9e95368069c80298d75ac06"
     },
@@ -1702,6 +1730,10 @@
     {
       "id": "internal/localproduct/workerTelemetryReceiver",
       "sha256": "b10b49d83ea5d81aa913cbed7530f924090da4dfccfae12b3dbd6b7a05591b0a"
+    },
+    {
+      "id": "internal/localproduct/writePatchFixture",
+      "sha256": "6c32925b256e66866212acaa912d5251b07e29b28c824bd00041121503dfc981"
     },
     {
       "id": "test/acceptance/observability/LoadProjectionSourceMetadata/frozenMetadata",
@@ -2210,6 +2242,8 @@
         "internal/localproduct/TestTerminalAndIgnoredEffectDeliveryDeclareReconciliationDisposition",
         "internal/localproduct/TestUnownedRuntimeAdoptionContextIsCancelledWithRunner",
         "internal/localproduct/TestWaitWorkerEventFailsClosedWithoutApplyingUnexpectedBusinessEvent",
+        "internal/localproduct/TestWorkspacePatchAppliesFromProjectRoot",
+        "internal/localproduct/TestWorkspacePatchRejectsMissingRoot",
         "test/acceptance/observability/TestCaptureInspectTemplateExcludesSecretBearingFields",
         "test/acceptance/observability/TestCaptureTemplateSupportsContainerWithoutHealthcheck",
         "test/acceptance/observability/TestClaimRejectsDefaultsAndExistingOutput",
@@ -2470,6 +2504,7 @@
         "internal/localproduct/TestStartupSafetyPollerDrainsDeadlinesAndFirstHeartbeatWatchdogs",
         "internal/localproduct/TestStartupSettlementDrainsPredecessorBeforeExactTerminalDelivery",
         "internal/localproduct/TestSuccessfulUnownedRuntimeAdoptionStartsOneTurnSupervisor",
+        "internal/localproduct/TestTargetedReworkAndHistoricalReceipt",
         "internal/localproduct/TestTelemetryBlockedSourceKeepsSnapshotAndScrapeIndependent",
         "internal/localproduct/TestTelemetryConfigurationIsOptional",
         "internal/localproduct/TestTelemetryConstructorAndScrapePerformNoIO",
@@ -2498,6 +2533,8 @@
         "internal/localproduct/TestUnownedRuntimeAdoptionContextIsCancelledWithRunner",
         "internal/localproduct/TestWaitWorkerEventFailsClosedWithoutApplyingUnexpectedBusinessEvent",
         "internal/localproduct/TestWorkerDiagnosticsExactAuthority",
+        "internal/localproduct/TestWorkspacePatchAppliesFromProjectRoot",
+        "internal/localproduct/TestWorkspacePatchRejectsMissingRoot",
         "test/acceptance/observability/TestAcceptanceQueriesAgainstMigratedPostgres",
         "test/acceptance/observability/TestCaptureInspectTemplateExcludesSecretBearingFields",
         "test/acceptance/observability/TestCaptureTemplateSupportsContainerWithoutHealthcheck",
