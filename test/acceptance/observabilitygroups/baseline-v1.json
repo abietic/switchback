@@ -1705,7 +1705,7 @@
     },
     {
       "id": "internal/localproduct/testTargetedDelivery",
-      "sha256": "487c3b1fa11ba161130cf0bff607f2c7f8ea892a32cf3b21ce03b55d89414678"
+      "sha256": "bb4540e0e7f42607ca358b06152e397c66e50b5e52bb740761d515681f5816fa"
     },
     {
       "id": "internal/localproduct/unchanged/*supplementFixture",

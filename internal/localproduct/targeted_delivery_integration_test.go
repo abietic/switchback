@@ -200,9 +200,30 @@ func testTargetedDelivery(t *testing.T, kind string) {
 	f.settled(first)
 	revision1, old := readArtifacts(first)
 	report, patch := old["report"], old["patch"]
-	r1 := record(report, revision1, []contractsv1.DeliveryFinding{{Code: "a", Summary: "one"}, {Code: "b", Summary: "two"}, {Code: "c", Summary: "three"}})
-	assertHistory(r1)
-	request("GET", base+"/artifacts/"+patch.ArtifactID+"/delivery-review", nil, 404)
+	path := base + "/artifacts/" + report.ArtifactID + "/delivery-review"
+	if raw := request("GET", path, nil, 404); bytes.Contains(raw, []byte("review_status")) {
+		t.Fatalf("unreviewed Artifact exposed a job: %s", raw)
+	}
+	profile := strings.Repeat("a", 64)
+	if err := store.QueueArgusReviews(f.ctx, scope, profile); err != nil {
+		t.Fatal(err)
+	}
+	assertProgress := func(state string) {
+		t.Helper()
+		raw := request("GET", path, nil, 404)
+		var reply struct {
+			Code         string
+			ReviewStatus taskapp.ArtifactReviewProgress `json:"review_status"`
+		}
+		want := taskapp.ArtifactReviewProgress{State: state, ArtifactID: report.ArtifactID, WorkerRunID: string(report.WorkerRunID), ArtifactSHA256: report.SHA256}
+		if err := json.Unmarshal(raw, &reply); err != nil || reply.Code != "target_unavailable" || reply.ReviewStatus != want {
+			t.Fatalf("job progress = %s, want %+v (%v)", raw, want, err)
+		}
+	}
+	assertProgress("queued")
+	if raw := request("GET", base+"/artifacts/"+patch.ArtifactID+"/delivery-review", nil, 404); bytes.Contains(raw, []byte("review_status")) {
+		t.Fatalf("sibling patch exposed the report job: %s", raw)
+	}
 	for _, change := range []func(*taskapp.DeliveryReviewScope){func(s *taskapp.DeliveryReviewScope) { s.TenantID += "x" }, func(s *taskapp.DeliveryReviewScope) { s.UserID += "x" }, func(s *taskapp.DeliveryReviewScope) { s.WorkspaceID += "x" }, func(s *taskapp.DeliveryReviewScope) { s.TaskID += "x" }} {
 		wrong := scope
 		change(&wrong)
@@ -210,6 +231,31 @@ func testTargetedDelivery(t *testing.T, kind string) {
 			t.Fatalf("out of scope: %v", err)
 		}
 	}
+	job, found, err := store.ClaimArgusReview(f.ctx, scope, profile, 30*time.Second)
+	if err != nil || !found {
+		t.Fatalf("claim review job: found=%v err=%v", found, err)
+	}
+	assertProgress("running")
+	setDeliveryRefs(t, f, task, []any{patch})
+	assertProgress("superseded")
+	setDeliveryRefs(t, f, task, []any{report, patch})
+	if err := store.ReleaseArgusReview(f.ctx, job, "reviewer_unavailable", false); err != nil {
+		t.Fatal(err)
+	}
+	assertProgress("retrying")
+	if _, err := f.pool.Exec(f.ctx, `UPDATE argus_report_review_jobs SET available_at=clock_timestamp() WHERE task_id=$1 AND artifact_id=$2`, task, report.ArtifactID); err != nil {
+		t.Fatal(err)
+	}
+	job, found, err = store.ClaimArgusReview(f.ctx, scope, profile, 30*time.Second)
+	if err != nil || !found {
+		t.Fatalf("reclaim review job: found=%v err=%v", found, err)
+	}
+	if err := store.ReleaseArgusReview(f.ctx, job, "integrity", true); err != nil {
+		t.Fatal(err)
+	}
+	assertProgress("failed")
+	r1 := record(report, revision1, []contractsv1.DeliveryFinding{{Code: "a", Summary: "one"}, {Code: "b", Summary: "two"}, {Code: "c", Summary: "three"}})
+	assertHistory(r1)
 	selected := old[kind]
 	other := patch
 	if kind == "patch" {

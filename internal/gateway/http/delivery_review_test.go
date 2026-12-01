@@ -67,13 +67,26 @@ func TestDeliveryReviewRouteRequiresReviewerAndUsesDeploymentScope(t *testing.T)
 		})
 	}
 	want := taskapp.DeliveryReviewScope{Actor: taskapp.Actor{TenantID: "tenant-local", UserID: "user-local"}, WorkspaceID: "workspace-local", TaskID: "task-example"}
+	const artifactPath = "/api/v1/tasks/task-example/artifacts/artifact-example/delivery-review"
 	historic := httptest.NewRecorder()
-	handler.ServeHTTP(historic, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/task-example/artifacts/artifact-example/delivery-review", nil))
+	handler.ServeHTTP(historic, httptest.NewRequest(http.MethodGet, artifactPath, nil))
 	if historic.Code != http.StatusOK || store.artifactID != "artifact-example" {
 		t.Fatalf("artifact review path: %d %s", historic.Code, historic.Body)
 	}
 	if store.read != want || store.write != want || store.writes != 1 {
 		t.Fatalf("unexpected store calls: %+v", store)
+	}
+	store.progress = &taskapp.ArtifactReviewProgress{State: "retrying", ArtifactID: "artifact-example", WorkerRunID: "run-example", ArtifactSHA256: sha}
+	status := httptest.NewRecorder()
+	handler.ServeHTTP(status, httptest.NewRequest(http.MethodGet, artifactPath, nil))
+	var missing struct {
+		Code         string                          `json:"code"`
+		ReviewStatus *taskapp.ArtifactReviewProgress `json:"review_status"`
+	}
+	if err := json.Unmarshal(status.Body.Bytes(), &missing); err != nil || status.Code != http.StatusNotFound ||
+		status.Header().Get("Cache-Control") != "private, no-store" || missing.Code != "target_unavailable" ||
+		missing.ReviewStatus == nil || *missing.ReviewStatus != *store.progress {
+		t.Fatalf("status response: %d %s (%v)", status.Code, status.Body, err)
 	}
 }
 
@@ -81,6 +94,7 @@ type deliveryReviewTestStore struct {
 	read, write taskapp.DeliveryReviewScope
 	writes      int
 	artifactID  string
+	progress    *taskapp.ArtifactReviewProgress
 }
 
 func (store *deliveryReviewTestStore) ReadDeliveryReview(_ context.Context, scope taskapp.DeliveryReviewScope) (taskapp.CurrentDeliveryReview, error) {
@@ -88,9 +102,14 @@ func (store *deliveryReviewTestStore) ReadDeliveryReview(_ context.Context, scop
 	return taskapp.CurrentDeliveryReview{TaskRevision: 4}, nil
 }
 
-func (store *deliveryReviewTestStore) ReadArtifactDeliveryReview(_ context.Context, scope taskapp.DeliveryReviewScope, id string) (taskapp.DeliveryReviewReceipt, error) {
+func (store *deliveryReviewTestStore) ReadArtifactDeliveryReview(_ context.Context, scope taskapp.DeliveryReviewScope, id string) (taskapp.ArtifactDeliveryReview, error) {
 	store.read, store.artifactID = scope, id
-	return taskapp.DeliveryReviewReceipt{DeliveryReview: contractsv1.DeliveryReview{ArtifactID: id}, Reviewer: "argus"}, nil
+	if store.progress != nil {
+		return taskapp.ArtifactDeliveryReview{Progress: store.progress}, nil
+	}
+	return taskapp.ArtifactDeliveryReview{Receipt: &taskapp.DeliveryReviewReceipt{
+		DeliveryReview: contractsv1.DeliveryReview{ArtifactID: id}, Reviewer: "argus",
+	}}, nil
 }
 
 func (store *deliveryReviewTestStore) RecordDeliveryReview(_ context.Context, scope taskapp.DeliveryReviewScope, review contractsv1.DeliveryReview) (taskapp.DeliveryReviewReceipt, error) {
