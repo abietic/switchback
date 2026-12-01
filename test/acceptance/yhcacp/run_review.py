@@ -46,7 +46,20 @@ class YHCReviewAcceptance(harness["Acceptance"]):
     def setup(self):
         self.fixture = self.path / "fixture"
         self.fixture.mkdir(mode=0o700)
-        if self.args.market_fixture:
+        self.review_profile = "lets-quant-market-report.v1" if self.args.market_fixture else "lets-quant-report.v1"
+        self.evidence_names = EVIDENCE
+        self.task_title = "lets-quant 研究报告"
+        self.initial_marker = "OFFLINE-LETS-QUANT-INITIAL-REPORT"
+        if self.args.api_migration:
+            self.review_profile = "api-migration-checks.v1"
+            self.evidence_names = ("facts.json", "checks.csv")
+            self.task_title = "接口迁移检查报告"
+            self.initial_marker = "OFFLINE-API-MIGRATION-INITIAL-REPORT"
+            fixture.stage_api_migration(self.fixture)
+            for version in (1, 2):
+                require(fixture.expected_metric_table((self.fixture / f"report-v{version}.md").read_bytes()),
+                        "API migration report requires its frozen CSV table")
+        elif self.args.market_fixture:
             for name in (*EVIDENCE, "report-v1.md", "report-v2.md"):
                 source = self.args.market_fixture / name
                 require(source.is_file() and not source.is_symlink(), "missing pinned market fixture member")
@@ -76,7 +89,8 @@ class YHCReviewAcceptance(harness["Acceptance"]):
             require(options.count(old) == 1, "could not select the local Responses fixture")
             reports = [arg for version in (1, 2) for arg in bind(
                 self.fixture / f"report-v{version}.md", f"/run/fixture/report-v{version}.md")]
-            options = (*reports, *(new if item == old else item for item in options))
+            options = ("-e", f"SWITCHBACK_TEST_INITIAL_MARKER={self.initial_marker}",
+                       *reports, *(new if item == old else item for item in options))
         if name in (self.backend, self.postgres):
             options = ("-e", "TZ=Asia/Shanghai", *options)
         if name == self.backend:
@@ -86,8 +100,8 @@ class YHCReviewAcceptance(harness["Acceptance"]):
                 "executable_sha256": self.args.argus_sha256,
                 "evidence_dir": "/opt/argus-review/evidence",
                 "evidence_sha256": {name: sha256((self.fixture / name).read_bytes()).hexdigest()
-                                    for name in EVIDENCE},
-                **({"profile": "lets-quant-market-report.v1"} if self.args.market_fixture else {}),
+                                    for name in self.evidence_names},
+                "profile": self.review_profile,
             }) + "\n")
             options = ("-e", "SWITCHBACK_YHC_AGENT_PROFILE_ENABLED=1",
                        "-e", "SWITCHBACK_ARGUS_REPORT_REVIEW_CONFIG=/run/fixture/argus-review.json",
@@ -202,7 +216,8 @@ WHERE t.task_id='{task}' AND a.artifact_type='report'"""))
                 receipt["artifact_id"] == artifact and receipt["worker_run_id"] == evidence["run"] and
                 receipt["expected_task_revision"] == revision and receipt["verdict"] == verdict and
                 receipt["artifact_sha256"] == sha256(payload).hexdigest() and
-                receipt["review_run_id"] == stored["result"]["review_run_id"], "review receipt binding differs")
+                receipt["review_run_id"] == stored["result"]["review_run_id"] and
+                stored["result"]["profile"] == self.review_profile, "review receipt binding differs")
         job = self.sql(f"""SELECT status,attempt FROM argus_report_review_jobs
 WHERE task_id='{task}' AND task_revision={revision} AND artifact_id='{artifact}'""")
         require(job == "recorded|1", "automatic review was not recorded once")
@@ -275,7 +290,7 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
             index = self.task_projection("/api/v1/views/task_summary/index")
             if index and index["data"]["tasks"]:
                 task, = index["data"]["tasks"]
-                require(task["title"] == "lets-quant 研究报告", "unexpected Task in isolated browser run")
+                require(task["title"] == self.task_title, "unexpected Task in isolated browser run")
                 return "/api/v1/views/task_summary/" + task["task_id"]
         return wait(read, "Browser did not submit the Task", 120)
 
@@ -291,7 +306,7 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
                    "agent_profile_id": PROFILE, "acceptance_mode": "manual", "user_visible_types": ["report"]}
         if self.args.browser:
             self.browser_gate("listen", web_ip=self.web_ip, guest_evidence=str(self.path),
-                              named_reports=self.args.named_reports)
+                              named_reports=self.args.named_reports, api_migration=self.args.api_migration)
             view = self.wait_for_browser_task()
         else:
             view = json.loads(self.request("/api/v1/tasks", command, expected=202))["view_ref"]
@@ -329,9 +344,13 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
             target["report_key"] = v1["key"]
         (self.path / "control" / "rework-target.json").write_text(json.dumps(target))
         summaries = [finding["summary"] for finding in receipt1["findings"]]
-        require(len(summaries) == 3, "expected three independent findings on report one")
+        if self.args.api_migration:
+            require([finding["code"] for finding in receipt1["findings"]] == ["check-missing", "check-value-mismatch"],
+                    "expected one omitted check and one mismatched value in the first migration report")
+        else:
+            require(len(summaries) == 3, "expected three independent findings on report one")
         (self.path / "control" / "review-findings.json").write_text(json.dumps(summaries) + "\n")
-        print("checkpoint: first frozen report and three Argus findings verified", flush=True)
+        print(f"checkpoint: first frozen report and {len(summaries)} Argus findings verified", flush=True)
 
         self.require_consumed_permit()
         permits = self.path / "permit"
@@ -434,7 +453,8 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
                 return (self.path / "control" / "browser-completed").is_file()
             wait(browser_completed, "Browser did not verify completed after refresh")
         return {"schema": schema, "task_id": task, "task_state": "completed", "accepted_revision": after_accept["data"]["revision"],
-                "argus_binary_sha256": self.args.argus_sha256, "duplicate_relay_status": 409, "agent_profile": PROFILE,
+                "argus_binary_sha256": self.args.argus_sha256, "argus_profile": self.review_profile,
+                "duplicate_relay_status": 409, "agent_profile": PROFILE,
                 "yhc_binary_sha256": self.args.yhc_sha256, "same_resident_worker": True, "same_yhc_process": True,
                 "same_acp_session": True, "first_delivery_revision": first["revision"], "second_delivery_revision": second["revision"],
                 "first_verdict": receipt1["verdict"], "first_findings": len(summaries),
@@ -457,11 +477,14 @@ def main():
     parser.add_argument("--browser", action="store_true", help="require all Task writes from the companion browser")
     parser.add_argument("--named-reports", action="store_true", help="browser acceptance for A1 and B1, reworking only B")
     parser.add_argument("--market-fixture", type=Path, help="frozen market-profile input and two reports")
+    parser.add_argument("--api-migration", action="store_true", help="browser acceptance with synthetic API migration checks")
     for name in ("argus", "yhc"):
         parser.add_argument(f"--{name}-sha256", required=True)
     args = parser.parse_args()
     if args.named_reports and not args.browser:
         parser.error("--named-reports requires --browser")
+    if args.api_migration and (not args.browser or args.named_reports or args.market_fixture):
+        parser.error("--api-migration requires --browser and its own single-report fixture")
     require(sys.platform == "linux" and os.geteuid() == 0, "requires dedicated Linux host")
     for digest in (args.argus_sha256, args.yhc_sha256):
         require(re.fullmatch(r"[0-9a-f]{64}", digest), "provide lowercase SHA-256 without a prefix")
@@ -474,7 +497,8 @@ def main():
         finally:
             runner.cleanup()
         runner.save("summary.json", result)
-        print("PASS: one completed Task, resident YHC, Argus findings 3 -> 0, duplicate 409, fake=2 real=0", flush=True)
+        print(f"PASS: one completed Task, resident YHC, Argus findings {result['first_findings']} -> 0, "
+              "duplicate 409, fake=2 real=0", flush=True)
 
 
 if __name__ == "__main__":

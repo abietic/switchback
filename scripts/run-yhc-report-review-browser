@@ -13,8 +13,12 @@ runner=$4
 playwright=$5
 shift 5
 named_reports=false
+api_migration=false
 for option in "$@"; do
-  if [[ "$option" == --named-reports ]]; then named_reports=true; fi
+  case "$option" in
+    --named-reports) named_reports=true ;;
+    --api-migration) api_migration=true ;;
+  esac
 done
 [[ "$vm" =~ ^[a-zA-Z0-9_-]+$ && "$runner" = /* && "$lima" = /* && "$playwright" = /* ]]
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -74,10 +78,13 @@ mkdir "$out/screenshots"
 node "$root/test/acceptance/yhcacp/record-browser.mjs" "$playwright" "$origin" "$out" "$lima" "$vm"
 wait "$runner_pid"
 "$lima" shell --workdir / "$vm" sudo -n cat "$guest_evidence/summary.json" > "$out/summary.json"
-jq -e --argjson named "$named_reports" --slurpfile summary "$out/summary.json" '
+jq -e --argjson named "$named_reports" --argjson migration "$api_migration" --slurpfile summary "$out/summary.json" '
   .task_id == $summary[0].task_id and .refreshed_status == "completed" and
   .refreshed_revision == $summary[0].accepted_revision and .mobile_refreshed_status == "completed" and
-  .named_reports == $named and
+  .named_reports == $named and .api_migration == $migration and
+  (if $migration then
+    $summary[0].argus_profile == "api-migration-checks.v1" and (.metric_tables | length) == 2
+  else true end) and
   (if $named then
     .a1_receipt != null and .a1_receipt == $summary[0].a1_receipt and
     $summary[0].a1_immutable and $summary[0].report_series_counts == {A:1,B:2} and
@@ -86,7 +93,7 @@ jq -e --argjson named "$named_reports" --slurpfile summary "$out/summary.json" '
     .a1_receipt == null and $summary[0].argus_review_jobs == 2
   end) and
   ([.commands[].action] == ["create", "rework", "accept"]) and
-  .first_findings == 3 and .second_findings == 0 and
+  .first_findings == (if $migration then 2 else 3 end) and .second_findings == 0 and
   .reopened_viewports == [1440, 390] and .historical_reviews == $summary[0].historical_receipts and
   .commands[1].target_artifact_id == $summary[0].persisted_rework_target.artifact_id and
   .targeted_rework and .compared_frozen_reports and ([.execution_runs[]] | unique | length == 2) and

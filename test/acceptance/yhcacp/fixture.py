@@ -78,3 +78,33 @@ def expected_metric_table(report):
     if not closing:
         raise ValueError("missing metric table fence in acceptance fixture")
     return list(csv.reader(io.StringIO(csv_text.decode("utf-8")), strict=True))
+
+
+def stage_api_migration(root):
+    fields = ("check_id", "expected", "observed")
+    checks = [
+        ("status-code", "200", "200"),
+        ("health-schema", "v2", "v2"),
+        ("pagination-cursor", "present", "present"),
+    ]
+
+    def table(rows):
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(fields)
+        writer.writerows(rows)
+        return output.getvalue()
+
+    evidence = table(checks).encode()
+    digest = sha256(evidence).hexdigest()
+    change = "synthetic-service-api-migration"
+    (root / "checks.csv").write_bytes(evidence)
+    (root / "facts.json").write_text(json.dumps({
+        "schema_version": "api-migration-checks.facts.v1", "change_ref": change,
+        "checks_sha256": digest, "check_count": len(checks),
+    }) + "\n", encoding="utf-8")
+    first = [checks[0], ("health-schema", "v2", "v1")]
+    for version, rows in ((1, first), (2, checks)):
+        report = (f"# 接口迁移检查报告\n\n变更标识 {change}\n\n冻结检查记录 SHA-256 `{digest}`\n\n"
+                  f"## Frozen review metrics\n\n~~~csv\n{table(rows)}~~~\n")
+        (root / f"report-v{version}.md").write_text(report, encoding="utf-8")

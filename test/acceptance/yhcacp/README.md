@@ -127,6 +127,16 @@ guest evidence directory keeps the original report bytes and Argus results.
 Keep these outputs local. The command without `--named-reports` still runs
 the single-report scenario.
 
+### API migration report and CSV regression
+
+Append `--api-migration` to the browser command and pin a local Argus build
+with `api-migration-checks.v1` support. This scenario generates fixed
+`facts.json` and `checks.csv`. The first report omits one approved check
+and misstates a second. The same YHC Worker revises the exact frozen report
+after Argus review. The browser checks each version's CSV and receipt at both
+viewports after Accept. The fake upstream receives two local requests. Omit
+both `--named-reports` and `--market-fixture` when selecting this scenario.
+
 ### API smoke
 
 The full acceptance runs a fresh Task through the normal production Backend,

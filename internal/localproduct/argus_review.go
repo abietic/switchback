@@ -24,15 +24,16 @@ import (
 )
 
 const (
-	argusReviewProfile       = "lets-quant-report.v1"
-	argusMarketReviewProfile = "lets-quant-market-report.v1"
-	argusReviewRequestV1     = "argus.report_review_request.v1alpha1"
-	argusReviewResultV1      = "argus.report_review_result.v1alpha1"
-	argusReviewTimeout       = 20 * time.Second
-	argusReviewLease         = 25 * time.Second
-	argusReviewMaxInput      = 16 << 20
-	argusReviewMaxOutput     = 64 << 10
-	argusReviewMaxBinary     = 128 << 20
+	argusReviewProfile          = "lets-quant-report.v1"
+	argusMarketReviewProfile    = "lets-quant-market-report.v1"
+	argusMigrationReviewProfile = "api-migration-checks.v1"
+	argusReviewRequestV1        = "argus.report_review_request.v1alpha1"
+	argusReviewResultV1         = "argus.report_review_result.v1alpha1"
+	argusReviewTimeout          = 20 * time.Second
+	argusReviewLease            = 25 * time.Second
+	argusReviewMaxInput         = 16 << 20
+	argusReviewMaxOutput        = 64 << 10
+	argusReviewMaxBinary        = 128 << 20
 )
 
 var (
@@ -161,18 +162,26 @@ func loadArgusReviewAdapter(configPath, dataRoot string) (*argusSubprocess, erro
 	if err := decodeArgusJSON(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("invalid Argus review configuration")
 	}
-	if !filepath.IsAbs(cfg.Executable) || !filepath.IsAbs(cfg.EvidenceDir) ||
-		len(cfg.EvidenceSHA256) != len(argusReviewEvidenceNames) {
-		return nil, fmt.Errorf("Argus executable and evidence directory must be absolute with four pinned evidence digests")
+	if !filepath.IsAbs(cfg.Executable) || !filepath.IsAbs(cfg.EvidenceDir) {
+		return nil, fmt.Errorf("Argus executable and evidence directory must be absolute")
 	}
 	if cfg.Profile == "" {
 		cfg.Profile = argusReviewProfile
 	}
-	if cfg.Profile != argusReviewProfile && cfg.Profile != argusMarketReviewProfile {
+	var names []string
+	switch cfg.Profile {
+	case argusReviewProfile, argusMarketReviewProfile:
+		names = argusReviewEvidenceNames[:]
+	case argusMigrationReviewProfile:
+		names = []string{"facts.json", "checks.csv"}
+	default:
 		return nil, fmt.Errorf("unsupported Argus review profile")
 	}
+	if len(cfg.EvidenceSHA256) != len(names) {
+		return nil, fmt.Errorf("Argus review profile requires its exact pinned evidence digests")
+	}
 	adapter := &argusSubprocess{profile: cfg.Profile, evidence: make(map[string][]byte), evidenceSHA: cfg.EvidenceSHA256}
-	for _, name := range argusReviewEvidenceNames {
+	for _, name := range names {
 		raw, err := readReviewFile(filepath.Join(cfg.EvidenceDir, name), argusReviewMaxInput)
 		if err != nil || reviewSHA256(raw) != cfg.EvidenceSHA256[name] {
 			return nil, fmt.Errorf("Argus review evidence %s differs from its approved digest", name)

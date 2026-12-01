@@ -149,3 +149,43 @@ func marshalArgusTestJSON(t *testing.T, value any) []byte {
 	}
 	return b
 }
+
+func TestArgusAPIMigrationProfileRequiresExactPinnedEvidence(t *testing.T) {
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "argus")
+	if err := os.WriteFile(executable, []byte("reviewer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := argusReviewConfig{
+		Profile: argusMigrationReviewProfile, Executable: executable, ExecutableSHA256: reviewSHA256([]byte("reviewer")),
+		EvidenceDir: dir, EvidenceSHA256: make(map[string]string),
+	}
+	for _, name := range []string{"facts.json", "checks.csv", "configured-costs.csv"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config.EvidenceSHA256[name] = reviewSHA256([]byte(name))
+	}
+	configPath := filepath.Join(dir, "config.json")
+	load := func() (*argusSubprocess, error) {
+		t.Helper()
+		if err := os.WriteFile(configPath, marshalArgusTestJSON(t, config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadArgusReviewAdapter(configPath, dir)
+	}
+	if _, err := load(); err == nil {
+		t.Fatal("accepted an extra evidence file from another profile")
+	}
+	delete(config.EvidenceSHA256, "configured-costs.csv")
+	adapter, err := load()
+	if err != nil || adapter.profile != argusMigrationReviewProfile || string(adapter.evidence["checks.csv"]) != "checks.csv" {
+		t.Fatalf("could not load the migration evidence: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "checks.csv"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(); err == nil {
+		t.Fatal("accepted checks with a different digest")
+	}
+}
