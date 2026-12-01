@@ -96,8 +96,13 @@ export function WorkerDetailPage({
   const [roundHost, setRoundHost] = useState<HTMLDivElement | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const scope = `${worker.worker_session_id}:${viewEpoch ?? "initial"}`;
-  const [focusedRound, setFocusedRound] = useState<{ scope: string; round?: Pick<WorkerTimelineTurn, "worker_run_id" | "agent_turn_id"> }>();
-  const round = focusedRound?.scope === scope ? focusedRound.round : undefined;
+  const [focusedRound, setFocusedRound] = useState<{
+    scope: string;
+    round?: Pick<WorkerTimelineTurn, "worker_run_id" | "agent_turn_id">;
+    reportSeries?: { taskID: string; reportKey: string };
+  }>();
+  const focus = focusedRound?.scope === scope ? focusedRound : undefined;
+  const round = focus?.round;
   const focusedRunId = round?.worker_run_id;
   const [viewedArtifact, setViewedArtifact] = useState<{ scope: string; artifact?: ArtifactSummary }>();
   const viewed = viewedArtifact?.scope === scope ? viewedArtifact.artifact : undefined;
@@ -106,7 +111,10 @@ export function WorkerDetailPage({
       (viewed.task_id && worker.bound_task_id && viewed.task_id !== worker.bound_task_id))));
   const selectArtifact = useCallback((artifact?: ArtifactSummary) => setViewedArtifact({ scope, artifact }), [scope]);
   const selectRound = (round?: Pick<WorkerTimelineTurn, "worker_run_id" | "agent_turn_id">) => {
-    setFocusedRound({ scope, round });
+    const reportSeries = round && viewed?.type === "report" && viewed.task_id && viewed.report_key
+      ? { taskID: viewed.task_id, reportKey: viewed.report_key }
+      : undefined;
+    setFocusedRound({ scope, round, reportSeries });
     setRequestedArtifact(undefined);
     setPane("deliverables");
   };
@@ -205,6 +213,7 @@ export function WorkerDetailPage({
             key={`${scope}:${focusedRunId ?? "all"}`}
             artifacts={worker.artifacts}
             focusedRunId={focusedRunId}
+            preferredReportSeries={focus?.reportSeries}
             requestedArtifact={requestedArtifact}
             onRequestedArtifactHandled={clearRequestedArtifact}
             onSelectionChange={selectArtifact}
@@ -249,6 +258,7 @@ export function WorkerDetailPage({
             key={scope}
             workerSessionId={worker.worker_session_id}
             initialGroups={worker.timeline_groups ?? []}
+            artifacts={worker.artifacts}
             initialCursor={worker.timeline_cursor}
             initialHasMore={worker.timeline_has_more ?? false}
             transient={transient}
