@@ -47,6 +47,10 @@ loads its own frozen receipt through
 On an A+B delivery followed by a B-only rework, A keeps its original version
 and receipt. The latest Task result contains the artifacts from the B delivery.
 
+To verify the full named-report workflow in the production browser and an
+isolated ARM64 Worker, run the
+[YHC browser acceptance with `--named-reports`](../../test/acceptance/yhcacp/README.md#named-report-browser-regression).
+
 ## Automatic local Argus review
 
 Apply migration `000029`. Point `SWITCHBACK_ARGUS_REPORT_REVIEW_CONFIG` to an

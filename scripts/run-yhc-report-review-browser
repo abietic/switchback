@@ -12,6 +12,10 @@ vm=$3
 runner=$4
 playwright=$5
 shift 5
+named_reports=false
+for option in "$@"; do
+  if [[ "$option" == --named-reports ]]; then named_reports=true; fi
+done
 [[ "$vm" =~ ^[a-zA-Z0-9_-]+$ && "$runner" = /* && "$lima" = /* && "$playwright" = /* ]]
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir "$out"
@@ -70,9 +74,17 @@ mkdir "$out/screenshots"
 node "$root/test/acceptance/yhcacp/record-browser.mjs" "$playwright" "$origin" "$out" "$lima" "$vm"
 wait "$runner_pid"
 "$lima" shell --workdir / "$vm" sudo -n cat "$guest_evidence/summary.json" > "$out/summary.json"
-jq -e --slurpfile summary "$out/summary.json" '
+jq -e --argjson named "$named_reports" --slurpfile summary "$out/summary.json" '
   .task_id == $summary[0].task_id and .refreshed_status == "completed" and
-  .refreshed_revision == $summary[0].accepted_revision and
+  .refreshed_revision == $summary[0].accepted_revision and .mobile_refreshed_status == "completed" and
+  .named_reports == $named and
+  (if $named then
+    .a1_receipt != null and .a1_receipt == $summary[0].a1_receipt and
+    $summary[0].a1_immutable and $summary[0].report_series_counts == {A:1,B:2} and
+    $summary[0].persisted_rework_target.report_key == "B" and $summary[0].argus_review_jobs == 3
+  else
+    .a1_receipt == null and $summary[0].argus_review_jobs == 2
+  end) and
   ([.commands[].action] == ["create", "rework", "accept"]) and
   .first_findings == 3 and .second_findings == 0 and
   .reopened_viewports == [1440, 390] and .historical_reviews == $summary[0].historical_receipts and

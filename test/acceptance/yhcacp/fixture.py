@@ -50,3 +50,14 @@ def stage(root):
     bad = bad.replace("500.00 个基点", "450.00 个基点")
     for version, body in ((1, bad), (2, good)):
         (root / f"report-v{version}.md").write_text(body + "\n", encoding="utf-8")
+
+
+def stage_named_reports(root):
+    first = root / "report-v1.md"
+    revised = root / "report-v2.md"
+    bodies = {"A": b"# Independent report A\n\n" + revised.read_bytes().strip(),
+              "B": first.read_bytes().strip()}
+    # Deliberately reverse input order. The report key, not position, identifies a series.
+    reports = [{"key": key, "markdown": bodies[key].decode("utf-8")} for key in ("B", "A")]
+    first.write_text(":::switchback-reports-v1\n" + json.dumps(reports, ensure_ascii=False) + "\n", encoding="utf-8")
+    return bodies

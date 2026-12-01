@@ -1,6 +1,5 @@
 """Exercise production delivery paths against generated offline evidence."""
 from argparse import ArgumentParser
-from datetime import datetime
 from hashlib import sha256
 import importlib.util
 import json
@@ -11,6 +10,7 @@ import runpy
 import signal
 import subprocess
 import sys
+from urllib.error import HTTPError
 
 root = Path(__file__).resolve().parent
 harness = runpy.run_path(str(root.parents[2] / "scripts/run-first-report-stub-acceptance"))
@@ -53,6 +53,9 @@ class YHCReviewAcceptance(harness["Acceptance"]):
                 (self.fixture / name).write_bytes(source.read_bytes())
         else:
             fixture.stage(self.fixture)
+        self.first_bodies = {"": (self.fixture / "report-v1.md").read_bytes().strip()}
+        if self.args.named_reports:
+            self.first_bodies = fixture.stage_named_reports(self.fixture)
         binary = self.args.argus_binary
         require(binary.is_absolute() and binary.is_file() and not binary.is_symlink(),
                 "provide the absolute path to a pinned Argus executable")
@@ -94,7 +97,7 @@ class YHCReviewAcceptance(harness["Acceptance"]):
         require(docker("exec", self.relay, "python3", "-c", DUPLICATE_REQUEST) == "409",
                 "production relay did not refuse a duplicate request")
 
-    def persisted_result(self, task, revision):
+    def persisted_result(self, task, revision, artifact):
         for pointer in (self.path / "data" / "argus-report-review").glob("*/*/store/immutable/*-result.json"):
             ref = json.loads(pointer.read_bytes())
             digest = ref["sha256"]
@@ -104,18 +107,24 @@ class YHCReviewAcceptance(harness["Acceptance"]):
             require(len(raw) == ref["size_bytes"] and sha256(raw).hexdigest() == digest and raw.endswith(b"\n"),
                     "durable Argus result bytes failed integrity")
             result = json.loads(raw)
-            if result["task_id"] == task and result["task_revision"] == revision:
+            if (result["task_id"], result["task_revision"], result["artifact_id"]) == (task, revision, artifact):
                 return {"raw": raw, "result": result, "digest": digest}
         return None
 
-    def automatic_review(self, task, revision, verdict):
-        def current():
-            data = self.current_review(task)
-            receipt = data["review"]
-            if data["task_revision"] == revision and receipt and receipt["expected_task_revision"] == revision:
-                require(receipt["verdict"] == verdict, "automatic review returned unexpected verdict")
-                return receipt
-        return wait(current, "automatic review did not write a receipt", 55)
+    def review_receipt(self, task, artifact):
+        return self.request(f"/api/v1/tasks/{task}/artifacts/{artifact}/delivery-review")
+
+    def automatic_review(self, task, artifact):
+        def ready():
+            if self.args.browser:
+                self.require_browser_running()
+            try:
+                return self.review_receipt(task, artifact)
+            except HTTPError as error:
+                if error.code != 404:
+                    raise
+                return None
+        return wait(ready, "automatic review did not write a per-artifact receipt", 55)
 
     def worker_control_state(self, worker):
         require(re.fullmatch(r"[0-9a-f]{64}", worker), "unexpected Worker container identity")
@@ -141,14 +150,10 @@ WHERE r.container_id='{worker}'"""))
                   running=state["Running"], restart_count=inspect["RestartCount"])
         return db
 
-    def current_job(self, task, revision):
-        return self.sql(f"SELECT status,attempt FROM argus_report_review_jobs WHERE task_id='{task}' AND task_revision={revision}")
-
-    def current_review(self, task):
-        return json.loads(self.request(f"/api/v1/tasks/{task}/delivery-review"))
-
     def delivered(self, view, previous_revision=0):
         def read():
+            if self.args.browser:
+                self.require_browser_running()
             projection = self.task_projection(view)
             if projection is None:
                 return None
@@ -159,24 +164,58 @@ WHERE r.container_id='{worker}'"""))
                 return data
         return wait(read, "new delivery revision timed out", 85)
 
-    def report(self, task, version):
-        require(re.fullmatch(r"task-[a-z0-9]+", task), "unexpected Task identity")
+    def current_reports(self, task, keys):
         evidence = json.loads(self.sql(f"""
-SELECT jsonb_build_object('run',a.worker_run_id,'turn',a.agent_turn_id,'artifact',a.artifact_id,
+SELECT coalesce(jsonb_agg(jsonb_build_object('run',a.worker_run_id,'turn',a.agent_turn_id,'artifact',a.artifact_id,
+ 'key',coalesce(a.artifact_ref->>'report_key',''),
  'checksum',a.object_checksum,'trace_checksum',tr.manifest_checksum,'trace_key',tr.manifest_object_key,
  'previous_run',wr.previous_worker_run_id,'trigger',wr.trigger_type)
+ ORDER BY a.artifact_ref->>'report_key'), '[]'::jsonb)
 FROM artifact_refs a JOIN tasks t ON t.task_id=a.task_id AND t.current_worker_run_id=a.worker_run_id
 JOIN worker_runs wr ON wr.worker_run_id=a.worker_run_id
 JOIN trace_manifests tr ON tr.trace_stream_id=a.trace_stream_id AND tr.worker_run_id=a.worker_run_id
  AND tr.agent_turn_id=a.agent_turn_id
 WHERE t.task_id='{task}' AND a.artifact_type='report'"""))
-        payload = self.request(f"/api/v1/artifacts/{evidence['artifact']}/content")
-        want = (self.fixture / f"report-v{version}.md").read_bytes().strip()
+        require([row["key"] for row in evidence] == keys, "delivery has unexpected report slots")
+        for row in evidence:
+            require(re.fullmatch(r"[a-zA-Z0-9_-]+", row["artifact"]), "unexpected report artifact identity")
+        return evidence
+
+    def report_content(self, artifact):
+        return self.request(f"/api/v1/artifacts/{artifact}/content")
+
+    def verify_report(self, task, revision, evidence, want, label, verdict):
+        artifact = evidence["artifact"]
+        payload = self.report_content(artifact)
         appendix = (b"\n\nNo files changed.\n\n## Verification Appendix\n"
                     b"- No commands or tests were observed in ACP updates.\n")
         require(payload == want + appendix,
                 "production report body differs from frozen fixture")
         require("sha256:" + sha256(payload).hexdigest() == evidence["checksum"], "Artifact SHA-256 mismatch")
+        receipt_raw = self.automatic_review(task, artifact)
+        receipt = json.loads(receipt_raw)
+        stored = self.persisted_result(task, revision, artifact)
+        require(stored and receipt["review_result_sha256"] == stored["digest"] and
+                receipt["artifact_id"] == artifact and receipt["worker_run_id"] == evidence["run"] and
+                receipt["expected_task_revision"] == revision and receipt["verdict"] == verdict and
+                receipt["artifact_sha256"] == sha256(payload).hexdigest() and
+                receipt["review_run_id"] == stored["result"]["review_run_id"], "review receipt binding differs")
+        job = self.sql(f"""SELECT status,attempt FROM argus_report_review_jobs
+WHERE task_id='{task}' AND task_revision={revision} AND artifact_id='{artifact}'""")
+        require(job == "recorded|1", "automatic review was not recorded once")
+        (self.path / f"formal-report-{label}.md").write_bytes(payload)
+        self.save(f"formal-report-{label}.json", evidence)
+        (self.path / f"switchback-review-{label}.json").write_bytes(receipt_raw)
+        (self.path / f"argus-result-{label}.json").write_bytes(stored["raw"])
+        return payload, receipt_raw, receipt
+
+    def verify_unchanged(self, task, frozen):
+        for content, raw_receipt, receipt in frozen:
+            artifact = receipt["artifact_id"]
+            require(self.report_content(artifact) == content, "frozen report content changed")
+            require(self.review_receipt(task, artifact) == raw_receipt, "original Argus receipt bytes changed")
+
+    def verify_turn(self, evidence, version):
         def object_bytes(key, digest):
             data = (self.path / "data").resolve(strict=True)
             path = (data / key).resolve(strict=True)
@@ -189,9 +228,17 @@ WHERE t.task_id='{task}' AND a.artifact_type='report'"""))
                 "Trace identity differs from report")
         for segment in trace["segments"]:
             object_bytes(segment["uri"].removeprefix("object://"), segment["sha256"])
-        (self.path / f"formal-report-v{version}.md").write_bytes(payload)
-        self.save(f"formal-report-v{version}.json", evidence)
-        return payload, evidence
+        turn = json.loads(self.sql(f"""
+SELECT jsonb_build_object('session',t.agent_session_id,'status',t.status,
+ 'observation_count',(SELECT count(*) FROM runtime_control_messages m
+  WHERE m.direction='event' AND m.effect_status='applied' AND m.envelope->>'message_type'='model.observation'
+  AND m.envelope->>'agent_turn_id'=t.agent_turn_id AND m.envelope->>'worker_run_id'=t.worker_run_id))
+FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_id='{evidence['run']}'
+"""))
+        require(turn["status"] == "completed" and turn["observation_count"] == 1,
+                "expected a completed report Turn with one applied model observation")
+        self.save(f"turn-v{version}.json", turn)
+        return turn
 
     def verify_worker(self, worker, version):
         self.quota(worker)
@@ -213,29 +260,6 @@ WHERE t.task_id='{task}' AND a.artifact_type='report'"""))
         self.save(f"worker-v{version}.json", state)
         return state
 
-    def verify_delivery(self, task, revision, version, verdict):
-        body, artifact = self.report(task, version)
-        receipt = self.automatic_review(task, revision, verdict)
-        stored = self.persisted_result(task, revision)
-        require(stored and receipt["review_result_sha256"] == stored["digest"] and
-                receipt["artifact_id"] == artifact["artifact"] and receipt["worker_run_id"] == artifact["run"] and
-                receipt["artifact_sha256"] == sha256(body).hexdigest() and
-                receipt["review_run_id"] == stored["result"]["review_run_id"], "review receipt binding differs")
-        require(self.current_job(task, revision) == "recorded|1", "automatic review was not recorded once")
-        self.save(f"switchback-review-v{version}.json", receipt)
-        (self.path / f"argus-result-v{version}.json").write_bytes(stored["raw"])
-        turn = json.loads(self.sql(f"""
-SELECT jsonb_build_object('session',t.agent_session_id,'status',t.status,
- 'observation_count',(SELECT count(*) FROM runtime_control_messages m
-  WHERE m.direction='event' AND m.effect_status='applied' AND m.envelope->>'message_type'='model.observation'
-  AND m.envelope->>'agent_turn_id'=t.agent_turn_id AND m.envelope->>'worker_run_id'=t.worker_run_id))
-FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_id='{artifact['run']}'
-"""))
-        require(turn["status"] == "completed" and turn["observation_count"] == 1,
-                "expected a completed report Turn with one applied model observation")
-        self.save(f"turn-v{version}.json", turn)
-        return body, artifact, receipt, turn
-
     def browser_gate(self, stage, **fields):
         print("browser-gate " + json.dumps({"stage": stage, **fields}, separators=(",", ":")), flush=True)
 
@@ -253,6 +277,7 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
         return wait(read, "Browser did not submit the Task", 120)
 
     def check_loop(self, schema):
+        require(not self.args.named_reports or int(schema) >= 30, "named reports require migration 000030")
         command = {"schema_version": "gateway.direct_task_input.v1", "idempotency_key": "offline-yhc-lets-quant",
                    "project_id": "project-local", "workspace_id": "workspace-local",
                    "workspace_revision_id": "workspace-revision-local-v1", "title": "lets-quant independent review with YHC",
@@ -262,7 +287,8 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
                    "acceptance_criteria": ["Review the report against frozen experiment evidence."],
                    "agent_profile_id": PROFILE, "acceptance_mode": "manual", "user_visible_types": ["report"]}
         if self.args.browser:
-            self.browser_gate("listen", web_ip=self.web_ip, guest_evidence=str(self.path))
+            self.browser_gate("listen", web_ip=self.web_ip, guest_evidence=str(self.path),
+                              named_reports=self.args.named_reports)
             view = self.wait_for_browser_task()
         else:
             view = json.loads(self.request("/api/v1/tasks", command, expected=202))["view_ref"]
@@ -277,9 +303,26 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
              "YHC Worker did not become ready", 75)
         first = self.delivered(view)
         before = self.verify_worker(worker, 1)
-        body, v1, receipt1, turn1 = self.verify_delivery(task, first["revision"], 1, "rework_required")
+        *siblings, v1 = self.current_reports(task, sorted(self.first_bodies))
+        frozen1 = self.verify_report(task, first["revision"], v1, self.first_bodies[v1["key"]], "v1", "rework_required")
+        body, _, receipt1 = frozen1
+        turn1 = self.verify_turn(v1, 1)
+        frozen = [frozen1]
+        sibling_gate = {}
+        if siblings:
+            a1, = siblings
+            require((a1["run"], a1["turn"]) == (v1["run"], v1["turn"]) and a1["artifact"] != v1["artifact"],
+                    "A1 and B1 must be distinct reports from the same Turn")
+            frozen_a1 = self.verify_report(task, first["revision"], a1, self.first_bodies["A"], "a1", "passed")
+            require(not frozen_a1[2]["findings"], "A1 should pass without findings")
+            frozen.append(frozen_a1)
+            sibling_gate = {"sibling": {"task_id": task, "revision": first["revision"],
+                                        "artifact_id": a1["artifact"], "run_id": a1["run"],
+                                        "turn_id": a1["turn"], "checksum": a1["checksum"]}}
         target = {"artifact_id": v1["artifact"], "source_worker_run_id": v1["run"],
                   "artifact_sha256": v1["checksum"].removeprefix("sha256:")}
+        if v1["key"]:
+            target["report_key"] = v1["key"]
         (self.path / "control" / "rework-target.json").write_text(json.dumps(target))
         summaries = [finding["summary"] for finding in receipt1["findings"]]
         require(len(summaries) == 3, "expected three independent findings on report one")
@@ -298,11 +341,15 @@ FROM agent_turns t WHERE t.agent_turn_id='{artifact['turn']}' AND t.worker_run_i
             self.browser_gate("first", task_id=task, worker_session_id=first["worker_session_id"],
                               revision=first["revision"], artifact_id=v1["artifact"],
                               run_id=v1["run"], turn_id=v1["turn"], checksum=v1["checksum"],
-                              findings=[finding["code"] for finding in receipt1["findings"]])
+                              findings=[finding["code"] for finding in receipt1["findings"]], **sibling_gate)
         else:
             self.request(f"/api/v1/tasks/{task}/rework", rework, expected=202)
         second = self.delivered(view, first["revision"])
-        revised, v2, receipt2, turn2 = self.verify_delivery(task, second["revision"], 2, "passed")
+        v2, = self.current_reports(task, [v1["key"]])
+        wanted = (self.fixture / "report-v2.md").read_bytes().strip()
+        frozen2 = self.verify_report(task, second["revision"], v2, wanted, "v2", "passed")
+        revised, _, receipt2 = frozen2
+        turn2 = self.verify_turn(v2, 2)
         saved_target = json.loads(self.sql(f"""
 SELECT content->'rework_target' FROM agent_turns
 WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
@@ -315,7 +362,7 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
         require(v2["previous_run"] == v1["run"] and v2["run"] != v1["run"] and v2["trigger"] == "task_rework",
                 "rework did not preserve WorkerRun lineage")
         require(v2["artifact"] != v1["artifact"] and revised != body and not receipt2["findings"], "revised report or review differs")
-        require(self.request(f"/api/v1/artifacts/{v1['artifact']}/content") == body, "first frozen Artifact changed")
+        self.verify_unchanged(task, frozen)
 
         refreshed = self.task_projection(view)
         require(refreshed["view_id"] == task and refreshed["data"]["status"] == "delivered" and
@@ -345,27 +392,29 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
                 "Accept did not persist in the fresh projection")
         require(self.sql(f"SELECT status FROM tasks WHERE task_id='{task}'") == "completed",
                 "Accept did not persist in PostgreSQL")
-        require(self.request(f"/api/v1/artifacts/{v2['artifact']}/content") == revised,
-                "Accept changed the revised Artifact")
-        history = []
-        for revision, original in ((first["revision"], receipt1), (second["revision"], receipt2)):
-            artifact_id = original["artifact_id"]
-            frozen = json.loads(self.request(f"/api/v1/tasks/{task}/artifacts/{artifact_id}/delivery-review"))
-            require(frozen["expected_task_revision"] == revision, "receipt delivery revision differs")
-            # Current-delivery SQL and the historical endpoint may format the same instant differently.
-            require(datetime.fromisoformat(frozen["recorded_at"]) == datetime.fromisoformat(original["recorded_at"])
-                    and {k: v for k, v in frozen.items() if k != "recorded_at"} ==
-                        {k: v for k, v in original.items() if k != "recorded_at"},
-                    "historical receipt changed after Accept")
-            history.append({k: frozen[k] for k in ("artifact_id", "artifact_sha256", "worker_run_id",
-                                                   "expected_task_revision", "review_run_id", "verdict")})
+        self.verify_unchanged(task, [*frozen, frozen2])
+
+        def compact(receipt):
+            return {key: receipt[key] for key in ("artifact_id", "artifact_sha256", "worker_run_id",
+                                                  "expected_task_revision", "review_run_id", "verdict")}
+
+        history = [compact(receipt1), compact(receipt2)]
         self.save("task-completed.json", after_accept)
         self.require_consumed_permit()
 
         counts = self.sql("SELECT (SELECT count(*) FROM tasks),(SELECT count(*) FROM worker_runs),"
                           "(SELECT count(*) FROM runtime_instances),(SELECT count(*) FROM delivery_reviews),"
-                          "(SELECT count(*) FROM argus_report_review_jobs WHERE status='recorded')")
-        require(counts == "1|2|1|2|2", "expected one Task, two linked Runs, one Runtime, and two recorded reviews")
+                          "(SELECT count(*) FROM argus_report_review_jobs WHERE status='recorded'),"
+                          "(SELECT count(*) FROM artifact_refs WHERE artifact_type='report')")
+        report_count = len(frozen) + 1
+        require(counts == f"1|2|1|{report_count}|{report_count}|{report_count}",
+                "unexpected Task, WorkerRun, Runtime, report or Argus job counts")
+        named_proof = {}
+        if self.args.named_reports:
+            require(self.sql("SELECT artifact_ref->>'report_key',count(*) FROM artifact_refs "
+                             "WHERE artifact_type='report' GROUP BY 1 ORDER BY 1") == "A|1\nB|2",
+                    "expected exactly one A and two B versions")
+            named_proof = {"a1_receipt": compact(frozen_a1[2]), "a1_immutable": True, "report_series_counts": {"A": 1, "B": 2}}
         log = harness["container_log"](self.relay).splitlines()
         require([line for line in log if line.startswith("fixture-upstream-request")] ==
                 ["fixture-upstream-request v1 /responses", "fixture-upstream-request v2 /responses"] and
@@ -389,7 +438,8 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
                 "artifact_v1": v1["checksum"], "artifact_v2": v2["checksum"], "v1_immutable_after_rework": True,
                 "trace_v1": v1["trace_checksum"], "trace_v2": v2["trace_checksum"],
                 "model_observations": [turn1["observation_count"], turn2["observation_count"]],
-                "fake_model_requests": 2, "real_model_requests": 0, "argus_review_jobs": 2, "worker_xfs_limit_gib": 10}
+                "fake_model_requests": 2, "real_model_requests": 0, "argus_review_jobs": report_count,
+                "worker_xfs_limit_gib": 10, **named_proof}
 
 
 def main():
@@ -399,10 +449,13 @@ def main():
     parser.add_argument("--output-parent", type=Path, required=True)
     parser.add_argument("--argus-binary", type=Path, required=True)
     parser.add_argument("--browser", action="store_true", help="require all Task writes from the companion browser")
+    parser.add_argument("--named-reports", action="store_true", help="browser acceptance for A1 and B1, reworking only B")
     parser.add_argument("--market-fixture", type=Path, help="frozen market-profile input and two reports")
     for name in ("argus", "yhc"):
         parser.add_argument(f"--{name}-sha256", required=True)
     args = parser.parse_args()
+    if args.named_reports and not args.browser:
+        parser.error("--named-reports requires --browser")
     require(sys.platform == "linux" and os.geteuid() == 0, "requires dedicated Linux host")
     for digest in (args.argus_sha256, args.yhc_sha256):
         require(re.fullmatch(r"[0-9a-f]{64}", digest), "provide lowercase SHA-256 without a prefix")
