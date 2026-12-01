@@ -34,6 +34,7 @@ async function gate(stage, timeout = 120000) {
   throw new Error('Missing Lima gate ' + stage);
 }
 const listener = await gate('listen');
+const namedReports = listener.named_reports === true;
 assert.match(listener.guest_evidence, /^\/var\/lib\/switchback-engine\/switchback-first-report-stub-[a-z0-9_]+$/);
 
 async function signal(name) {
@@ -154,6 +155,32 @@ async function clickReview(target, scope = workbench) {
   assert.equal("sha256:" + receipt.artifact_sha256, target.checksum);
   return receipt;
 }
+const series = workbench.getByLabel('Report series');
+const versionIDs = () => version.locator('option').evaluateAll(options => options.map(option => option.value));
+
+async function selectTargetSeries(...artifacts) {
+  if (namedReports) await series.selectOption('B');
+  assert.deepEqual(await versionIDs(), artifacts.map(artifact => artifact.artifact_id));
+}
+
+function compactReceipt(receipt) {
+  const { artifact_id, artifact_sha256, worker_run_id, expected_task_revision, review_run_id, verdict } = receipt;
+  return { artifact_id, artifact_sha256, worker_run_id, expected_task_revision, review_run_id, verdict };
+}
+
+async function checkSibling(sibling) {
+  await series.selectOption('A');
+  assert.deepEqual(await versionIDs(), [sibling.artifact_id]);
+  assert.equal(await workbench.getByLabel('Compare with').count(), 0);
+  await workbench.getByRole('heading', { name: 'Independent report A', exact: true }).waitFor();
+  await verifyProvenance(workbench, sibling.checksum);
+  const receipt = await clickReview(sibling);
+  assert.equal(receipt.verdict, 'passed');
+  assert.deepEqual(receipt.findings, []);
+  await workbench.getByText('Argus review passed.', { exact: true }).waitFor();
+  return receipt;
+}
+
 async function verifyArchivedReviews(firstReceipt, secondReceipt) {
   for (const [side, round, receipt] of [
     ['Comparison version', first, firstReceipt], ['Selected version', second, secondReceipt],
@@ -186,7 +213,8 @@ try {
   await mark('Task 列表与实时投影');
   await page.getByRole('button', { name: 'Create task', exact: true }).click();
   await page.getByLabel('Title').fill(taskTitle);
-  await page.getByLabel('Goal').fill('OFFLINE-LETS-QUANT-INITIAL-REPORT. Deliver the first frozen research report.');
+  const goal = namedReports ? 'Deliver two independent named reports A and B together.' : 'Deliver the first frozen research report.';
+  await page.getByLabel('Goal').fill('OFFLINE-LETS-QUANT-INITIAL-REPORT. ' + goal);
   await page.getByLabel('Agent').selectOption(profile);
   await mark('在网页选择 YHC 并填写任务');
   await screenshot('00-create-yhc-task');
@@ -199,6 +227,13 @@ try {
   assert.match(created.view_ref, /^\/api\/v1\/views\/task_summary\/task-[a-z0-9]+$/);
   taskId = created.view_ref.split('/').at(-1);
   first = await gate('first');
+  const sibling = first.sibling;
+  assert.equal(Boolean(sibling), namedReports);
+  if (sibling) {
+    assert.equal(sibling.run_id, first.run_id);
+    assert.equal(sibling.turn_id, first.turn_id);
+    assert.notEqual(sibling.artifact_id, first.artifact_id);
+  }
   assert.equal(first.task_id, taskId);
   assert.match(first.task_id, /^task-[a-z0-9]+$/);
   assert.match(first.worker_session_id, /^worker-session-[a-z0-9]+$/);
@@ -209,9 +244,16 @@ try {
   }
   await row.getByRole('button', {name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle, exact: true}).click();
   await page.waitForURL(origin + '/workers/' + first.worker_session_id);
+  await showExecution(first, /^Turn 1 Completed$/);
+  let siblingReceipt;
+  if (sibling) {
+    siblingReceipt = await checkSibling(sibling);
+    await mark('首轮同时冻结 A1 和 B1，A1 通过审核');
+    await screenshot('01a-original-A1');
+  }
+  await selectTargetSeries(first);
   await workbench.getByRole('heading', { name: /lets-quant/i }).waitFor();
   assert.equal(await version.inputValue(), first.artifact_id);
-  await showExecution(first, /^Turn 1 Completed$/);
   await mark('首版冻结报告');
   await screenshot('01-first-report');
   const receipt = await clickReview(first);
@@ -228,7 +270,7 @@ try {
   await page.locator('.rework-target').getByText(first.artifact_id, { exact: true }).waitFor();
   assert.equal(await field.evaluate((field) => field === document.activeElement), true);
   await field.fill(reworkMarker + '\n按 Argus 发现修订研究报告\n' + receipt.findings.map(finding => finding.summary).join('\n'));
-  await mark('从首版产物发起定向返工', 2300);
+  await mark(namedReports ? '只对 B1 发起定向返工' : '从首版产物发起定向返工', 2300);
   await screenshot('02b-targeted-rework');
   const rework = commandResponse('rework', first);
   await page.getByRole('button', {name:'Request changes', exact:true}).click();
@@ -255,6 +297,7 @@ try {
   await targetGroup.locator('summary').click();
   await targetGroup.getByText(first.run_id, { exact: true }).waitFor();
   await targetGroup.getByText(first.checksum.slice(7), { exact: true }).waitFor();
+  await selectTargetSeries(first, second);
   await version.selectOption(first.artifact_id);
   await verifyProvenance(workbench, first.checksum);
   assert.equal(await requestForArtifact.count(), 0, 'Historical artifacts cannot be targeted on the current Task revision');
@@ -324,8 +367,13 @@ try {
   }
   await showExecution(first, /^Turn 1 Completed$/);
   await showExecution(second, /^Turn 2 Completed$/);
+  if (sibling) {
+    assert.deepEqual(await checkSibling(sibling), siblingReceipt);
+    await screenshot('06a-desktop-original-A1');
+  }
+  await selectTargetSeries(first, second);
+  await version.selectOption(second.artifact_id);
   await verifyProvenance(workbench, second.checksum);
-  assert.equal(await version.inputValue(), second.artifact_id);
   const reopenedComparison = await compareFrozenReports();
   await verifyArchivedReviews(receipt, checked);
   assert.equal(reopenedComparison.baselineBody, beforeAcceptComparison.baselineBody);
@@ -341,8 +389,14 @@ try {
   await screenshot('06-completed-worker-history');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(origin + '/tasks', { waitUntil: 'domcontentloaded' });
+  const mobileIndexReply = page.waitForResponse((r) => r.url() === origin + '/api/v1/views/task_summary/index' && r.status() === 200);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  const mobileTasks = (await (await mobileIndexReply).json()).data.tasks.filter(task => task.task_id === first.task_id);
+  assert.equal(mobileTasks.length, 1);
+  assert.equal(mobileTasks[0].status, 'completed');
   await page.getByRole('button', { name: 'Completed', exact: true }).click();
   await row.getByText('completed', { exact: true }).waitFor();
+  await screenshot('07a-mobile-completed-after-refresh');
   await row.getByRole('button', { name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle }).click();
   await page.waitForURL(origin + '/workers/' + first.worker_session_id);
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -354,6 +408,12 @@ try {
   await conversations.waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await navigation.getByRole('button', { name: '交付产物' }).click();
+  if (sibling) {
+    assert.deepEqual(await checkSibling(sibling), siblingReceipt);
+    await mark('390 宽度刷新后，A1 与原回执仍可查看');
+    await screenshot('07b-mobile-original-A1');
+  }
+  await selectTargetSeries(first, second);
   await version.selectOption(second.artifact_id);
   await workbench.getByLabel('Compare with').selectOption(first.artifact_id);
   await verifyArchivedReviews(receipt, checked);
@@ -371,10 +431,9 @@ try {
     task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
     refreshed_status: listed[0].status, refreshed_revision: detail.revision,
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
-    reopened_viewports: [1440, 390], historical_reviews: [receipt, checked].map((r) => ({
-      artifact_id: r.artifact_id, worker_run_id: r.worker_run_id, artifact_sha256: r.artifact_sha256,
-      expected_task_revision: r.expected_task_revision, review_run_id: r.review_run_id, verdict: r.verdict,
-    })),
+    reopened_viewports: [1440, 390], mobile_refreshed_status: mobileTasks[0].status,
+    named_reports: namedReports, a1_receipt: siblingReceipt ? compactReceipt(siblingReceipt) : null,
+    historical_reviews: [receipt, checked].map(compactReceipt),
     first_findings: receipt.findings.length, second_findings: checked.findings.length,
     targeted_rework: true, compared_frozen_reports: true, execution_runs: [first.run_id, second.run_id],
     reopened_delivery: {

@@ -97,6 +97,30 @@ Lima installation. Supply `--market-fixture /absolute/guest/path` with the froze
 facts, three evidence CSVs and two fixture reports to use the market review
 profile. Use the Argus or YHC version pinned by the corresponding runbook.
 
+### Named-report browser regression
+
+Append `--named-reports` to the browser command above. Stage all migrations
+through `000030` or later. With no `--market-fixture`, the guest generates the
+synthetic inputs itself. An optional market fixture still supplies the same
+plain Markdown inputs and evidence files as the single-report run. The guest
+wraps the first model response with report series A and B and uses the second
+response as the B revision.
+
+The first Turn must freeze A1 and B1 together. A1 passes and B1 has three
+findings. The browser targets B1 and the resident YHC process delivers only B2,
+which passes independently. The guest checks the exact stored rework target,
+one recorded Argus job per report, and byte-for-byte stability of A1/B1 and
+their receipts after rework and Accept. The browser joins its A1, B1 and B2
+receipts with the guest summary, verifies that only B has two versions and
+refreshes the completed Task at both 1440×900 and 390×844. The relay permits
+one local fake request per Turn and rejects duplicates with HTTP 409. Expected
+real model requests are zero.
+
+The host output directory contains the browser proof and recording. The
+guest evidence directory keeps the original report bytes and Argus results.
+Keep these outputs local. The command without `--named-reports` still runs
+the single-report scenario.
+
 ### API smoke
 
 The full acceptance runs a fresh Task through the normal production Backend,
