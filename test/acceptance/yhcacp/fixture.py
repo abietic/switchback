@@ -1,11 +1,12 @@
 """Generate the synthetic evidence pack for Argus lets-quant-report.v1."""
 import csv
+import io
 from datetime import date, timedelta
 from hashlib import sha256
 import json
 
 
-def stage(root):
+def stage(root, *, include_table=False):
     dates = [
         date(2024, 1, 1) + timedelta(days=offset)
         for offset in range(362)
@@ -49,6 +50,10 @@ def stage(root):
     bad = good.replace(f"Experiment input {facts['experiment_input_id']}", "[Evidence](delivery-manifest.json)")
     bad = bad.replace("500.00 个基点", "450.00 个基点")
     for version, body in ((1, bad), (2, good)):
+        if include_table:
+            basis_points = "450.00" if version == 1 else "500.00"
+            body += ("\n\n## Frozen review metrics\n\n~~~csv\n"
+                     f"Metric,Value\nDelayed execution shortfall (bp),{basis_points}\n~~~")
         (root / f"report-v{version}.md").write_text(body + "\n", encoding="utf-8")
 
 
@@ -61,3 +66,15 @@ def stage_named_reports(root):
     reports = [{"key": key, "markdown": bodies[key].decode("utf-8")} for key in ("B", "A")]
     first.write_text(":::switchback-reports-v1\n" + json.dumps(reports, ensure_ascii=False) + "\n", encoding="utf-8")
     return bodies
+
+
+def expected_metric_table(report):
+    """Read the named acceptance fixture's own CSV with an independent parser."""
+    marker = b"## Frozen review metrics\n\n~~~csv\n"
+    _, found, content = report.partition(marker)
+    if not found:
+        return None
+    csv_text, closing, _ = content.partition(b"\n~~~")
+    if not closing:
+        raise ValueError("missing metric table fence in acceptance fixture")
+    return list(csv.reader(io.StringIO(csv_text.decode("utf-8")), strict=True))

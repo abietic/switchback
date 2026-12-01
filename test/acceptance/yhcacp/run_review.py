@@ -52,10 +52,13 @@ class YHCReviewAcceptance(harness["Acceptance"]):
                 require(source.is_file() and not source.is_symlink(), "missing pinned market fixture member")
                 (self.fixture / name).write_bytes(source.read_bytes())
         else:
-            fixture.stage(self.fixture)
+            fixture.stage(self.fixture, include_table=self.args.named_reports)
         self.first_bodies = {"": (self.fixture / "report-v1.md").read_bytes().strip()}
         if self.args.named_reports:
             self.first_bodies = fixture.stage_named_reports(self.fixture)
+            if not self.args.market_fixture:
+                require(all(fixture.expected_metric_table(body) for body in self.first_bodies.values()),
+                        "synthetic named reports require frozen metric tables")
         binary = self.args.argus_binary
         require(binary.is_absolute() and binary.is_file() and not binary.is_symlink(),
                 "provide the absolute path to a pinned Argus executable")
@@ -318,7 +321,8 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
             frozen.append(frozen_a1)
             sibling_gate = {"sibling": {"task_id": task, "revision": first["revision"],
                                         "artifact_id": a1["artifact"], "run_id": a1["run"],
-                                        "turn_id": a1["turn"], "checksum": a1["checksum"]}}
+                                        "turn_id": a1["turn"], "checksum": a1["checksum"],
+                                        "metric_table": fixture.expected_metric_table(self.first_bodies["A"])}}
         target = {"artifact_id": v1["artifact"], "source_worker_run_id": v1["run"],
                   "artifact_sha256": v1["checksum"].removeprefix("sha256:")}
         if v1["key"]:
@@ -341,6 +345,7 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
             self.browser_gate("first", task_id=task, worker_session_id=first["worker_session_id"],
                               revision=first["revision"], artifact_id=v1["artifact"],
                               run_id=v1["run"], turn_id=v1["turn"], checksum=v1["checksum"],
+                              metric_table=fixture.expected_metric_table(self.first_bodies[v1["key"]]),
                               findings=[finding["code"] for finding in receipt1["findings"]], **sibling_gate)
         else:
             self.request(f"/api/v1/tasks/{task}/rework", rework, expected=202)
@@ -371,7 +376,8 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
         if self.args.browser:
             self.browser_gate("second", task_id=task, worker_session_id=second["worker_session_id"],
                               revision=second["revision"], artifact_id=v2["artifact"],
-                              run_id=v2["run"], turn_id=v2["turn"], checksum=v2["checksum"])
+                              run_id=v2["run"], turn_id=v2["turn"], checksum=v2["checksum"],
+                              metric_table=fixture.expected_metric_table(wanted))
         else:
             self.request(f"/api/v1/tasks/{task}/accept", {
                 "schema_version": "gateway.task_command.v1", "idempotency_key": "offline-yhc-accept",

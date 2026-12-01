@@ -303,7 +303,7 @@ function ReportDocument({ content }: { content: string }) {
         heading.scrollIntoView({ block: "nearest" });
       }}>{heading.textContent}</button>)}
     </nav> : null}
-    <div ref={body}><SafeMarkdown className="report-markdown">{content}</SafeMarkdown></div>
+    <div ref={body}><SafeMarkdown frozenTables className="report-markdown">{content}</SafeMarkdown></div>
   </>;
 }
 

@@ -126,6 +126,15 @@ async function verifyProvenance(scope, checksum) {
   await details.getByText(checksum, { exact: true }).waitFor();
 }
 
+async function verifyMetricTable(scope, target) {
+  if (!target.metric_table) return;
+  const table = scope.getByRole('table', { name: '冻结数据表', exact: true });
+  await table.waitFor();
+  const rows = await table.getByRole('row').evaluateAll(rows =>
+    rows.map(row => Array.from(row.cells, cell => cell.textContent)));
+  assert.deepEqual(rows, target.metric_table, 'cells of frozen artifact ' + target.artifact_id);
+}
+
 async function compareFrozenReports() {
   await workbench.getByLabel('Compare with').selectOption(first.artifact_id);
   const comparison = workbench.getByRole('region', { name: 'Report version comparison' });
@@ -135,6 +144,8 @@ async function compareFrozenReports() {
   await verifyProvenance(revised, second.checksum);
   await baseline.getByRole('heading', { name: /lets-quant/i }).waitFor();
   await revised.getByRole('heading', { name: /lets-quant/i }).waitFor();
+  await verifyMetricTable(baseline, first);
+  await verifyMetricTable(revised, second);
   const baselineBody = await baseline.locator('.report-markdown').innerText();
   const revisedBody = await revised.locator('.report-markdown').innerText();
   assert.ok(baselineBody.trim() && revisedBody.trim());
@@ -174,6 +185,7 @@ async function checkSibling(sibling) {
   assert.equal(await workbench.getByLabel('Compare with').count(), 0);
   await workbench.getByRole('heading', { name: 'Independent report A', exact: true }).waitFor();
   await verifyProvenance(workbench, sibling.checksum);
+  await verifyMetricTable(workbench, sibling);
   const receipt = await clickReview(sibling);
   assert.equal(receipt.verdict, 'passed');
   assert.deepEqual(receipt.findings, []);
@@ -376,6 +388,10 @@ try {
   await verifyProvenance(workbench, second.checksum);
   const reopenedComparison = await compareFrozenReports();
   await verifyArchivedReviews(receipt, checked);
+  if (second.metric_table) {
+    await reopenedComparison.comparison.getByRole('table', {name:'冻结数据表'}).first().scrollIntoViewIfNeeded();
+    await screenshot('06b-desktop-frozen-tables');
+  }
   assert.equal(reopenedComparison.baselineBody, beforeAcceptComparison.baselineBody);
   assert.equal(reopenedComparison.revisedBody, beforeAcceptComparison.revisedBody);
   assert.equal(await page.getByRole('button', { name: 'Accept', exact: true }).count(), 0);
@@ -421,6 +437,11 @@ try {
   const mobileComparison = await compareFrozenReports();
   assert.equal(mobileComparison.baselineBody, beforeAcceptComparison.baselineBody);
   assert.equal(mobileComparison.revisedBody, beforeAcceptComparison.revisedBody);
+  if (second.metric_table) {
+    const table = mobileComparison.comparison.getByRole('table', {name:'冻结数据表'}).last();
+    await table.scrollIntoViewIfNeeded();
+    await screenshot('07c-mobile-frozen-tables');
+  }
   await workbench.getByRole('button', {name:'行内差异', exact:true}).click();
   await reopenedComparison.comparison.locator('.studio-compare-inline').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Accept', exact: true }).count(), 0);
@@ -433,6 +454,9 @@ try {
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
     reopened_viewports: [1440, 390], mobile_refreshed_status: mobileTasks[0].status,
     named_reports: namedReports, a1_receipt: siblingReceipt ? compactReceipt(siblingReceipt) : null,
+    metric_tables: [sibling, first, second].filter(item => item?.metric_table).map(item => ({
+      artifact_id: item.artifact_id, checksum: item.checksum, rows: item.metric_table,
+    })),
     historical_reviews: [receipt, checked].map(compactReceipt),
     first_findings: receipt.findings.length, second_findings: checked.findings.length,
     targeted_rework: true, compared_frozen_reports: true, execution_runs: [first.run_id, second.run_id],
