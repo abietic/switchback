@@ -97,7 +97,8 @@
 
 .studio-review { margin: 12px 14px; padding: 10px 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-subtle); font-size: 12px; }
 .studio-review[data-verdict="passed"] { color: var(--status-success); background: var(--status-success-surface); border-color: var(--status-success-border); }
-.studio-review[data-verdict="rework_required"] { color: var(--status-waiting); background: var(--status-waiting-surface); border-color: var(--status-waiting-border); }
+.studio-review[data-verdict="rework_required"], .studio-review[data-verdict="retrying"] { color: var(--status-waiting); background: var(--status-waiting-surface); border-color: var(--status-waiting-border); }
+.studio-review[data-verdict="failed"] { color: var(--status-danger); background: var(--status-danger-surface); border-color: var(--status-danger-border); }
 .studio-review header { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
 .studio-review header div { display: flex; align-items: center; gap: 6px; }
 .studio-review p { margin: 6px 0 0; }

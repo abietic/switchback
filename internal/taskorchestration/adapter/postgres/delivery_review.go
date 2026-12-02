@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -101,29 +102,63 @@ WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace
 	return result, json.Unmarshal(payload, &result.Review)
 }
 
-// ReadArtifactDeliveryReview resolves a previously accepted receipt against its frozen report.
-func (store *DeliveryStore) ReadArtifactDeliveryReview(ctx context.Context, scope application.DeliveryReviewScope, artifactID string) (application.DeliveryReviewReceipt, error) {
-	receipt := application.DeliveryReviewReceipt{Reviewer: "argus"}
+// ReadArtifactDeliveryReview reads the receipt and job in one snapshot of the frozen report.
+func (store *DeliveryStore) ReadArtifactDeliveryReview(ctx context.Context, scope application.DeliveryReviewScope, artifactID string) (application.ArtifactDeliveryReview, error) {
+	var result application.ArtifactDeliveryReview
+	progress := application.ArtifactReviewProgress{ArtifactID: artifactID}
+	var recordedAt *time.Time
 	var payload []byte
-	err := store.pool.QueryRow(ctx, `SELECT r.payload,r.recorded_at
-FROM tasks t JOIN delivery_reviews r ON r.task_id=t.task_id AND r.artifact_id=$5
-JOIN artifact_refs a ON a.artifact_id=r.artifact_id AND a.task_id=t.task_id
+	err := store.pool.QueryRow(ctx, `
+SELECT r.payload,r.recorded_at,COALESCE(j.state,''),a.worker_run_id,substr(a.object_checksum,8)
+FROM tasks t
+JOIN artifact_refs a ON a.artifact_id=$5 AND a.task_id=t.task_id
  AND a.tenant_id=t.tenant_id AND a.user_id=t.initiator_user_id AND a.workspace_id=t.workspace_id
- AND a.worker_run_id=r.worker_run_id AND a.artifact_type='report' AND a.object_checksum='sha256:'||r.artifact_sha256
-WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace_id=$4
- AND a.artifact_ref @> jsonb_build_object('artifact_id',r.artifact_id,'worker_run_id',r.worker_run_id,
-   'sha256',r.artifact_sha256,'completeness','complete','availability','online')
+ AND a.artifact_type='report' AND a.object_checksum ~ '^sha256:[0-9a-f]{64}$'
+LEFT JOIN delivery_reviews r ON r.task_id=t.task_id AND r.artifact_id=a.artifact_id
+ AND r.worker_run_id=a.worker_run_id AND r.artifact_sha256=substr(a.object_checksum,8)
  AND r.payload @> jsonb_build_object('review_run_id',r.review_run_id,'artifact_id',r.artifact_id,
-   'worker_run_id',r.worker_run_id,'artifact_sha256',r.artifact_sha256)`,
-		scope.TaskID, scope.TenantID, scope.UserID, scope.WorkspaceID, artifactID).Scan(&payload, &receipt.RecordedAt)
+   'worker_run_id',r.worker_run_id,'artifact_sha256',r.artifact_sha256)
+LEFT JOIN LATERAL (
+  SELECT CASE
+    WHEN job.status IN ('pending','running') AND (
+      t.status<>'delivered' OR t.revision<>job.task_revision OR t.current_worker_run_id IS DISTINCT FROM a.worker_run_id
+      OR NOT t.result_refs @> jsonb_build_array(jsonb_build_object(
+        'artifact_id',a.artifact_id,'worker_run_id',a.worker_run_id,'sha256',job.artifact_sha256))
+    ) THEN 'superseded'
+    WHEN job.status='pending' AND job.attempt>0 THEN 'retrying'
+    WHEN job.status='pending' THEN 'queued'
+    ELSE job.status
+  END AS state
+  FROM argus_report_review_jobs job
+  WHERE job.task_id=t.task_id AND job.artifact_id=a.artifact_id AND job.worker_run_id=a.worker_run_id
+    AND job.artifact_sha256=substr(a.object_checksum,8) AND job.status<>'recorded'
+  ORDER BY job.task_revision DESC
+  LIMIT 1
+) j ON r.review_run_id IS NULL
+WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace_id=$4
+ AND a.artifact_ref @> jsonb_build_object('artifact_id',a.artifact_id,'worker_run_id',a.worker_run_id,
+   'sha256',substr(a.object_checksum,8),'completeness','complete','availability','online')`,
+		scope.TaskID, scope.TenantID, scope.UserID, scope.WorkspaceID, artifactID).
+		Scan(&payload, &recordedAt, &progress.State, &progress.WorkerRunID, &progress.ArtifactSHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return receipt, application.ErrDeliveryReviewUnavailable
+		return result, application.ErrDeliveryReviewUnavailable
 	}
 	if err != nil {
-		return receipt, err
+		return result, err
 	}
-	receipt.DeliveryReview, err = contractsv1.DecodeDeliveryReview(payload)
-	return receipt, err
+	if recordedAt != nil {
+		review, err := contractsv1.DecodeDeliveryReview(payload)
+		if err != nil {
+			return result, err
+		}
+		result.Receipt = &application.DeliveryReviewReceipt{DeliveryReview: review, Reviewer: "argus", RecordedAt: *recordedAt}
+		return result, nil
+	}
+	if progress.State == "" {
+		return result, application.ErrDeliveryReviewUnavailable
+	}
+	result.Progress = &progress
+	return result, nil
 }
 
 var _ application.DeliveryReviewStore = (*DeliveryStore)(nil)

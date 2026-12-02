@@ -12,7 +12,7 @@ const longLabel = "regional_support_first_response_".repeat(6) + "verified.md";
 const changedFiles = Array.from({ length: 4 }, (_, index) =>
   `internal/reports/${"first_response_".repeat(12)}channel_${index + 1}.go`);
 
-async function installStudio(page: Page, type: "report" | "patch" = "report") {
+async function installStudio(page: Page, type: "report" | "patch" = "report", currentReviewState?: () => string | undefined) {
   await mockFrontier(page);
   await installFrontierEventHarness(page);
   const reports = [1, 2].map((version) => {
@@ -57,15 +57,21 @@ async function installStudio(page: Page, type: "report" | "patch" = "report") {
   } }));
   for (const { summary, content } of reports) {
     const older = summary.artifact_id === reports[0].summary.artifact_id;
-    await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/delivery-review`, (route) =>
-      type === "patch" ? route.fulfill({ status: 404, json: { code: "target_unavailable" } }) : route.fulfill({ json: {
+    await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/delivery-review`, (route) => {
+      if (type === "patch") return route.fulfill({ status: 404, json: { code: "target_unavailable" } });
+      const state = older ? undefined : currentReviewState?.();
+      if (state) return route.fulfill({ status: 404, json: { code: "target_unavailable", review_status: {
+        state, artifact_id: summary.artifact_id, worker_run_id: summary.worker_run_id, artifact_sha256: summary.checksum.slice(7),
+      } } });
+      return route.fulfill({ json: {
         schema_version: "gateway.delivery_review.v1", reviewer: "argus", artifact_id: summary.artifact_id,
         worker_run_id: summary.worker_run_id, artifact_sha256: summary.checksum.slice(7),
         expected_task_revision: older ? 4 : 6, review_run_id: `argus-${summary.artifact_id}`,
         review_result_sha256: "b".repeat(64), recorded_at: summary.generated_at,
         verdict: older ? "rework_required" : "passed",
         findings: older ? [{ code: "missing-coverage", summary: "说明数据覆盖范围。" }] : [],
-      } }));
+      } });
+    });
     await page.route(`**/api/v1/views/artifact_detail/${summary.artifact_id}`, (route) => route.fulfill({ json: {
       schema_version: "frontier.projection_snapshot.v1", view_type: "artifact_detail", view_id: summary.artifact_id,
       tenant_id: "tenant-local", view_epoch: 1, view_cursor: 1, projection_version: 1,
@@ -143,6 +149,29 @@ test("switches three views and shows the inline comparison at 390 without overfl
   await expectNoHorizontalOverflow(page);
   await compare.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("studio-390-comparison.png") });
+});
+
+test("refreshes a queued review on desktop", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let state: string | undefined = "queued";
+  await installStudio(page, "report", () => state);
+  const review = page.getByRole("region", { name: "Argus 审核" });
+  await expect(review.getByRole("status")).toHaveText("Argus 审核已排队。");
+  state = undefined;
+  await expect(review.getByRole("status")).toHaveText("Argus review passed.", { timeout: 7000 });
+});
+
+test("keeps a terminal review failure distinct on mobile", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let state = "retrying";
+  await installStudio(page, "report", () => state);
+  const review = page.getByRole("region", { name: "Argus 审核" });
+  await expect(review.getByRole("status")).toHaveText("Argus 正在等待重试。");
+  state = "failed";
+  await expect(review.getByRole("alert")).toHaveText("Argus 审核失败，未生成回执。", { timeout: 7000 });
+  await expectNoHorizontalOverflow(page);
+  await review.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("review-failure-390.png") });
 });
 
 test("keeps four long patch paths and the frozen patch comparison inside the canvas", async ({ page }) => {

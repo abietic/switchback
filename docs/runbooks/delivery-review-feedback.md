@@ -44,6 +44,12 @@ In the Worker workbench, choose **Report series**, then **Delivery version**.
 **Compare with** lists versions of that series in the same Task. Each panel
 loads its own frozen receipt through
 `GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}/delivery-review`.
+The response is the existing receipt when recorded. Until then it returns
+`404 target_unavailable` and includes `review_status` only if the authorized
+frozen report has a matching job. The status gives the exact Artifact ID,
+WorkerRun ID, SHA-256 and one of `queued`, `running`, `retrying`, `failed` or
+`superseded`. The workbench refreshes active jobs while their version is
+selected. Failed and superseded jobs display a status without a receipt.
 On an A+B delivery followed by a B-only rework, A keeps its original version
 and receipt. The latest Task result contains the artifacts from the B delivery.
 

@@ -67,12 +67,19 @@ func registerDeliveryReview(mux *http.ServeMux, actor FixedActor, options Delive
 			writeCommandError(response, http.StatusBadRequest, "invalid_request", "")
 			return
 		}
-		receipt, err := options.Store.ReadArtifactDeliveryReview(request.Context(), scope, artifactID)
+		result, err := options.Store.ReadArtifactDeliveryReview(request.Context(), scope, artifactID)
 		if err != nil {
 			writeDeliveryReviewError(response, err)
 			return
 		}
-		writeJSON(response, http.StatusOK, receipt)
+		if result.Receipt != nil {
+			writeJSON(response, http.StatusOK, result.Receipt)
+			return
+		}
+		writeJSON(response, http.StatusNotFound, struct {
+			Code         string                          `json:"code"`
+			ReviewStatus *taskapp.ArtifactReviewProgress `json:"review_status,omitempty"`
+		}{Code: "target_unavailable", ReviewStatus: result.Progress})
 	})
 	if options.TokenSHA256 == "" {
 		return

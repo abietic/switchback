@@ -30,8 +30,20 @@ type CurrentDeliveryReview struct {
 	Review       *DeliveryReviewReceipt `json:"review"`
 }
 
+type ArtifactDeliveryReview struct {
+	Receipt  *DeliveryReviewReceipt
+	Progress *ArtifactReviewProgress
+}
+
+type ArtifactReviewProgress struct {
+	State          string `json:"state"`
+	ArtifactID     string `json:"artifact_id"`
+	WorkerRunID    string `json:"worker_run_id"`
+	ArtifactSHA256 string `json:"artifact_sha256"`
+}
+
 type DeliveryReviewStore interface {
-	ReadArtifactDeliveryReview(context.Context, DeliveryReviewScope, string) (DeliveryReviewReceipt, error)
+	ReadArtifactDeliveryReview(context.Context, DeliveryReviewScope, string) (ArtifactDeliveryReview, error)
 	RecordDeliveryReview(context.Context, DeliveryReviewScope, contractsv1.DeliveryReview) (DeliveryReviewReceipt, error)
 	ReadDeliveryReview(context.Context, DeliveryReviewScope) (CurrentDeliveryReview, error)
 }

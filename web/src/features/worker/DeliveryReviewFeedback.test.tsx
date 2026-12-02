@@ -15,6 +15,16 @@ function receipt(artifact = report, findings = [finding]) {
   };
 }
 
+function progress(state: string, artifact = report) {
+  return Response.json({
+    code: "target_unavailable",
+    review_status: {
+      state, artifact_id: artifact.artifact_id, worker_run_id: artifact.worker_run_id,
+      artifact_sha256: artifact.checksum.slice(7),
+    },
+  }, { status: 404 });
+}
+
 afterEach(() => { vi.unstubAllGlobals(); });
 
 it("reads the selected frozen Artifact and removes its findings before the next response", async () => {
@@ -71,4 +81,32 @@ it("keeps a service failure distinct from absence and retries the same Artifact"
   fireEvent.click(screen.getByRole("button", { name: "Check Argus review" }));
   expect(await screen.findByText(finding.summary)).toBeInTheDocument();
   expect(request.mock.calls[0][0]).toBe(request.mock.calls[1][0]);
+});
+
+it("refreshes a queued and retrying review until the job fails", async () => {
+  vi.useFakeTimers();
+  try {
+    const request = vi.fn()
+      .mockResolvedValueOnce(progress("queued"))
+      .mockResolvedValueOnce(progress("retrying"))
+      .mockResolvedValueOnce(progress("failed"));
+    vi.stubGlobal("fetch", request);
+    render(<DeliveryReviewFeedback artifact={report} />);
+    await act(async () => {});
+    expect(screen.getByRole("status")).toHaveTextContent("Argus 审核已排队。");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(screen.getByRole("status")).toHaveTextContent("Argus 正在等待重试。");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(screen.getByRole("alert")).toHaveTextContent("Argus 审核失败，未生成回执。");
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    expect(request).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not render a running job belonging to another frozen report", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(progress("running", revised)));
+  render(<DeliveryReviewFeedback artifact={report} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Unable to read the Argus review.");
 });
