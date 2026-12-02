@@ -55,6 +55,7 @@ type RuntimeProvisioner interface {
 }
 
 type RuntimeCleanupRequest struct {
+	EngineID            string
 	RuntimeInstanceID   string
 	ExpectedContainerID string
 	Generation          uint64

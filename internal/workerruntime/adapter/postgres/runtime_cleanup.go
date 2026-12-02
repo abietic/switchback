@@ -28,24 +28,34 @@ func (store *RuntimeCleanupStore) BeginRuntimeCleanup(
 ) (application.RuntimeCleanupLease, error) {
 	var lease application.RuntimeCleanupLease
 	err := platformpostgres.InTransaction(ctx, store.pool, func(tx platformpostgres.Tx) error {
-		row, err := lockCleanupRuntime(ctx, tx, record.Command.WorkerSessionID, record.Command.RuntimeInstanceID)
-		if err != nil {
-			return err
+		var err error
+		lease, err = beginRuntimeCleanup(ctx, tx, record)
+		return err
+	})
+	return lease, err
+}
+
+func beginRuntimeCleanup(ctx context.Context, tx platformpostgres.Tx, record application.BeginRuntimeCleanupRecord) (application.RuntimeCleanupLease, error) {
+	var lease application.RuntimeCleanupLease
+	row, err := lockCleanupRuntime(ctx, tx, record.Command.WorkerSessionID, record.Command.RuntimeInstanceID)
+	if err != nil {
+		return lease, err
+	}
+	if row.RuntimeStatus == "draining" {
+		var diagnostic cleanupDiagnostic
+		if err := json.Unmarshal(row.CleanupDiagnostic, &diagnostic); err != nil {
+			return lease, fmt.Errorf("decode pending Runtime cleanup: %w", err)
 		}
-		if row.RuntimeStatus == "draining" {
-			var diagnostic cleanupDiagnostic
-			if err := json.Unmarshal(row.CleanupDiagnostic, &diagnostic); err != nil {
-				return fmt.Errorf("decode pending Runtime cleanup: %w", err)
-			}
-			if diagnostic.IdempotencyKey != record.Command.IdempotencyKey {
-				return ErrRuntimeLossConflict
-			}
-			lease = cleanupLease(row, diagnostic.ScheduledCommandID, record.Command.IdempotencyKey)
-			return nil
+		if diagnostic.IdempotencyKey != record.Command.IdempotencyKey {
+			return lease, ErrRuntimeLossConflict
 		}
-		recoveryCleanupAllowed := false
-		if row.SessionStatus == "waiting_user" {
-			if err := tx.QueryRow(ctx, `
+		lease = cleanupLease(row, diagnostic.ScheduledCommandID, record.Command.IdempotencyKey)
+		lease.EngineID = diagnostic.EngineID
+		return lease, nil
+	}
+	recoveryCleanupAllowed := false
+	if row.SessionStatus == "waiting_user" {
+		if err := tx.QueryRow(ctx, `
 SELECT EXISTS (
   SELECT 1
   FROM runtime_recovery_incidents incident
@@ -54,66 +64,64 @@ SELECT EXISTS (
     AND (incident.failed_runtime_instance_id=$2
       OR incident.replacement_runtime_instance_id=$2)
 )`,
-				record.Command.WorkerSessionID,
-				record.Command.RuntimeInstanceID,
-			).Scan(&recoveryCleanupAllowed); err != nil {
-				return fmt.Errorf("verify exhausted recovery cleanup authority: %w", err)
-			}
+			record.Command.WorkerSessionID,
+			record.Command.RuntimeInstanceID,
+		).Scan(&recoveryCleanupAllowed); err != nil {
+			return lease, fmt.Errorf("verify exhausted recovery cleanup authority: %w", err)
 		}
-		if row.TenantID != record.Command.TenantID ||
-			row.SessionRevision != record.Command.ExpectedSessionRevision ||
-			row.RuntimeRevision != record.Command.ExpectedRuntimeRevision ||
-			row.RuntimeGeneration != record.Command.RuntimeGeneration ||
-			row.ContainerID != record.Command.ExpectedContainerID ||
-			row.ActiveRuntimeInstanceID != record.Command.RuntimeInstanceID ||
-			(row.SessionStatus != "lost" && row.SessionStatus != "closed" &&
-				row.SessionStatus != "expired" && !recoveryCleanupAllowed) ||
-			(row.RuntimeStatus != "active" && row.RuntimeStatus != "lost" && row.RuntimeStatus != "starting") {
-			return platformpostgres.ErrRevisionConflict
-		}
-		diagnostic := cleanupDiagnostic{
-			Status: "pending", IdempotencyKey: record.Command.IdempotencyKey,
-			ScheduledCommandID: record.ScheduledCommandID,
-		}
-		diagnosticJSON, _ := json.Marshal(diagnostic)
-		var runtimeRevision uint64
-		if err := tx.QueryRow(ctx, `
+	}
+	if row.TenantID != record.Command.TenantID ||
+		row.SessionRevision != record.Command.ExpectedSessionRevision ||
+		row.RuntimeRevision != record.Command.ExpectedRuntimeRevision ||
+		row.RuntimeGeneration != record.Command.RuntimeGeneration ||
+		row.ContainerID != record.Command.ExpectedContainerID ||
+		row.ActiveRuntimeInstanceID != record.Command.RuntimeInstanceID ||
+		(row.SessionStatus != "lost" && row.SessionStatus != "closed" &&
+			row.SessionStatus != "expired" && !recoveryCleanupAllowed) ||
+		(row.RuntimeStatus != "active" && row.RuntimeStatus != "lost" && row.RuntimeStatus != "starting") {
+		return lease, platformpostgres.ErrRevisionConflict
+	}
+	diagnostic := cleanupDiagnostic{
+		Status: "pending", EngineID: record.Command.EngineID, IdempotencyKey: record.Command.IdempotencyKey,
+		ScheduledCommandID: record.ScheduledCommandID,
+	}
+	diagnosticJSON, _ := json.Marshal(diagnostic)
+	var runtimeRevision uint64
+	if err := tx.QueryRow(ctx, `
 UPDATE runtime_instances
 SET status='draining',cleanup_confirmed=false,cleanup_diagnostic=$2,
     revision=revision+1,ended_at=NULL
 WHERE runtime_instance_id=$1 AND revision=$3
 RETURNING revision`, record.Command.RuntimeInstanceID, diagnosticJSON,
-			record.Command.ExpectedRuntimeRevision).Scan(&runtimeRevision); err != nil {
-			return fmt.Errorf("begin Runtime cleanup: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE session_dispatch_permits
+		record.Command.ExpectedRuntimeRevision).Scan(&runtimeRevision); err != nil {
+		return lease, fmt.Errorf("begin Runtime cleanup: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE session_dispatch_permits
 SET status='revoked' WHERE worker_session_id=$1 AND status='active'`,
-			record.Command.WorkerSessionID); err != nil {
-			return fmt.Errorf("revoke cleanup dispatch permits: %w", err)
-		}
-		lease = application.RuntimeCleanupLease{
-			TenantID: record.Command.TenantID, WorkerSessionID: record.Command.WorkerSessionID,
-			RuntimeInstanceID:       record.Command.RuntimeInstanceID,
-			ExpectedContainerID:     record.Command.ExpectedContainerID,
-			RuntimeGeneration:       record.Command.RuntimeGeneration,
-			ExpectedSessionRevision: record.Command.ExpectedSessionRevision,
-			ExpectedRuntimeRevision: runtimeRevision,
-			ScheduledCommandID:      record.ScheduledCommandID,
-			IdempotencyKey:          record.Command.IdempotencyKey,
-		}
-		payload, _ := json.Marshal(lease)
-		if _, err := tx.Exec(ctx, `
+		record.Command.WorkerSessionID); err != nil {
+		return lease, fmt.Errorf("revoke cleanup dispatch permits: %w", err)
+	}
+	lease = application.RuntimeCleanupLease{
+		EngineID: record.Command.EngineID, TenantID: record.Command.TenantID, WorkerSessionID: record.Command.WorkerSessionID,
+		RuntimeInstanceID:       record.Command.RuntimeInstanceID,
+		ExpectedContainerID:     record.Command.ExpectedContainerID,
+		RuntimeGeneration:       record.Command.RuntimeGeneration,
+		ExpectedSessionRevision: record.Command.ExpectedSessionRevision,
+		ExpectedRuntimeRevision: runtimeRevision,
+		ScheduledCommandID:      record.ScheduledCommandID,
+		IdempotencyKey:          record.Command.IdempotencyKey,
+	}
+	payload, _ := json.Marshal(lease)
+	if _, err := tx.Exec(ctx, `
 INSERT INTO scheduled_commands
   (scheduled_command_id,tenant_id,command_type,target_type,target_id,expected_revision,payload,
    due_at,status,idempotency_key,created_at,updated_at)
 VALUES ($1,$2,'runtime_cleanup_reconcile','RuntimeInstance',$3,$4,$5,$6,'pending',$7,$8,$8)`,
-			record.ScheduledCommandID, record.Command.TenantID, record.Command.RuntimeInstanceID,
-			runtimeRevision, payload, record.RetryAt, record.Command.IdempotencyKey, record.Now); err != nil {
-			return fmt.Errorf("schedule Runtime cleanup reconciliation: %w", err)
-		}
-		return nil
-	})
-	return lease, err
+		record.ScheduledCommandID, record.Command.TenantID, record.Command.RuntimeInstanceID,
+		runtimeRevision, payload, record.RetryAt, record.Command.IdempotencyKey, record.Now); err != nil {
+		return lease, fmt.Errorf("schedule Runtime cleanup reconciliation: %w", err)
+	}
+	return lease, nil
 }
 
 func (store *RuntimeCleanupStore) FinishRuntimeCleanup(
@@ -145,7 +153,7 @@ func (store *RuntimeCleanupStore) FinishRuntimeCleanup(
 		confirmed := record.FenceStatus == "confirmed" && record.Observation.Confirmed && record.ErrorCode == "" &&
 			!record.Observation.ContainerExists && !record.Observation.SecretVolumeExists
 		diagnostic := cleanupDiagnostic{
-			Status: "unconfirmed", IdempotencyKey: record.Lease.IdempotencyKey,
+			Status: "unconfirmed", EngineID: record.Lease.EngineID, IdempotencyKey: record.Lease.IdempotencyKey,
 			ScheduledCommandID: record.Lease.ScheduledCommandID,
 			FenceStatus:        record.FenceStatus, ErrorCode: record.ErrorCode,
 			Observation: record.Observation,
@@ -179,6 +187,11 @@ SET status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END,updated_a
 WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`,
 				record.Lease.ScheduledCommandID, record.Now); err != nil {
 				return fmt.Errorf("cancel Runtime cleanup reconciliation: %w", err)
+			}
+			if record.Lease.EngineID != "" && row.SessionStatus == "closed" {
+				if err := appendSessionCloseEvent(ctx, tx, row.TenantID, row.WorkerSessionID, record.Lease.IdempotencyKey, "WorkerSessionRuntimeReleased.v1", sessionRevision, record.Now); err != nil {
+					return err
+				}
 			}
 			result = application.RuntimeCleanupResult{
 				Confirmed: true, Observation: record.Observation,
@@ -264,6 +277,7 @@ FOR UPDATE OF session,runtime`, sessionID, runtimeID).Scan(
 }
 
 type cleanupDiagnostic struct {
+	EngineID           string                                `json:"engine_id,omitempty"`
 	Status             string                                `json:"status"`
 	IdempotencyKey     string                                `json:"idempotency_key"`
 	ScheduledCommandID string                                `json:"scheduled_command_id"`

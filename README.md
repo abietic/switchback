@@ -11,6 +11,7 @@ Switchback 是面向需求交付的 Agent 平台，包含 Assistant、隔离 Wor
 - [源码导航](docs/agent-navigation.md)
 - [公开快照 CI](docs/ci-public-snapshot.md)
 - [本地部署配置](deploy/local/compose.yaml)
+- [关闭本地 WorkerSession](docs/operations/worker-session-close.md)
 
 后端使用 Go，生产前端位于 `web/`；`web-demo/` 是原型。基础检查：
 
