@@ -7,6 +7,7 @@ import (
 )
 
 type BeginRuntimeCleanupCommand struct {
+	EngineID                string
 	TenantID                string
 	WorkerSessionID         string
 	RuntimeInstanceID       string
@@ -25,6 +26,7 @@ type BeginRuntimeCleanupRecord struct {
 }
 
 type RuntimeCleanupLease struct {
+	EngineID                string `json:"engine_id,omitempty"`
 	TenantID                string `json:"tenant_id"`
 	WorkerSessionID         string `json:"worker_session_id"`
 	RuntimeInstanceID       string `json:"runtime_instance_id"`
@@ -113,6 +115,7 @@ func (service RuntimeCleanupService) reconcile(
 		fenceStatus = "unconfirmed"
 	}
 	observation, cleanupErr := service.Cleaner.Cleanup(ctx, RuntimeCleanupRequest{
+		EngineID:            lease.EngineID,
 		RuntimeInstanceID:   lease.RuntimeInstanceID,
 		ExpectedContainerID: lease.ExpectedContainerID,
 		Generation:          lease.RuntimeGeneration,

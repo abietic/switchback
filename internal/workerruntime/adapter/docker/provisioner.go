@@ -236,6 +236,12 @@ func (p *Provisioner) Cleanup(
 	if request.Generation == 0 {
 		return observation, fmt.Errorf("runtime generation must be positive")
 	}
+	if request.EngineID != "" {
+		actual, err := p.cleanupEngineID(ctx)
+		if err != nil || actual != request.EngineID {
+			return observation, fmt.Errorf("runtime cleanup engine identity mismatch")
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -275,6 +281,10 @@ func (p *Provisioner) inspectCleanupContainer(
 	request application.RuntimeCleanupRequest,
 ) (string, bool, error) {
 	inspected, err := p.engine.ContainerInspect(ctx, containerName(request.RuntimeInstanceID), client.ContainerInspectOptions{})
+	// A renamed container still owns its mounts. Check its durable ID before reporting absence.
+	if cerrdefs.IsNotFound(err) && request.ExpectedContainerID != "" {
+		inspected, err = p.engine.ContainerInspect(ctx, request.ExpectedContainerID, client.ContainerInspectOptions{})
+	}
 	if cerrdefs.IsNotFound(err) {
 		return "", false, nil
 	}

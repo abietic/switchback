@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,6 +15,17 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		if os.Args[1] != "close-worker-session" {
+			slog.Error("unknown backend command")
+			os.Exit(2)
+		}
+		if err := closeWorkerSession(os.Args[2:], os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			slog.Error("close WorkerSession", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	configuration, err := localproduct.LoadConfig(os.LookupEnv)
 	if err != nil {
 		slog.Error("load local product configuration", "error", err)
