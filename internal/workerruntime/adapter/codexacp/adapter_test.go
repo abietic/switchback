@@ -31,7 +31,7 @@ func TestFacadeRejectsNilTraceWithCompatibleMessage(t *testing.T) {
 }
 func TestFacadeFixedCommandUsesTrustedPolicy(t *testing.T) {
 	cmd := fixedCommand()
-	expectedEnv := []string{"APP_SERVER_LOGS=/run/switchback-runtime/app-server-logs", `CODEX_CONFIG={"model":"switchback-codex","approval_policy":"never","sandbox_mode":"danger-full-access","web_search":"disabled"}`, "CODEX_HOME=/var/lib/switchback/agent-state/codex", "CODEX_PATH=/opt/switchback/node_modules/.bin/codex", "CODEX_SQLITE_HOME=/run/switchback-runtime/codex-sqlite", "HOME=/var/lib/switchback/agent-state", "INITIAL_AGENT_MODE=agent-full-access", "NO_BROWSER=1", "PATH=/usr/local/bin:/usr/bin:/bin"}
+	expectedEnv := []string{"APP_SERVER_LOGS=/run/switchback-runtime/app-server-logs", `CODEX_CONFIG={"model":"switchback-codex","approval_policy":"never","sandbox_mode":"danger-full-access","web_search":"disabled"}`, "CODEX_HOME=/var/lib/switchback/agent-state/codex", "CODEX_PATH=/opt/switchback/node_modules/.bin/codex", "CODEX_SQLITE_HOME=/run/switchback-runtime/codex-sqlite", "HOME=/var/lib/switchback/agent-state", "INITIAL_AGENT_MODE=agent-full-access", "NO_BROWSER=1", "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin"}
 	if cmd.Path != "/opt/switchback/node_modules/.bin/codex-acp" || !reflect.DeepEqual(cmd.Args, []string{"/opt/switchback/node_modules/.bin/codex-acp"}) || !reflect.DeepEqual(cmd.Env, expectedEnv) {
 		t.Fatalf("fixed command: %+v", cmd)
 	}

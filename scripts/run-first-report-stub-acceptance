@@ -117,6 +117,9 @@ class Acceptance:
         self.runtime_ids = set()
         self.password = secrets.token_hex(24)
         self.token = secrets.token_hex(32)
+        self.workspace_source = self.path / "workspace"
+        self.stub_program = FIXTURES / "stub_upstream.py"
+        self.extra_backend_env = {}
 
     def save(self, name, value):
         (self.path / name).write_text(json.dumps(value, indent=2) + "\n")
@@ -220,7 +223,7 @@ class Acceptance:
         self.launch(self.relay, *hardened, "--network-alias", "first-report-model-relay",
                     "-e", "PYTHONDONTWRITEBYTECODE=1",
                     *bind(FIXTURES / "model_relay.py", "/run/fixture/model_relay.py"),
-                    *bind(FIXTURES / "stub_upstream.py", "/run/fixture/stub_upstream.py"),
+                    *bind(self.stub_program, "/run/fixture/stub_upstream.py"),
                     *bind(token, "/run/fixture/relay-credential"),
                     *bind(self.path / "control", "/run/fixture-control"),
                     *bind(self.path / "permit", "/run/fixture-permit", True),
@@ -239,12 +242,13 @@ class Acceptance:
             "SWITCHBACK_FIRST_REPORT_RELAY_TOKEN_FILE": "/run/fixture/relay-credential",
             "SWITCHBACK_FIRST_REPORT_ENGINE_ID": self.args.engine_id,
         }
+        env.update(self.extra_backend_env)
         options = [arg for key, value in env.items() for arg in ("-e", f"{key}={value}")]
         self.launch(self.backend, *hardened, "--network-alias", "switchback-backend", "--cap-add", "CHOWN",
                     "--cap-add", "FOWNER", "--cap-add", "DAC_OVERRIDE", "--tmpfs", "/tmp:size=32m,mode=1777",
                     *options, *bind(SOCKET, SOCKET), *bind(self.capacity, "/run/switchback-capacity"),
                     *bind(self.path / "data", self.path / "data", True),
-                    *bind(self.path / "workspace", "/opt/fixture"),
+                    *bind(self.workspace_source, "/opt/fixture"),
                     *bind(token, "/run/fixture/relay-credential"), self.backend_image)
         self.launch(self.web, *hardened, "--tmpfs", "/tmp:size=32m,mode=1777", self.web_image)
         inspected, = json.loads(docker("inspect", self.web))

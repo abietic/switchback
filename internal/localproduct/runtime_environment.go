@@ -249,6 +249,9 @@ func (environment *runtimeEnvironment) PrepareReplacementRuntime(
 		return workerapp.RuntimeProvisionRequest{}, err
 	}
 	sourceDigest := strings.TrimPrefix(state.WorkingCopyCheckpointDigest, "sha256:")
+	if environment.configuration.repositoryDigest != "" && sourceDigest != environment.configuration.repositoryDigest {
+		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement belongs to a different repository snapshot")
+	}
 	if len(sourceDigest) != 64 || "sha256:"+sourceDigest != state.WorkingCopyCheckpointDigest {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement WorkingCopy checkpoint is invalid")
 	}
@@ -364,6 +367,9 @@ func (environment *runtimeEnvironment) RestoreLiveRuntime(
 		return preparedRuntime{}, fmt.Errorf("live Runtime AgentProfile is unavailable or stale")
 	}
 	sourceDigest := strings.TrimPrefix(request.WorkingCopyCheckpointDigest, "sha256:")
+	if environment.configuration.repositoryDigest != "" && sourceDigest != environment.configuration.repositoryDigest {
+		return preparedRuntime{}, fmt.Errorf("live Runtime belongs to a different repository snapshot")
+	}
 	if len(sourceDigest) != 64 ||
 		request.WorkingCopyCheckpointDigest != "sha256:"+sourceDigest {
 		return preparedRuntime{}, fmt.Errorf("live Runtime WorkingCopy checkpoint is invalid")

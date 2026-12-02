@@ -1,5 +1,7 @@
 # Switchback 运行进度入口
 
+仓库编码与自举按[实施计划](../superpowers/plans/2026-12-03-repository-coding-and-codex-login.md)推进。Switchback 与 YHC 两个固定提交已完成[容器交付与独立复测](repository-coding-2026-12-03.md)。固定提交导入和补丁复测见[运行手册](../runbooks/repository-coding.md)。
+
 **正式首报（2026-11-23）**：同一 Task 的正式报告、Trace、模型观测以及生产页面 Accept 后刷新为 `completed` 均已验证。验收范围和后续项见[首报验收记录](first-report-acceptance-2026-11-23.md)。以下 G0–G7 保留为历史记录。
 
 本次采用分层交付：主分支保存已完成的已提交功能与进度；新增容量切片保存在独立功能 PR，完整 PG 验证仍有未集成执行入口及旧夹具失败。这里的运行进度描述该切片，不表示它已全部进入主分支或通过验收。

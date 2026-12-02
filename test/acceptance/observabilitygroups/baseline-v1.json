@@ -876,6 +876,10 @@
       "sha256": "7f02bdfd514a0d68752025bfb0e79e9c3697f6c760f6eaeff0d75f47a4c0d7b8"
     },
     {
+      "id": "internal/localproduct/TestRepositorySnapshotToolAndBackend",
+      "sha256": "477bf383f561ff467f4924b802c247e4bcde7a7f89d0d4df00c28eef2459e35a"
+    },
+    {
       "id": "internal/localproduct/TestRequireSchemaRequiresDurableWorkerTurnSettlement",
       "sha256": "0c28ed386738a7efe8ce951c49fdb8543c4aa15bf0aab1376ba5caf52aeb1b4f"
     },
@@ -2175,6 +2179,7 @@
         "internal/localproduct/TestProcessWorkerControlEventAppliesOnlyAfterBusinessSuccess",
         "internal/localproduct/TestProcessWorkerControlEventDoesNotHideDeliveryFailure",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
+        "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestResidentTargetsForTerminalIncludesAgentFailure",
         "internal/localproduct/TestRestoreLiveRuntimeAfterTransientInputsAreRemoved",
         "internal/localproduct/TestRestoreOneUnownedRuntimeStartsBlockingAdoptionOnce",
@@ -2444,6 +2449,7 @@
         "internal/localproduct/TestProductCompositionProcessesAssistantRunThroughLiteLLMAndFrontier",
         "internal/localproduct/TestProductCompositionServesGatewayAndLiveFrontierViews",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
+        "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestRequireSchemaRequiresDurableWorkerTurnSettlement",
         "internal/localproduct/TestResidentTargetsForTerminalIncludesAgentFailure",
         "internal/localproduct/TestRestoreLiveRuntimeAfterTransientInputsAreRemoved",

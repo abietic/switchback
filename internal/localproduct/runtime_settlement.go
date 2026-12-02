@@ -1427,11 +1427,7 @@ func (runner *runtimeRunner) prepareRuntimeSettlementEvidence(
 	if content.ReworkTarget != nil {
 		targetKey = content.ReworkTarget.ReportKey
 	}
-	patch, err := buildWorkspacePatch(
-		ctx,
-		runner.configuration.WorkspaceSourceRoot,
-		live.storage.WorkingCopy.BackendPath,
-	)
+	patch, err := runner.configuration.buildRuntimePatch(ctx, live)
 	if err != nil {
 		return runtimeTurnSettlementCheckpoint{}, err
 	}

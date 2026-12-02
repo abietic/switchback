@@ -26,6 +26,7 @@ type Config struct {
 	DataRoot                string
 	EngineDataRoot          string
 	WorkspaceSourceRoot     string
+	repositoryDigest        string
 	ProjectID               string
 	WorkspaceID             string
 	WorkspaceRevisionID     string
@@ -102,6 +103,11 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 		GrafanaBrowserBaseURL:   value(lookup, "SWITCHBACK_GRAFANA_BROWSER_BASE_URL", ""),
 		AssistantLiteLLMBaseURL: value(lookup, "SWITCHBACK_ASSISTANT_LITELLM_BASE_URL", ""),
 		AssistantLiteLLMAPIKey:  value(lookup, "SWITCHBACK_ASSISTANT_LITELLM_API_KEY", ""),
+	}
+	if root := value(lookup, "SWITCHBACK_REPOSITORY_SNAPSHOT", ""); root != "" {
+		if err := result.loadRepositorySnapshot(root); err != nil {
+			return Config{}, err
+		}
 	}
 	result.ExecutionEnabled, err = boolValue(lookup, "SWITCHBACK_M1_WORKER_DELIVERY_ENABLED", false)
 	if err != nil {
