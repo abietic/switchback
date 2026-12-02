@@ -23,3 +23,7 @@
 - 用户普通环境变量按受信任 profile 的允许清单提供。凭据按 tenant、actor 和 harness 独立保管，Task 引用连接，服务端重新鉴权。Codex 管理 OAuth 刷新；同一连接串行使用或由唯一受信任进程持有。会话历史按 WorkerSession 分开。当前 Agent 与 Shell 共用 UID，订阅 profile 启用前必须使工具执行域无法读取或操纵凭据持有者，并以实际容器测试证明。订阅用量/限额单独记录，失效后由本人重连。设备码仅向当前用户短时显示。
 - 原生账号接口参考 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 和[官方凭据持久化说明](https://learn.chatgpt.com/docs/auth/ci-cd-auth)。账户连接操作由用户在 OpenAI 页面完成。
 - 发布每个独立可验证的切片；只有真实 Task 产生的模型、工具、测试、冻结补丁与接受收据满足阶段 2/3。离线演练、容器演练及人与程序构造的补丁单独记录。
+
+## 2026-12-03 实施进度
+
+阶段 1 已通过两仓库、两轮容器端到端验证。[编码演练记录](../../status/repository-coding-2026-12-03.md)保留固定提交、Task、WorkerRun 和补丁摘要。阶段 2、3 的真实模型通道已由维护者选定为个人 Codex 订阅，因此先推进阶段 4 的运行依赖。按用户持久化的账号管理命令和远程工具隔离合同测试已实现。正式 Task 接入、真实编码回执和版本晋级仍按对应阶段的验收标准推进。[账号运行与接入细节](../../runbooks/codex-subscription.md)

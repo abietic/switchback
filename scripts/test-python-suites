@@ -3,3 +3,4 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/run-python-suite.py images/worker/litellm
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/run-python-suite.py test/acceptance/firstreport
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/run-python-suite.py test/acceptance/repositorycoding
