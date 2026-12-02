@@ -13,7 +13,7 @@ def docker(*args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("connect", "status", "disconnect"))
+    parser.add_argument("action", choices=("connect", "status", "disconnect", "limits"))
     parser.add_argument("--engine-id", required=True)
     parser.add_argument("--image", required=True, help="trusted immutable Worker image ID")
     parser.add_argument("--tenant", default="tenant-local")

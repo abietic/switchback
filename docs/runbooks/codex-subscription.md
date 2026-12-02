@@ -5,6 +5,7 @@ M1 操作员在部署选定的 Docker Engine 上管理自己的 Codex 登录。�
 ```sh
 python3 -B scripts/codex_account_container.py status --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
 python3 -B scripts/codex_account_container.py connect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+python3 -B scripts/codex_account_container.py limits --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
 python3 -B scripts/codex_account_container.py disconnect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
 ```
 
@@ -19,6 +20,8 @@ python3 -B test/acceptance/repositorycoding/native_environment.py --worker-image
 ```
 
 在固定版本上，直接调用 `thread/shellCommand` 对该远程线程返回 `shell is unavailable in this session`。产品适配器只应通过正常 Turn 派发模型工作。不能接受客户端提交的 exec-server URL、网络命名空间或自选原生 JSON-RPC 方法。
+
+同一合同还会终止控制侧 app-server，启动新进程，重新注册环境，按原 thread ID 恢复并在原 Worker 再执行一次命令。恢复时显式重发服务端选定的 sandbox 和 approval 策略，每次 `turn/start` 都绑定原执行环境。测试对照 Worker 与控制容器的真实文件确认落点。下一 Turn 收到 `turn/started` 后按 exact thread ID 和 turn ID 中断，并等待 `interrupted` 终态。整套测试的上游只返回固定响应。
 
 ### 接入正式任务的验收顺序
 

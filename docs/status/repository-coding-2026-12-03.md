@@ -15,3 +15,5 @@
 两侧都使用 `go test -count=1 -run '^TestSwitchbackRepositoryDelivery$'` 运行目标包里的新增测试。最终 Backend 镜像 ID 为 `sha256:a073b7beb4304b41bb8c739aa04d3733c2f946dc778089578cbb706bb611d8c4`。首轮的两个 Artifact 还在宿主从原提交做了独立重放。从 YHC 重放目录以 Go 1.27.0 构建出完整 `./cmd/yhc`，Linux ARM64 容器执行 `yhc version` 返回 `yhc v0.1.0 (unknown, linux/arm64, go1.27.0)`。二进制 SHA-256 为 `9bfd8158b6ba692e3dd12abe005c01095ea3cd2187f0110ef6b241998ab78d33`。源码快照没有 Git 元数据，构建时未注入版本提交，因此显示 `unknown`。
 
 后续两份真实工程交付使用维护者本人的 Codex 订阅。正式任务的真实模型回执、YHC 作为编码执行器，以及两个系统的候选版本接下一单仍待验收。复跑方法见[运行手册](../runbooks/repository-coding.md)。
+
+原生 Codex app-server 0.144.1 的独立双容器合同已验证命令、文件补丁、控制进程重建后的线程恢复和精确 Turn 取消。账号管理器支持连接、状态、限额和断开。七个编码验收镜像标签、测试容器、网络、卷及大型临时构建输入已回收。部署保留专用用户账号卷与管理命令，归本机部署维护者管理，断开或迁移订阅时复查。[账号运行手册](../runbooks/codex-subscription.md)

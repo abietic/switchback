@@ -1,6 +1,7 @@
 """Offline Responses fixture for the native remote-environment contract test."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import time
 
 
 class Responses(BaseHTTPRequestHandler):
@@ -9,7 +10,11 @@ class Responses(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
         self.server.count += 1
         number = self.server.count
-        if number > 3:
+        if number == 6:
+            # Keep the model response pending until the native client interrupts its Turn.
+            time.sleep(20)
+            return
+        if number > 6:
             self.send_error(409)
             return
         if number == 1:
@@ -19,6 +24,9 @@ class Responses(BaseHTTPRequestHandler):
         elif number == 2:
             item = {"type": "custom_tool_call", "call_id": "call_patch", "name": "apply_patch",
                     "input": "*** Begin Patch\n*** Add File: /tmp/native-patch.txt\n+worker-only\n*** End Patch"}
+        elif number == 4:
+            item = {"type": "function_call", "call_id": "call_resume", "name": "exec_command",
+                    "arguments": json.dumps({"cmd": "touch /tmp/resume-attempt; test -f /tmp/proved && touch /tmp/native-resumed"})}
         else:
             item = {"type": "message", "id": "msg", "role": "assistant",
                     "content": [{"type": "output_text", "text": "Done"}]}

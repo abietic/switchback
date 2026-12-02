@@ -96,6 +96,31 @@ class AccountRPC:
             return "connected"
         raise AccountError("unexpected account type in this subscription connection")
 
+    async def limits(self):
+        result = await self.request("account/rateLimits/read")
+        snapshot = result.get("rateLimits")
+        if not isinstance(snapshot, dict):
+            raise AccountError("Codex returned an invalid usage window")
+        windows = {}
+        for name in ("primary", "secondary"):
+            entry = snapshot.get(name)
+            if entry is None:
+                continue
+            if not isinstance(entry, dict):
+                raise AccountError("Codex returned an invalid usage window")
+            used = entry.get("usedPercent")
+            if type(used) is not int or not 0 <= used <= 100:
+                raise AccountError("Codex returned an invalid usage percentage")
+            window = {"usedPercent": used}
+            for field in ("windowDurationMins", "resetsAt"):
+                value = entry.get(field)
+                if value is not None:
+                    if type(value) is not int or value < 0:
+                        raise AccountError("Codex returned an invalid usage window")
+                    window[field] = value
+            windows[name] = window
+        return json.dumps({"state": "connected", "windows": windows})
+
     async def manage(self, action, show_device):
         await self.request("initialize", {"clientInfo": {"name": "switchback_account", "version": "1"}})
         await self.send({"method": "initialized"})
@@ -105,6 +130,8 @@ class AccountRPC:
                 raise AccountError("Codex did not confirm logout")
             return "disconnected"
         state = await self.status()
+        if action == "limits":
+            return await self.limits() if state == "connected" else json.dumps({"state": state})
         if action == "status" or state == "connected":
             return state
         login = await self.request("account/login/start", {"type": "chatgptDeviceCode"})
@@ -155,7 +182,7 @@ async def execute(binary, home, action, show_device):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "connect", "disconnect"))
+    parser.add_argument("action", choices=("status", "connect", "disconnect", "limits"))
     parser.add_argument("--account-root", type=Path, required=True)
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--actor", required=True)

@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import io
+import json
 from pathlib import Path
 import runpy
 import tempfile
@@ -39,6 +40,9 @@ for line in sys.stdin:
         emit({"method": "account/login/completed", "params": {"loginId":"fixture","success":True}})
     elif method == "account/logout":
         state.unlink(missing_ok=True)
+    elif method == "account/rateLimits/read":
+        result = {"rateLimits": {"primary": {"usedPercent": 17, "resetsAt": 200, "extra": "private"},
+                                 "secondary": None, "credits": {"balance": "private"}}}
     else:
         assert method == "initialize"
     emit({"id":request["id"], "result":result})
@@ -67,9 +71,12 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(self.invoke("connect"), "connected")
             self.assertEqual(self.invoke("connect"), "connected")
             self.assertEqual(self.codes, [(account["DEVICE_URL"], "ABCD-1234")])
+            self.assertEqual(json.loads(self.invoke("limits")), {"state": "connected",
+                "windows": {"primary": {"usedPercent": 17, "resetsAt": 200}}})
             self.assertEqual(self.invoke("status", "another"), "disconnected")
             self.assertEqual(self.invoke("disconnect"), "disconnected")
             self.assertEqual(self.invoke("status"), "disconnected")
+            self.assertEqual(json.loads(self.invoke("limits")), {"state": "disconnected"})
 
     def test_rejects_shared_directory_symlink_and_concurrent_owner(self):
         home = account["account_home"]
