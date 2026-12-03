@@ -56,6 +56,9 @@ func (store *RuntimeCleanupStore) CommitSessionClose(ctx context.Context, c app.
 			if saved != digest {
 				return fmt.Errorf("close idempotency key conflicts with another request")
 			}
+			if result.CleanupID != "" {
+				return releaseClosedSessionCapacity(ctx, tx, c.SessionID, result.CleanupID)
+			}
 			return nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {

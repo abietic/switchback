@@ -190,17 +190,8 @@ WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`,
 				return fmt.Errorf("cancel Runtime cleanup reconciliation: %w", err)
 			}
 			if record.Lease.EngineID != "" && row.SessionStatus == "closed" {
-				// A subscription deployment can take the next Session after Docker
-				// confirms release. Keep its capacity sample in the cleanup receipt.
-				if _, err := tx.Exec(ctx, `WITH released AS (
- DELETE FROM first_report_capacity_reservations r USING session_dispatch_permits p, tasks t
- WHERE p.permit_id=r.permit_id AND p.worker_session_id=$1 AND t.task_id=r.task_id
-   AND r.engine_id=$2 AND t.task_spec_snapshot #>> '{agent_config,profile_id}'=$3
- RETURNING r.*
-) UPDATE runtime_instances SET cleanup_diagnostic=cleanup_diagnostic ||
- jsonb_build_object('released_subscription_capacity', to_jsonb(released))
- FROM released WHERE runtime_instance_id=$4`, row.WorkerSessionID, record.Lease.EngineID, config.CodexSubscriptionV1, record.Lease.RuntimeInstanceID); err != nil {
-					return fmt.Errorf("release personal subscription capacity: %w", err)
+				if err := releaseClosedSessionCapacity(ctx, tx, row.WorkerSessionID, record.Lease.ScheduledCommandID); err != nil {
+					return err
 				}
 				if err := appendSessionCloseEvent(ctx, tx, row.TenantID, row.WorkerSessionID, record.Lease.IdempotencyKey, "WorkerSessionRuntimeReleased.v1", sessionRevision, record.Now); err != nil {
 					return err
@@ -236,6 +227,33 @@ WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`, record.Lease.
 		return nil
 	})
 	return result, err
+}
+
+// Keep the Engine reservation until the exact close cleanup has confirmed that
+// the runtime is gone. The same statement repairs older completed close receipts
+// on an authenticated, digest-matched replay.
+func releaseClosedSessionCapacity(ctx context.Context, tx platformpostgres.Tx, sessionID, cleanupID string) error {
+	_, err := tx.Exec(ctx, `WITH released AS (
+ DELETE FROM first_report_capacity_reservations r
+ USING session_dispatch_permits p, tasks t, worker_sessions s, runtime_instances i
+ WHERE s.worker_session_id=$1 AND s.status='closed' AND s.active_runtime_instance_id IS NULL
+   AND i.worker_session_id=s.worker_session_id AND i.status='terminated' AND i.cleanup_confirmed
+   AND i.cleanup_diagnostic->>'scheduled_command_id'=$2 AND i.cleanup_diagnostic->>'engine_id'=r.engine_id
+   AND p.permit_id=r.permit_id AND p.worker_session_id=s.worker_session_id
+   AND p.target_kind='task' AND p.target_id=r.task_id AND t.task_id=r.task_id
+   AND t.tenant_id=s.tenant_id AND t.workspace_id=s.workspace_id
+   AND t.task_spec_snapshot #>> '{agent_config,profile_id}' IN ($3,$4)
+ RETURNING i.runtime_instance_id, to_jsonb(r) AS reservation,
+   CASE WHEN t.task_spec_snapshot #>> '{agent_config,profile_id}'=$3
+        THEN 'released_subscription_capacity' ELSE 'released_yhc_coding_capacity' END AS receipt_key
+) UPDATE runtime_instances i SET cleanup_diagnostic=i.cleanup_diagnostic ||
+ jsonb_build_object(released.receipt_key,released.reservation)
+ FROM released WHERE i.runtime_instance_id=released.runtime_instance_id`,
+		sessionID, cleanupID, config.CodexSubscriptionV1, config.DeepSeekYHCCodingV1)
+	if err != nil {
+		return fmt.Errorf("release closed Session capacity: %w", err)
+	}
+	return nil
 }
 
 type cleanupRuntimeRow struct {
