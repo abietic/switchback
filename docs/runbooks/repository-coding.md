@@ -15,7 +15,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml -f depl
 
 ```sh
 python3 scripts/repository_workspace.py replay --repo "$TARGET_REPO" --commit "$base" \
-  --patch "$DOWNLOADED_PATCH" --sha256 "$ARTIFACT_SHA256" --output "$RUN_DIR/replay"
+  --patch "$DOWNLOADED_PATCH" --sha256 "${ARTIFACT_SHA256#sha256:}" --output "$RUN_DIR/replay"
 ```
 
 在隔离的匹配工具链中将 `$RUN_DIR/replay/source` 作为项目根，执行该任务约定的测试。保存实际命令、退出码、镜像摘要及复测输出，验收人读过 diff 后在 Web Accept。每次 prepare/replay 都要求新的输出目录，失败时回收本次目录。运行人员负责回收该部署的临时资源。
@@ -32,3 +32,5 @@ sudo python3 -B test/acceptance/repositorycoding/run.py \
 ```
 
 `TARGET` 取 `switchback` 或 `yhc`。运行目录中的 `summary.json` 和 `delivery.patch` 供核对。测试使用原有受管清理流程回收容器、临时卷和网络。实际模型交付须另存使用的账号通道、真实 Turn、工具结果和独立测试证据。
+
+个人订阅部署、两单命令和按摘要验收的流程见[Codex 订阅运行手册](codex-subscription.md)。

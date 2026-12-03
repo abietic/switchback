@@ -1520,7 +1520,7 @@ func restoredTurnTraceOffset(path string, turn pendingTurn) (int64, error) {
 				err,
 			)
 		}
-		if record.Type != "acp.raw_frame" {
+		if record.Type != "acp.raw_frame" && record.Type != "codex.native_projection" {
 			continue
 		}
 		if record.Direction != "client_to_agent" &&
@@ -1555,7 +1555,7 @@ func restoredTurnTraceOffset(path string, turn pendingTurn) (int64, error) {
 			)
 		}
 		if record.Direction != "client_to_agent" ||
-			frame.Method != "session/prompt" ||
+			!((record.Type == "acp.raw_frame" && frame.Method == "session/prompt") || (record.Type == "codex.native_projection" && frame.Method == "turn/start")) ||
 			frame.Params.SessionID != turn.AgentSessionID ||
 			frame.Params.Meta.Switchback.AgentTurnID != turn.AgentTurnID {
 			continue

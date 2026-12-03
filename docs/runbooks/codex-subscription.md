@@ -23,10 +23,35 @@ python3 -B test/acceptance/repositorycoding/native_environment.py --worker-image
 
 同一合同还会终止控制侧 app-server，启动新进程，重新注册环境，按原 thread ID 恢复并在原 Worker 再执行一次命令。恢复时显式重发服务端选定的 sandbox 和 approval 策略，每次 `turn/start` 都绑定原执行环境。测试对照 Worker 与控制容器的真实文件确认落点。下一 Turn 收到 `turn/started` 后按 exact thread ID 和 turn ID 中断，并等待 `interrupted` 终态。整套测试的上游只返回固定响应。
 
-### 接入正式任务的验收顺序
+### 正式 Task 部署
 
-1. Backend 根据当前 Task 的 tenant、initiator、WorkerSession 和 runtime generation 派生连接与远程执行环境。账号进程的控制通道只允许受信任侧访问。认证目录与代码工作区独立，共享账号刷新与不同 Session 的线程记录分开管理。
-2. Native adapter 将 Thread/Turn ID 绑定到 WorkerRun 和 AgentTurn。使用 `turn/start`、`turn/interrupt` 和 `thread/resume` 接入现有派发、取消和恢复。跟踪白名单事件与工具结果，原始账号协议消息留在管理进程内。认证失效和订阅限额分别进入可读的等待原因。
-3. 正式 Web 创建选项只向具备当前连接、镜像和隔离环境的部署开放该 profile。使用真实订阅按顺序完成 Switchback、YHC 两单，记录工具行为、测试、补丁摘要、独立重放和 Task Accept。再验证 Worker 重建、撤销后的重新登录以及跨账号拒绝。
+在固定 tenant、actor 的独立 Linux Docker Engine 上启用 `codex-native-subscription-v1`。Backend 用服务端身份选择账号卷，Worker 内的非特权工具只接触 WorkingCopy。每个 runtime generation 都有独立的控制 socket。账号进程与 Worker 共用网络命名空间，OpenAI 请求经 Docker 网桥、Linux Engine 和宿主已有的网络出口发送。Docker Socket 仅挂给 Backend。两个真实任务均已通过这条出口读取账号状态并完成模型调用。
 
-官方协议参考[账号和原生会话 API](https://learn.chatgpt.com/docs/app-server)。
+准备独立数据根、固定提交快照和当前分支构建的 Backend 与 Worker 镜像。Engine 须支持经典 overlay2 和 XFS project quota。在 **Engine 所在机器** 执行，`SWITCHBACK_WORKER_IMAGE` 使用完整的可信镜像 ID。对 YHC 选择带仓库所需 Go 版本的镜像。以下 Compose 覆盖使用支持 `!override` 的 Compose 版本。
+
+```sh
+make local-env
+export SWITCHBACK_FIRST_REPORT_ENGINE_ID="$(docker info --format '{{.ID}}')"
+export SWITCHBACK_ENGINE_CAPACITY_DIR="$(docker info --format '{{.DockerRootDir}}')/.switchback-capacity"
+sudo install -d -m 0555 -o root -g root "$SWITCHBACK_ENGINE_CAPACITY_DIR"
+export SWITCHBACK_REPOSITORY_BUNDLE="$RUN_DIR/base"
+docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml \
+  -f deploy/local/compose.repository.yaml -f deploy/local/compose.codex-subscription.yaml config --quiet
+```
+
+用同一组 Compose 文件执行 `up -d switchback-web` 启动独立部署。使用预构建 Backend 时设置 `SWITCHBACK_SUBSCRIPTION_BACKEND_IMAGE`。订阅覆盖配置停用模型代理助手并移除 Backend 的 API key 挂载。Web 的创建选项应显示 `Codex · Personal subscription`。一个账号同一时间执行一个原生 Turn。完成手动验收后，通过 Worker 页关闭已结束工作的 Session。Docker 确认回收其账号进程、执行容器和临时卷后，释放本部署的容量预留。账号卷可由下一 Session 继续使用。
+
+### 复跑两张真实编码单
+
+在完成账号连接的专用 Engine 上，分别准备 Switchback 和 YHC 的 Git 快照。每次运行都会实际使用个人订阅。YHC 的独立复测需要本地 Go module proxy 目录，包含构建 `./cmd/yhc` 的全部依赖。
+
+```sh
+sudo python3 -B test/acceptance/repositorycoding/subscription.py \
+  --target switchback --snapshot "$SWITCHBACK_SNAPSHOT" --output-parent "$RUN_DIR" \
+  --engine-id "$ENGINE_ID" --backend-image "$BACKEND_IMAGE" --web-image "$WEB_IMAGE" \
+  --worker-image "$WORKER_IMAGE" --postgres-image "$POSTGRES_IMAGE"
+```
+
+YHC 使用 `--target yhc --snapshot "$YHC_SNAPSHOT" --worker-image "$YHC_WORKER_IMAGE" --module-proxy "$MODULE_PROXY"` 替换对应参数。每单从 Web 发出 Task，在无网络的新容器中从原提交重放冻结补丁并复测。看到 `Review ready` 后，在另一个终端检查该运行目录中的 `delivery.patch` 和 `review.json`。将审核过的 `sha256:<64位摘要>` 单行写入同一目录的 `reviewed.sha256` 后，程序以原 Task revision 提交 Accept，并把 `completed` 回读写入 `summary.json`。个人账号不进入复测容器。
+
+[两单实测记录](../status/repository-coding-2026-12-03.md)

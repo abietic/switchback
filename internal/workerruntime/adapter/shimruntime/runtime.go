@@ -24,6 +24,7 @@ import (
 	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 	"github.com/abietic/switchback/internal/platform/config"
 	"github.com/abietic/switchback/internal/workerruntime/adapter/codexacp"
+	"github.com/abietic/switchback/internal/workerruntime/adapter/codexnative"
 	"github.com/abietic/switchback/internal/workerruntime/adapter/controlgrpc"
 	"github.com/abietic/switchback/internal/workerruntime/adapter/modelobs"
 	"github.com/abietic/switchback/internal/workerruntime/adapter/runtimesecret"
@@ -138,12 +139,16 @@ func Run(ctx context.Context, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer observationServer.Shutdown(context.Background())
-	liteLLMLog, err := openRuntimeLog(filepath.Join(traceSpoolPath, "litellm.log"))
+	logName := "litellm.log"
+	if inputs.Bootstrap.AgentProfileID == config.CodexSubscriptionV1 {
+		logName = "native-exec.log"
+	}
+	processLog, err := openRuntimeLog(filepath.Join(traceSpoolPath, logName))
 	if err != nil {
 		return err
 	}
-	defer liteLLMLog.Close()
-	proxy, err := startModelProxy(ctx, inputs.Bootstrap, inputs.Credential, liteLLMLog)
+	defer processLog.Close()
+	proxy, err := startModelProxy(ctx, inputs.Bootstrap, inputs.Credential, processLog)
 	if err != nil {
 		return err
 	}
@@ -193,6 +198,9 @@ func Run(ctx context.Context, stdout, stderr io.Writer) error {
 }
 
 func newAgent(bootstrap runtimesecret.Bootstrap, trace io.Writer) (application.AgentAdapter, error) {
+	if bootstrap.AgentProfileID == config.CodexSubscriptionV1 {
+		return codexnative.New(trace), nil
+	}
 	if bootstrap.AgentProfileID == config.DeepSeekYHCFirstReportV1 {
 		return yhcacp.New(trace, bootstrap.ProxyToken)
 	}
@@ -1000,6 +1008,9 @@ func startModelProxy(ctx context.Context, bootstrap runtimesecret.Bootstrap, cre
 	}()
 	readyCtx, cancel := context.WithTimeout(ctx, readinessTimeout)
 	defer cancel()
+	if bootstrap.AgentProfileID == config.CodexSubscriptionV1 {
+		return proxy, nil
+	}
 	if err := waitForModelProxy(readyCtx, proxy); err != nil {
 		_ = proxy.Close(context.Background())
 		return nil, err
@@ -1008,6 +1019,17 @@ func startModelProxy(ctx context.Context, bootstrap runtimesecret.Bootstrap, cre
 }
 
 func modelProxyCommand(bootstrap runtimesecret.Bootstrap, credential runtimesecret.ProviderCredential, log io.Writer) (*exec.Cmd, error) {
+	if bootstrap.AgentProfileID == config.CodexSubscriptionV1 {
+		if string(credential) != runtimesecret.NativeAccountReference {
+			return nil, fmt.Errorf("invalid subscription connection selector")
+		}
+		cmd := exec.Command("/opt/switchback/node_modules/.bin/codex", "exec-server", "--listen", "ws://127.0.0.1:7432")
+		cmd.Dir = workingCopyPath
+		cmd.Env = []string{"HOME=/home/switchback-agent", "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin", "GOTOOLCHAIN=local", "GOCACHE=/home/switchback-agent/.cache/go-build", "PYTHONDONTWRITEBYTECODE=1"}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: &syscall.Credential{Uid: runtimesecret.AgentUID, Gid: runtimesecret.AgentUID, Groups: []uint32{}}}
+		cmd.Stderr = log
+		return cmd, nil
+	}
 	specs, err := runtimesecret.ChildProcessSpecs(bootstrap, credential)
 	if err != nil {
 		return nil, err

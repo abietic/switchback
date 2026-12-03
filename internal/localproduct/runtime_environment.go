@@ -102,6 +102,11 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 	if !ok || profile.Digest != request.Command.AgentProfileDigest {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("AgentProfile is unavailable or stale")
 	}
+	if profile.ID == config.CodexSubscriptionV1 && (!environment.configuration.CodexSubscriptionEnabled ||
+		request.Command.TenantID != environment.configuration.Profile.TenantID ||
+		request.Command.UserID != environment.configuration.Profile.ActorUserID) {
+		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("personal subscription owner mismatch")
+	}
 	if profile.ID == config.DeepSeekYHCFirstReportV1 {
 		if !environment.configuration.YHCAgentProfileEnabled || environment.configuration.RelayTokenFile == "" {
 			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("YHC AgentProfile is disabled")
@@ -167,7 +172,7 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 			}
 		}
 	}()
-	providerCredential, err := readProviderCredential(environment.credentialFile(profile.ID))
+	providerCredential, err := environment.providerCredential(profile.ID)
 	if err != nil {
 		return workerapp.RuntimeProvisionRequest{}, err
 	}
@@ -296,7 +301,7 @@ func (environment *runtimeEnvironment) PrepareReplacementRuntime(
 		if err != nil {
 			return workerapp.RuntimeProvisionRequest{}, err
 		}
-		providerCredential, err := readProviderCredential(environment.credentialFile(profile.ID))
+		providerCredential, err := environment.providerCredential(profile.ID)
 		if err != nil {
 			return workerapp.RuntimeProvisionRequest{}, err
 		}
@@ -566,6 +571,16 @@ func (environment *runtimeEnvironment) credentialFile(profileID string) string {
 	default:
 		return ""
 	}
+}
+
+func (environment *runtimeEnvironment) providerCredential(id string) (runtimesecret.ProviderCredential, error) {
+	if (id == config.CodexSubscriptionV1) != environment.configuration.CodexSubscriptionEnabled {
+		return nil, fmt.Errorf("AgentProfile not admitted for deployment")
+	}
+	if id == config.CodexSubscriptionV1 {
+		return []byte(runtimesecret.NativeAccountReference), nil
+	}
+	return readProviderCredential(environment.credentialFile(id))
 }
 
 func readProviderCredential(path string) (runtimesecret.ProviderCredential, error) {

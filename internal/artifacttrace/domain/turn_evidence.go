@@ -263,7 +263,7 @@ func decodeRawTrace(content []byte, agentSessionID contractsv1.AgentSessionID) (
 		if event.Type == "" {
 			return nil, fmt.Errorf("raw ACP JSONL record %d has no type", len(events)+1)
 		}
-		if event.Type == "acp.raw_frame" {
+		if event.Type == "acp.raw_frame" || event.Type == "codex.native_projection" {
 			if event.Direction != "client_to_agent" && event.Direction != "agent_to_client" {
 				return nil, fmt.Errorf("raw ACP JSONL record %d has invalid direction", len(events)+1)
 			}
@@ -334,7 +334,7 @@ func buildTraceRecords(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]
 }
 
 func normalizeEvent(event rawTraceEvent) (json.RawMessage, error) {
-	if event.Type != "acp.raw_frame" {
+	if event.Type != "acp.raw_frame" && event.Type != "codex.native_projection" {
 		return json.Marshal(map[string]any{"update_type": event.UpdateType})
 	}
 	var frame any
@@ -350,14 +350,14 @@ func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string)
 	verifications := make(map[string]*verification)
 	var order []string
 	for index, event := range events {
-		if event.Type != "acp.raw_frame" || event.Direction != "agent_to_client" {
+		if (event.Type != "acp.raw_frame" && event.Type != "codex.native_projection") || event.Direction != "agent_to_client" {
 			continue
 		}
 		var frame rpcFrame
 		if err := json.Unmarshal([]byte(strings.TrimSpace(event.Frame)), &frame); err != nil {
 			return nil, fmt.Errorf("decode report ACP frame in record %d: %w", index+1, err)
 		}
-		if frame.Method != "session/update" {
+		if frame.Method != "session/update" && !(event.Type == "codex.native_projection" && (frame.Method == "native/message" || frame.Method == "native/tool")) {
 			continue
 		}
 		var params sessionUpdateParams

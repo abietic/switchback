@@ -31,16 +31,17 @@ type IDGenerator interface {
 }
 
 type CommandServiceOptions struct {
-	Pool                   *pgxpool.Pool
-	IDs                    IDGenerator
-	Now                    func() time.Time
-	Workspace              taskapp.WorkspaceRevisionEvidence
-	ProjectID              string
-	Profiles               config.ProfileRegistry
-	NetworkProfile         config.RuntimeNetworkProfile
-	Assistant              config.AssistantSettings
-	FirstReportMode        bool
-	YHCAgentProfileEnabled bool
+	Pool                     *pgxpool.Pool
+	IDs                      IDGenerator
+	Now                      func() time.Time
+	Workspace                taskapp.WorkspaceRevisionEvidence
+	ProjectID                string
+	Profiles                 config.ProfileRegistry
+	NetworkProfile           config.RuntimeNetworkProfile
+	Assistant                config.AssistantSettings
+	CodexSubscriptionEnabled bool
+	FirstReportMode          bool
+	YHCAgentProfileEnabled   bool
 }
 
 type CommandService struct {
@@ -212,6 +213,9 @@ func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp
 }
 
 func (service *CommandService) directTaskProfile(id string) (config.AgentProfile, bool) {
+	if (id == config.CodexSubscriptionV1) != service.options.CodexSubscriptionEnabled {
+		return config.AgentProfile{}, false
+	}
 	if config.IsFirstReportAgentProfile(id) != service.options.FirstReportMode ||
 		(id == config.DeepSeekYHCFirstReportV1 && !service.options.YHCAgentProfileEnabled) {
 		return config.AgentProfile{}, false
@@ -228,6 +232,7 @@ func (service *CommandService) TaskCreateOptions() gatewayhttp.TaskCreateOptions
 		AgentProfiles:       make([]gatewayhttp.TaskAgentOption, 0, 2),
 	}
 	for _, candidate := range []gatewayhttp.TaskAgentOption{
+		{ID: config.CodexSubscriptionV1, Label: "Codex · Personal subscription"},
 		{ID: config.DeepSeekCodexOpenAIV1, Label: "Codex · DeepSeek"},
 		{ID: config.KimiCodexAnthropicV1, Label: "Codex · Kimi"},
 		{ID: config.DeepSeekFirstReportV1, Label: "Codex · DeepSeek (isolated)"},

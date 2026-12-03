@@ -796,6 +796,10 @@ func validateTurnSettlementTaskProof(proof turnSettlementCheckpointProof) error 
 	return nil
 }
 
+func IsAgentFailureReason(reason string) bool {
+	return reason == "agent_error" || reason == "subscription_limit_reached" || reason == "subscription_login_required"
+}
+
 func turnSettlementTaskPauseMatchesSource(
 	reason string,
 	source *turnSettlementSourceProof,
@@ -806,8 +810,8 @@ func turnSettlementTaskPauseMatchesSource(
 	switch {
 	case source.TimedOut:
 		return reason == "agent_turn_deadline"
-	case source.Reason == "agent_error":
-		return reason == "agent_error"
+	case IsAgentFailureReason(source.Reason):
+		return reason == source.Reason
 	case source.Reason == "cancelled" ||
 		source.Reason == "user_interrupt" ||
 		source.Reason == "cancel":

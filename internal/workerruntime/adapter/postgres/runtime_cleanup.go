@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/abietic/switchback/internal/platform/config"
 	platformpostgres "github.com/abietic/switchback/internal/platform/postgres"
 	"github.com/abietic/switchback/internal/workerruntime/application"
 )
@@ -189,6 +190,18 @@ WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`,
 				return fmt.Errorf("cancel Runtime cleanup reconciliation: %w", err)
 			}
 			if record.Lease.EngineID != "" && row.SessionStatus == "closed" {
+				// A subscription deployment can take the next Session after Docker
+				// confirms release. Keep its capacity sample in the cleanup receipt.
+				if _, err := tx.Exec(ctx, `WITH released AS (
+ DELETE FROM first_report_capacity_reservations r USING session_dispatch_permits p, tasks t
+ WHERE p.permit_id=r.permit_id AND p.worker_session_id=$1 AND t.task_id=r.task_id
+   AND r.engine_id=$2 AND t.task_spec_snapshot #>> '{agent_config,profile_id}'=$3
+ RETURNING r.*
+) UPDATE runtime_instances SET cleanup_diagnostic=cleanup_diagnostic ||
+ jsonb_build_object('released_subscription_capacity', to_jsonb(released))
+ FROM released WHERE runtime_instance_id=$4`, row.WorkerSessionID, record.Lease.EngineID, config.CodexSubscriptionV1, record.Lease.RuntimeInstanceID); err != nil {
+					return fmt.Errorf("release personal subscription capacity: %w", err)
+				}
 				if err := appendSessionCloseEvent(ctx, tx, row.TenantID, row.WorkerSessionID, record.Lease.IdempotencyKey, "WorkerSessionRuntimeReleased.v1", sessionRevision, record.Now); err != nil {
 					return err
 				}

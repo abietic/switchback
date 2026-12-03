@@ -231,7 +231,18 @@ func classifyAgentErrorTerminal(
 	if code == "acp_eof" {
 		return turnTerminalResult{}, true, nil
 	}
-	return turnTerminalResult{reason: "agent_error"}, false, nil
+	return turnTerminalResult{reason: agentFailureReason(code)}, false, nil
+}
+
+func agentFailureReason(code string) string {
+	switch code {
+	case "native_usageLimitExceeded":
+		return "subscription_limit_reached"
+	case "native_unauthorized":
+		return "subscription_login_required"
+	default:
+		return "agent_error"
+	}
 }
 
 func residentTargetsForTerminal(
@@ -249,7 +260,7 @@ func residentTargetsForTerminal(
 		sessionTarget = workerdomain.SessionWaitingUser
 		runTarget = workerdomain.RunTimedOut
 		turnTarget = workerdomain.TurnTimedOut
-	case terminal.reason == "agent_error":
+	case workerapp.IsAgentFailureReason(terminal.reason):
 		sessionTarget = workerdomain.SessionWaitingUser
 		runTarget = workerdomain.RunFailed
 		turnTarget = workerdomain.TurnFailed
@@ -289,7 +300,8 @@ func newRuntimeRunner(
 	}
 	provisioner, err := dockeradapter.NewProvisioner(engine, dockeradapter.Options{
 		Image: configuration.WorkerImage, Network: configuration.WorkerNetwork,
-		EngineDataRoot:     configuration.EngineDataRoot,
+		EngineDataRoot:      configuration.EngineDataRoot,
+		SubscriptionEnabled: configuration.CodexSubscriptionEnabled, TenantID: configuration.Profile.TenantID, ActorID: configuration.Profile.ActorUserID,
 		BackendGRPCTarget:  configuration.BackendGRPCTarget,
 		BackendHTTPBaseURL: configuration.BackendHTTPBaseURL,
 		HostPathVerifier:   verifier,
@@ -1097,7 +1109,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	}
 	capacityRef := "local-standard-admission"
 	var capacityEvidence *workerapp.FirstReportCapacityEvidence
-	if runner.configuration.RelayTokenFile != "" {
+	if runner.configuration.RelayTokenFile != "" || runner.configuration.CodexSubscriptionEnabled {
 		sample, err := runner.provisioner.SampleFirstReportCapacity(ctx, runner.configuration.FirstReportEngineID)
 		if err != nil {
 			return fmt.Errorf("sample first-report Engine capacity: %w", err)

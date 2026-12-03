@@ -1,0 +1,31 @@
+# Load after compose.yaml and compose.repository.yaml on the deployment Engine.
+services:
+  switchback-backend:
+    image: ${SWITCHBACK_SUBSCRIPTION_BACKEND_IMAGE:-switchback-backend:local}
+    depends_on: !override
+      switchback-migrate:
+        condition: service_completed_successfully
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    environment:
+      SWITCHBACK_CODEX_SUBSCRIPTION_ENABLED: "1"
+      SWITCHBACK_FIRST_REPORT_ENGINE_ID: ${SWITCHBACK_FIRST_REPORT_ENGINE_ID:?set the dedicated Engine ID}
+      SWITCHBACK_M2_ASSISTANT_ENABLED: "0"
+      SWITCHBACK_KIMI_CREDENTIAL_FILE: ""
+      SWITCHBACK_DEEPSEEK_CREDENTIAL_FILE: ""
+    volumes: !override
+      - ${SWITCHBACK_HOST_DATA_ROOT:?set the Engine data directory}:/var/lib/switchback
+      - ${SWITCHBACK_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - type: bind
+        source: ${SWITCHBACK_REPOSITORY_BUNDLE:?prepare a repository snapshot}
+        target: /opt/switchback/workspace-source
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SWITCHBACK_ENGINE_CAPACITY_DIR:?set the Engine-owned .switchback-capacity directory}
+        target: /run/switchback-capacity
+        read_only: true
+        bind:
+          create_host_path: false
+  assistant-litellm:
+    profiles: [assistant-model]

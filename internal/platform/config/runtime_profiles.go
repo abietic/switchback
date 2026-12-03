@@ -12,6 +12,9 @@ import (
 
 const (
 	LocalStandardV1           = "local_standard_v1"
+	CodexSubscriptionV1       = "codex-native-subscription-v1"
+	NativeHolderNanoCPUs      = 500_000_000
+	NativeHolderMemoryBytes   = 512 << 20
 	DeepSeekCodexOpenAIV1     = "deepseek-codex-openai-v1"
 	DeepSeekFirstReportV1     = "deepseek-codex-first-report-v1"
 	DeepSeekYHCFirstReportV1  = "deepseek-yhc-first-report-v1"
@@ -26,6 +29,10 @@ const (
 // IsFirstReportAgentProfile identifies the profiles that require the isolated relay and capacity gate.
 func IsFirstReportAgentProfile(id string) bool {
 	return id == DeepSeekFirstReportV1 || id == DeepSeekYHCFirstReportV1
+}
+
+func RequiresCapacityReservation(id string) bool {
+	return IsFirstReportAgentProfile(id) || id == CodexSubscriptionV1
 }
 
 type RuntimeResourceProfileRef struct {
@@ -187,6 +194,9 @@ func ProductionProfileRegistry() ProfileRegistry {
 	firstReport.CredentialRef = "model-profile/" + firstReport.ID
 	firstReport.Digest = agentProfileDigest(firstReport)
 
+	native := AgentProfile{ID: CodexSubscriptionV1, Revision: 1, AgentAdapter: "codex-app-server", UpstreamProtocol: "chatgpt-subscription", CredentialRef: "user-connection/codex"}
+	native.Digest = agentProfileDigest(native)
+
 	yhc := firstReport
 	yhc.ID = DeepSeekYHCFirstReportV1
 	yhc.AgentAdapter = "yhc-acp"
@@ -233,6 +243,7 @@ func ProductionProfileRegistry() ProfileRegistry {
 	return ProfileRegistry{
 		runtimeResources: map[string]RuntimeResourceProfile{resources.ID: resources},
 		agents: map[string]AgentProfile{
+			native.ID:      native,
 			deepseek.ID:    deepseek,
 			firstReport.ID: firstReport,
 			yhc.ID:         yhc,

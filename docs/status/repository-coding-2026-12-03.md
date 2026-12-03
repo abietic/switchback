@@ -14,6 +14,26 @@
 
 两侧都使用 `go test -count=1 -run '^TestSwitchbackRepositoryDelivery$'` 运行目标包里的新增测试。最终 Backend 镜像 ID 为 `sha256:a073b7beb4304b41bb8c739aa04d3733c2f946dc778089578cbb706bb611d8c4`。首轮的两个 Artifact 还在宿主从原提交做了独立重放。从 YHC 重放目录以 Go 1.27.0 构建出完整 `./cmd/yhc`，Linux ARM64 容器执行 `yhc version` 返回 `yhc v0.1.0 (unknown, linux/arm64, go1.27.0)`。二进制 SHA-256 为 `9bfd8158b6ba692e3dd12abe005c01095ea3cd2187f0110ef6b241998ab78d33`。源码快照没有 Git 元数据，构建时未注入版本提交，因此显示 `unknown`。
 
-后续两份真实工程交付使用维护者本人的 Codex 订阅。正式任务的真实模型回执、YHC 作为编码执行器，以及两个系统的候选版本接下一单仍待验收。复跑方法见[运行手册](../runbooks/repository-coding.md)。
+上述记录覆盖固定上游回归。真实订阅结果见下节。复跑方法见[运行手册](../runbooks/repository-coding.md)。
 
 原生 Codex app-server 0.144.1 的独立双容器合同已验证命令、文件补丁、控制进程重建后的线程恢复和精确 Turn 取消。账号管理器支持连接、状态、限额和断开。七个编码验收镜像标签、测试容器、网络、卷及大型临时构建输入已回收。部署保留专用用户账号卷与管理命令，归本机部署维护者管理，断开或迁移订阅时复查。[账号运行手册](../runbooks/codex-subscription.md)
+
+## 个人 Codex 订阅的两单正式验收
+
+2026-12-03，在单用户专用 Engine 上，按 Switchback、YHC 的顺序分别从 Web API 创建 Task。首单回读 `completed` 后才创建第二单。两个新建 WorkerSession 复用了同一份个人登录。两次均为原生 `codex-native-subscription-v1`，app-server 返回模型 `gpt-5.6-luna`。控制进程通过宿主网络出口访问 OpenAI，工具在独立 Worker 中执行。
+
+| 实单证据 | Switchback | YHC |
+| --- | --- | --- |
+| Git 基线 | `29ca2ea186ff34aabf76e0e27c8d163854654d4a` | `4b643f49a123fc1a345d7e0d10ec046e650cd7a2` |
+| Task | `task-f5371ee76449a0e0e5cb64ebfa814efa` | `task-7d38cd7949f8a6da433b05d04bd4cc84` |
+| WorkerRun | `worker-run-71bf00b37e9e2c2bf9a9421ee6b3862b` | `worker-run-f0297c08a43b4190e862eb2e5fff2d9a` |
+| Patch Artifact | `artifact-patch-58803826586f73178d8fed58a8c16d77` | `artifact-patch-f3092aaca22a5f7e70f0b345f9ba697b` |
+| SHA-256 | `e807c8a66c63cf6e19dc78475678bfd877dbc80eeae957dca2ea1f92bf956ce2` | `ae60d7b20b71b4b726e44a04dd8d9bc2b6923cf4c4febf1456298632075b3a66` |
+| 原生已完成工具事件 | 12 | 8 |
+| 验收回读 | `completed` | `completed` |
+
+Switchback 的补丁让回放 CLI 支持 Artifact API 的规范摘要，保留裸摘要兼容性，拒绝错误前缀、大小写和内容不匹配。冻结补丁在无网络容器重放成功，另从原 Git 提交在宿主导出后运行两个 Python CLI 回归测试，全部通过。
+
+YHC 的补丁让关键依赖显示 Go 替换后的版本，本地目录替换显示为 `(local replacement)`，保留原模块路径。宿主从 Git 提交重放后通过全部四个 buildinfo 测试。独立 Linux ARM64 容器在断网状态下执行 `go test -count=1 ./internal/buildinfo`、`go build -mod=readonly -o /tmp/yhc ./cmd/yhc` 及 `/tmp/yhc version`。输出为 `yhc v0.1.0 (unknown, linux/arm64, go1.27.0)`，二进制 SHA-256 为 `1850854dcbb58ffa0040deb4ff17f26b934b32b4cd943e1f6da7ceafec51566b`。两个补丁均由维护方核对文件范围、实际 diff 和独立测试结果后按摘要验收。
+
+两单的运行口径是独立部署、固定提交、生产 Task API 和真实个人订阅。临时数据库的结果已导出，本机私有归档 `.switchback/acceptance/2026-12-03-codex-subscription/{switchback,yhc}/` 包含原补丁、验收 JSON 和宿主测试日志。合并补丁、晋级候选版本并由候选接下一单，以及 YHC 作为执行器的自举各有独立验收。

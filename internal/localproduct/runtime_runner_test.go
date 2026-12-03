@@ -327,6 +327,12 @@ func TestLocalScheduledDeadlineRequiresDurableSourceClaimHandler(
 }
 
 func TestAgentErrorTerminalClassificationIsBusinessTerminalNotBackendFailure(t *testing.T) {
+	for code, reason := range map[string]string{"native_usageLimitExceeded": "subscription_limit_reached", "native_unauthorized": "subscription_login_required"} {
+		got, recovery, err := classifyAgentErrorTerminal(code, false)
+		if err != nil || recovery || got.reason != reason {
+			t.Fatalf("subscription failure %q: reason %q, recovery %t, err %v", code, got.reason, recovery, err)
+		}
+	}
 	terminal, recovery, err := classifyAgentErrorTerminal(
 		"acp_prompt_failed",
 		false,

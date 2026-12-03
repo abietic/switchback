@@ -4,4 +4,4 @@
 - [x] Verify base and patch identity and replay in a fresh directory.
 - [x] Exercise the Switchback source in a Linux Worker with a deterministic tool-calling upstream and an independent verifier.
 - [x] Exercise the YHC source with its pinned Linux toolchain and an independent verifier.
-- [ ] Record a real model-driven engineering delivery on each repository. Authentication and version promotion follow the linked roadmap.
+- [x] Record a real model-driven engineering delivery on each repository. Authentication and version promotion follow the linked roadmap.
