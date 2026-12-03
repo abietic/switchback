@@ -51,15 +51,17 @@ class Run(h["Acceptance"]):
                     docker("rm", "-f", cid)
         super().cleanup()
 
-    def verify(self, schema):
-        case = CASES[self.args.target]
+    def verify(self, schema, *, case=None, key=None, output=None, objects=None):
+        case = case or CASES[self.args.target]
+        key = key or self.args.target
+        output = output or self.path
         opts = json.loads(self.request("/api/v1/tasks/create-options"))
         rev = "git-" + self.manifest["commit"]
         require(opts["workspace_revision_id"] == rev and [p["id"] for p in opts["agent_profiles"]] == [PROFILE],
                 "subscription profile not exclusively admitted")
-        req = {"schema_version":"gateway.direct_task_input.v1","idempotency_key":"native-"+self.args.target,
+        req = {"schema_version":"gateway.direct_task_input.v1","idempotency_key":"native-"+key,
                "project_id":opts["project_id"],"workspace_id":opts["workspace_id"],"workspace_revision_id":rev,
-               "target":{"kind":"workspace","ref":rev},"title":"Repository coding · "+self.args.target,
+               "target":{"kind":"workspace","ref":rev},"title":"Repository coding · "+key,
                "goal":case["goal"],"constraints":["Keep the change scoped. Use local dependencies."],
                "acceptance_criteria":["Deliver a nonempty patch with passing regression tests."],"agent_profile_id":PROFILE,
                "acceptance_mode":"manual","user_visible_types":["report","patch"]}
@@ -84,15 +86,25 @@ class Run(h["Acceptance"]):
         require(re.fullmatch(r"artifact-patch-[a-z0-9]+",artifact),"invalid patch identity")
         patch=self.request(f"/api/v1/artifacts/{artifact}/content")
         require(patch and checksum=="sha256:"+hashlib.sha256(patch).hexdigest(),"invalid frozen patch checksum")
-        (self.path/"delivery.patch").write_bytes(patch)
-        (self.path/"delivery.patch").chmod(0o444)
-        stats = h["command"]("git", "-C", str(self.path), "apply", "--numstat", "-z", str(self.path/"delivery.patch")).stdout
+        patch_file = output/"delivery.patch"
+        if patch_file.exists():
+            require(patch_file.read_bytes() == patch, "downloaded artifact changed")
+        else:
+            patch_file.write_bytes(patch)
+            patch_file.chmod(0o444)
+        stats = h["command"]("git", "-C", str(output), "apply", "--numstat", "-z", str(patch_file)).stdout
         paths = [entry.split("\t", 2)[-1] for entry in stats.split("\0") if entry]
         require(set(paths) == case["files"] and len(paths) == len(set(paths)), "frozen patch outside requested files")
         test=case["test"]
-        mounts=bind(self.workspace_source/"source","/base")+bind(self.path/"delivery.patch","/delivery.patch")
+        mounts=bind(self.workspace_source/"source","/base")+bind(patch_file,"/delivery.patch")
         env=["-e","HOME=/tmp","-e","GOCACHE=/tmp/cache","-e","GOTOOLCHAIN=local","-e","GOPROXY=off","-e","PYTHONDONTWRITEBYTECODE=1"]
         script="exec 2>&1; set -eu; cp -R /base/. /tmp/replay; cd /tmp/replay; git apply --check /delivery.patch; git apply /delivery.patch; "+test
+        if objects is not None:
+            mounts = bind(objects, "/objects") + bind(patch_file, "/delivery.patch")
+            env += ["-e", "CANDIDATE_COMMIT="+self.manifest["commit"], "-e", "ARTIFACT_SHA256="+checksum]
+            script = ('exec 2>&1; set -eu; python3 -B /opt/switchback/repository_workspace.py replay '
+                      '--repo /objects --commit "$CANDIDATE_COMMIT" --patch /delivery.patch '
+                      '--sha256 "$ARTIFACT_SHA256" --output /tmp/replay; cd /tmp/replay/source; ' + test)
         if self.args.target=="yhc":
             mounts+=bind(self.args.module_proxy.resolve(strict=True),"/modules")
             env+=["-e","GOPROXY=file:///modules"]
@@ -100,7 +112,9 @@ class Run(h["Acceptance"]):
         replay=docker("run","--rm","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
                       "--user","10002:10002","--tmpfs","/tmp:rw,exec,mode=1777,size=3g",*mounts,*env,
                       "--entrypoint","/bin/sh",self.worker_image,"-c",script,timeout=900)
-        trace_files=list((self.path/"data").rglob("acp.raw.jsonl"))
+        session = self.sql(f"SELECT worker_session_id FROM worker_runs WHERE worker_run_id='{run}'")
+        require(re.fullmatch(r"worker-session-[a-z0-9]+", session), "unexpected WorkerSession identity")
+        trace_files=[p for p in (self.path/"data").rglob("acp.raw.jsonl") if session in p.parts]
         require(len(trace_files)==1,"expected one session trace")
         events=[json.loads(line) for line in trace_files[0].read_bytes().splitlines()]
         frames=[json.loads(e["frame"]) for e in events if e["type"]=="codex.native_projection"]
@@ -112,15 +126,15 @@ class Run(h["Acceptance"]):
                     ("unittest" if self.args.target=="switchback" else "go test") in e.get("command","")
                     for e in tools),"native Worker did not execute the regression test")
         require(any(e["kind"]=="terminal" and e["status"]=="completed" for e in native),"missing native completion")
-        result={"task":task,"worker_run":run,"agent_turn":turn,"artifact":artifact,"patch_sha256":checksum,"base":rev,
+        result={"task":task,"worker_session":session,"worker_run":run,"agent_turn":turn,"artifact":artifact,"patch_sha256":checksum,"base":rev,
                 "worker_image":self.worker_image,"backend_image":self.backend_image,"test":test,"replay":replay,
                 "profile":PROFILE,"model":starts[0]["params"]["model"],"native_turn":native[-1]["turn"],
                 "tool_calls":len(tools),"usage":[e.get("tokens",{}) for e in native if e["kind"]=="usage"],
                 "schema":schema,"state":"delivered"}
-        self.save("review.json",result)
-        print(f"Review ready: {self.path} {checksum}",flush=True)
+        (output/"review.json").write_text(json.dumps(result, indent=2)+"\n")
+        print(f"Review ready: {output} {checksum}",flush=True)
         def reviewed():
-            path=self.path/"reviewed.sha256"
+            path=output/"reviewed.sha256"
             return path.is_file() and path.read_text().strip()==checksum
         wait_for(reviewed,"awaiting operator review of exact patch",1200)
         require(self.task_projection(view)["data"]["revision"]==current["revision"],"task changed during review")

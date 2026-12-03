@@ -37,3 +37,18 @@ Switchback 的补丁让回放 CLI 支持 Artifact API 的规范摘要，保留�
 YHC 的补丁让关键依赖显示 Go 替换后的版本，本地目录替换显示为 `(local replacement)`，保留原模块路径。宿主从 Git 提交重放后通过全部四个 buildinfo 测试。独立 Linux ARM64 容器在断网状态下执行 `go test -count=1 ./internal/buildinfo`、`go build -mod=readonly -o /tmp/yhc ./cmd/yhc` 及 `/tmp/yhc version`。输出为 `yhc v0.1.0 (unknown, linux/arm64, go1.27.0)`，二进制 SHA-256 为 `1850854dcbb58ffa0040deb4ff17f26b934b32b4cd943e1f6da7ceafec51566b`。两个补丁均由维护方核对文件范围、实际 diff 和独立测试结果后按摘要验收。
 
 两单的运行口径是独立部署、固定提交、生产 Task API 和真实个人订阅。临时数据库的结果已导出，本机私有归档 `.switchback/acceptance/2026-12-03-codex-subscription/{switchback,yhc}/` 包含原补丁、验收 JSON 和宿主测试日志。合并补丁、晋级候选版本并由候选接下一单，以及 YHC 作为执行器的自举各有独立验收。
+
+## Switchback 候选连续接单与实际回滚
+
+将首轮已验收的回放 CLI 补丁提交为 `b29e346`。从该提交构建 Linux ARM64 Backend 和 Worker，将同一提交的回放 CLI 安装到候选 Worker 镜像中供独立复测。上一版 `1360a13` 在隔离栈中先通过就绪检查，随后停掉原 Backend，由候选接管同一 Web、PostgreSQL 和产物目录。验收期间 schema 均为 `000030`。
+
+| 候选 Task | 冻结补丁 | 独立断网复测 | 回滚后回读 |
+| --- | --- | --- | --- |
+| `task-edf184dd32b809107cd59bf26871b920`，给 prepare/replay 增加可选的源码树预期摘要 | `a62fe7d6835e471ecf847db18c7c291729179ffce39562cee27832559cea8ec7`，5,064 字节 | 候选 CLI 接收 API 完整摘要，5 个测试通过 | `completed`，revision 5，补丁字节一致 |
+| `task-7c43f8d25c0b0ac1fe93f74d52b0871f`，在账号限额窗口展示剩余百分比 | `24f510f8455e7ee800ad5a9a56e0202f7f27de678bc7a60ccabe9dcfab8d1aca`，3,175 字节 | 候选 CLI 接收 API 完整摘要，4 个测试通过，覆盖使用率 0% 与 100% | `completed`，revision 5，补丁字节一致 |
+
+首单经摘要审阅、Accept 后，正式关闭命令回收首个 Worker、账号进程和 runtime 临时卷。引擎容量预留和用户连续性槽位均从 1 降到 0。数据库记录的首次清理时间为北京时间 12:43:06.483745，第二单创建于 12:43:07.629665。第二单取得不同的 Session、Run、原生 Turn 和 Artifact ID，两单的账号进程使用同一个用户卷。第二单验收并关闭后，两项占用再次归零。
+
+北京时间 12:45:47 完成回滚并回读。候选 Backend 已停止，原先保留的上一版 Backend 容器按原镜像、配置和源码快照启动。旧版 Web API 返回两张原 Task 并能下载原 Artifact。比对回滚前后 Task revision、Artifact 归属、长度、SHA-256 和完整字节均一致。PostgreSQL 容器、数据库系统标识与数据目录保持一致。隔离栈保留旧版 Backend、Web 和数据库供继续回看。两张新单的业务改动以已验收补丁归档。
+
+本地私有归档在 `.switchback/acceptance/2026-12-03-candidate-pair-95adkodu/`。其中 `read-history.sh` 从宿主实时核验旧版 API，`rollback.json`、`first/`、`second/` 分别保存回滚、关闭、复测和补丁证据。

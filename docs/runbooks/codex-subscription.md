@@ -55,3 +55,22 @@ sudo python3 -B test/acceptance/repositorycoding/subscription.py \
 YHC 使用 `--target yhc --snapshot "$YHC_SNAPSHOT" --worker-image "$YHC_WORKER_IMAGE" --module-proxy "$MODULE_PROXY"` 替换对应参数。每单从 Web 发出 Task，在无网络的新容器中从原提交重放冻结补丁并复测。看到 `Review ready` 后，在另一个终端检查该运行目录中的 `delivery.patch` 和 `review.json`。将审核过的 `sha256:<64位摘要>` 单行写入同一目录的 `reviewed.sha256` 后，程序以原 Task revision 提交 Accept，并把 `completed` 回读写入 `summary.json`。个人账号不进入复测容器。
 
 [两单实测记录](../status/repository-coding-2026-12-03.md)
+
+### 在同一部署验收候选并回滚
+
+`test/acceptance/repositorycoding/candidate_pair.py` 在专用 Engine 上执行。准备私有 `PAIR_ROOT`，其中 `previous/` 和 `candidate/` 是两个版本用 prepare 导出的完整快照，`objects/` 是只包含候选提交及其源码对象的浅层裸 Git 仓库。独立复测容器以 UID 10002 只读挂载该仓库，须满足 Git 的仓库所有权校验。Worker 执行模型工具时只接收候选 WorkingCopy。
+
+`release.json` 记录 `engine` 及六个本地完整镜像 ID，字段为 `old_backend`、`old_worker`、`backend`、`worker`、`web`、`postgres`。候选 Backend 和 Worker 镜像须由候选提交构建并带有 `org.opencontainers.image.revision` 标签。候选 Worker 镜像需包含该提交的 `/opt/switchback/repository_workspace.py`。保留原镜像身份和原容器供回滚。
+
+```sh
+pair() { sudo python3 -B test/acceptance/repositorycoding/candidate_pair.py "$1" --root "$PAIR_ROOT"; }
+pair start
+pair first
+pair close-first
+pair second
+pair close-second
+pair rollback
+pair history
+```
+
+每个编码阶段在输出 `Review ready` 后等待审核。在提示的 `first/` 或 `second/` 目录中核对补丁与断网复测结果，按上一节写入 `reviewed.sha256` 后才会 Accept。两次关闭使用各自 Session 的 exact revision 和固定幂等键。回滚保留数据库、产物、Web 和原 Backend，`history` 可重复执行并重新下载两份补丁。构建依赖、候选镜像和运行清单中的实际标识见该次演练的私有归档。
