@@ -70,6 +70,11 @@ class ReleaseTest(unittest.TestCase):
         candidate.promote(self.promote_args)
         self.assertEqual((self.output / "snapshot/source/tool").read_text(), "after\n")
         self.assertEqual(candidate.read(self.output / "promotion.json")["commit"], self.commit)
+        source = self.output / "snapshot/source"
+        digest = candidate.read(self.output / "promotion.json")["source_sha256"]
+        self.assertEqual(candidate.source_digest(source), digest)
+        (source / "tool").chmod(0o644)
+        self.assertNotEqual(candidate.source_digest(source), digest)
         with self.assertRaises(FileExistsError):
             candidate.promote(self.promote_args)
 

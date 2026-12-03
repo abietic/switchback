@@ -6,10 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from types import SimpleNamespace
 import urllib.error
 
-from subscription import Run, PROFILE, docker, h, require, wait_for
+from subscription import Run, PROFILE, ROOT, docker, h, require, wait_for
+
+sys.path.insert(0, str(ROOT / "scripts"))
+from repository_candidate import source_digest
 
 
 CASES = {
@@ -312,7 +316,9 @@ def main():
             snapshot = load(root / "candidate/manifest.json")
             require(promoted.get("schema") == "switchback.candidate-promotion.v1" and
                     (promoted["commit"], promoted["source_sha256"]) ==
-                    (snapshot["commit"], snapshot["source_sha256"]), "candidate differs from tested promotion")
+                    (snapshot["commit"], snapshot["source_sha256"]) and
+                    source_digest(root / "candidate/source") == promoted["source_sha256"],
+                    "candidate differs from tested promotion")
         if args.action == "start":
             require(not (root/"deployment.json").exists(),"deployment already exists")
             return start(root,release)

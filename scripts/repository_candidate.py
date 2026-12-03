@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Retest a frozen Task patch offline and prepare the accepted candidate snapshot."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -47,10 +48,12 @@ def snapshot(action, repo, commit, output, *args):
                     "--commit", commit, "--output", str(output), *args], check=True)
 
 
-def pack(source, archive):
+def source_digest(source, archive=None):
     # Use the same path, Git permission and file digest ordering as prepare.
     tree = hashlib.sha256()
-    with tarfile.open(fileobj=archive, mode="w") as tar:
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("candidate source must be a plain directory")
+    with (tarfile.open(fileobj=archive, mode="w") if archive is not None else nullcontext()) as tar:
         for path in sorted(source.rglob("*"), key=lambda p: os.fsencode(p.relative_to(source))):
             mode = path.lstat().st_mode
             if stat.S_ISDIR(mode):
@@ -63,12 +66,14 @@ def pack(source, archive):
             with path.open("rb") as file:
                 while block := file.read(1 << 20):
                     content.update(block)
-                file.seek(0)
-                info = tar.gettarinfo(str(path), arcname=os.fsdecode(name))
-                info.mode = int(perm, 8)
-                tar.addfile(info, file)
+                if tar is not None:
+                    file.seek(0)
+                    info = tar.gettarinfo(str(path), arcname=os.fsdecode(name))
+                    info.mode = int(perm, 8)
+                    tar.addfile(info, file)
             workspace.update_source_digest(tree, name, perm, content.hexdigest())
-    archive.seek(0)
+    if archive is not None:
+        archive.seek(0)
     return tree.hexdigest()
 
 
@@ -99,7 +104,7 @@ def retest(args):
         snapshot("replay", args.repo, task["base"], replay, "--patch", str(args.patch),
                  "--sha256", task["patch_sha256"])
         with tempfile.TemporaryFile(dir=temporary) as archive, (args.output / "test.log").open("xb") as log:
-            tree = pack(replay / "source", archive)
+            tree = source_digest(replay / "source", archive)
             offline_test(args.image, command, archive, log)
     record(args.output / "retest.json", {"schema": "switchback.candidate-retest.v1", **task,
            "source_sha256": tree, "test": command, "image": args.image, "network": "none", "exit_code": 0})
