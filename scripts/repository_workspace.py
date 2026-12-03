@@ -28,6 +28,10 @@ def patch_digest(value):
     return value.removeprefix("sha256:")
 
 
+def update_source_digest(tree, name, permissions, content_digest):
+    tree.update(name + b"\0" + permissions + b"\0" + content_digest.encode() + b"\n")
+
+
 def export(repo, commit, destination):
     env = git_environment()
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
@@ -73,7 +77,7 @@ def export(repo, commit, destination):
                     raise ValueError("invalid Git blob framing")
                 perm = mode[-3:]
                 path.chmod(int(perm, 8))
-                digest.update(name + b"\0" + perm + b"\0" + file_digest.hexdigest().encode() + b"\n")
+                update_source_digest(digest, name, perm, file_digest.hexdigest())
         finally:
             blobs.stdin.close()
         if blobs.wait():

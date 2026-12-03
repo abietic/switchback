@@ -6,10 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from types import SimpleNamespace
 import urllib.error
 
-from subscription import Run, PROFILE, docker, h, require, wait_for
+from subscription import Run, PROFILE, ROOT, docker, h, require, wait_for
+
+sys.path.insert(0, str(ROOT / "scripts"))
+from repository_candidate import source_digest
 
 
 CASES = {
@@ -82,16 +86,39 @@ class Pair(Run):
         self.read_release(self.state[which]["commit"])
 
     def activate(self, which):
-        current = self.state["old" if which == "candidate" else "candidate"]["container"]
+        other = "old" if which == "candidate" else "candidate"
+        current = self.state[other]["container"]
         target = self.state[which]["container"]
+        require(docker("info", "--format", "{{.ID}}") == self.release["engine"], "wrong Engine")
         require(self.database_identity() == self.state["database"], "deployment storage changed")
-        if inspect(current)["State"]["Running"]:
+        current_info, target_info = inspect(current), inspect(target)
+        require(current_info["Image"] == self.state[other]["image"] and
+                target_info["Image"] == self.state[which]["image"], "release image mismatch")
+        require(not (current_info["State"]["Running"] and target_info["State"]["Running"]),
+                "both backends are active")
+        if target_info["State"]["Running"]:
+            try:
+                options = json.loads(self.request("/api/v1/tasks/create-options"))
+            except (OSError, ValueError):
+                options = {}
+            if options.get("workspace_revision_id") == "git-" + self.state[which]["commit"]:
+                self.assert_deployment(which)
+                return
+        require(self.capacity() == {"capacity": 0, "continuity": 0}, "deployment has active reservations")
+        if current_info["State"]["Running"]:
             docker("stop", "-t", "10", current)
-        if not inspect(target)["State"]["Running"]:
+        if not target_info["State"]["Running"]:
             docker("start", target)
         docker("restart", self.web)
         self.web_ip = inspect(self.web)["NetworkSettings"]["Networks"][self.network]["IPAddress"]
         self.assert_deployment(which)
+
+    def promote(self):
+        try:
+            self.activate("candidate")
+        except Exception:
+            self.activate("old")
+            raise
 
     def run_case(self, key):
         self.assert_deployment("candidate")
@@ -174,10 +201,10 @@ class Pair(Run):
         save(output / "close.json", {**request, "session":session,"result":json.loads(response),
                                      "after":after,"confirmed_at":timestamp()})
 
-    def history(self, which):
+    def history(self, which, keys=CASES):
         self.assert_deployment(which)
         checked = []
-        for key in CASES:
+        for key in keys:
             receipt = load(self.path / key / "accepted.json")
             task, artifact = receipt["task"], receipt["artifact"]
             view = self.task_projection("/api/v1/views/task_summary/" + task)
@@ -200,11 +227,23 @@ class Pair(Run):
                             "artifact":artifact,"sha256":digest,"bytes":len(body)})
         return checked
 
+    def restore_previous(self):
+        # Recovery can precede completion of the two-task acceptance exercise.
+        keys = [key for key in CASES if (self.path / key / "accepted.json").is_file()]
+        self.activate("old")
+        return self.history("old", keys)
+
     def rollback(self):
         for key in CASES:
             require((self.path/key/"close.json").is_file(), "open candidate Session")
-        if not (self.path/"before-rollback.json").is_file():
-            save(self.path/"before-rollback.json", self.history("candidate"))
+        before = self.path / "before-rollback.json"
+        if inspect(self.state["candidate"]["container"])["State"]["Running"]:
+            current = self.history("candidate")
+            if before.exists():
+                require(current == load(before), "candidate history changed since the accepted run")
+            else:
+                save(before, current)
+        require(before.is_file(), "missing pre-rollback Task and Artifact history")
         released = load(self.path/"first/close.json")["runtime"]
         second = load(self.path/"second/accepted.json")["task"]
         require(re.fullmatch(r"runtime-instance-[a-z0-9]+", released) and re.fullmatch(r"task-[a-z0-9]+", second),
@@ -217,9 +256,12 @@ class Pair(Run):
         self.activate("old")
         historical = self.history("old")
         require(historical == load(self.path/"before-rollback.json"), "rollback changed historical results")
-        save(self.path/"rollback.json", {"state":"rolled_back","at":timestamp(),"release":self.state["old"],
-             "candidate":self.state["candidate"],"database":self.database_identity(),
-             "first_cleanup_at":ended, "second_created_at":created, "historical":historical})
+        receipt = {"state": "rolled_back", "at": timestamp(), "release": self.state["old"],
+                   "candidate": self.state["candidate"], "database": self.database_identity(),
+                   "first_cleanup_at": ended, "second_created_at": created, "historical": historical}
+        if not (self.path / "rollback.json").exists():
+            save(self.path / "rollback.json", receipt)
+        print(json.dumps(receipt))
 
 
 def start(root, release):
@@ -252,24 +294,31 @@ def start(root, release):
                   "old":{"container":old_id,"image":release["old_backend"],"commit":old_commit},
                   "candidate":{"container":candidate_id,"image":release["backend"],"commit":candidate_commit}}
     save(root/"deployment.json",pair.state)
-    try:
-        pair.activate("candidate")
-    except Exception:
-        pair.activate("old")
-        raise
+    pair.promote()
     print(pair.path,flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=["start","first","close-first","second","close-second","rollback","history"])
+    parser.add_argument("action",choices=["start","first","close-first","second","close-second","promote","restore-previous","rollback","history"])
     parser.add_argument("--root",type=Path,required=True)
+    parser.add_argument("--promotion", type=Path, help="candidate promotion.json from repository_candidate.py")
     args = parser.parse_args()
+    if args.promotion and args.action not in ("start", "promote"):
+        parser.error("--promotion applies to start or promote")
     os.umask(0o077)
     root = args.root.resolve(strict=True)
     release = load(root/"release.json")
     require(os.geteuid()==0 and docker("info","--format","{{.ID}}")==release["engine"], "wrong Engine host")
     with h["engine_lock"]():
+        if args.promotion:
+            promoted = load(args.promotion)
+            snapshot = load(root / "candidate/manifest.json")
+            require(promoted.get("schema") == "switchback.candidate-promotion.v1" and
+                    (promoted["commit"], promoted["source_sha256"]) ==
+                    (snapshot["commit"], snapshot["source_sha256"]) and
+                    source_digest(root / "candidate/source") == promoted["source_sha256"],
+                    "candidate differs from tested promotion")
         if args.action == "start":
             require(not (root/"deployment.json").exists(),"deployment already exists")
             return start(root,release)
@@ -288,6 +337,10 @@ def main():
             pair.run_case(args.action)
         elif args.action.startswith("close-"):
             pair.close_session(args.action.removeprefix("close-"))
+        elif args.action == "promote":
+            pair.promote()
+        elif args.action == "restore-previous":
+            print(json.dumps(pair.restore_previous(), indent=2))
         elif args.action == "rollback":
             pair.rollback()
         else:
