@@ -111,7 +111,7 @@ class AccountRPC:
             used = entry.get("usedPercent")
             if type(used) is not int or not 0 <= used <= 100:
                 raise AccountError("Codex returned an invalid usage percentage")
-            window = {"usedPercent": used}
+            window = {"usedPercent": used, "remainingPercent": 100 - used}
             for field in ("windowDurationMins", "resetsAt"):
                 value = entry.get(field)
                 if value is not None:

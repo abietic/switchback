@@ -42,7 +42,8 @@ for line in sys.stdin:
         state.unlink(missing_ok=True)
     elif method == "account/rateLimits/read":
         result = {"rateLimits": {"primary": {"usedPercent": 17, "resetsAt": 200, "extra": "private"},
-                                 "secondary": None, "credits": {"balance": "private"}}}
+                                 "secondary": {"usedPercent": 83, "windowDurationMins": 300},
+                                 "credits": {"balance": "private"}}}
     else:
         assert method == "initialize"
     emit({"id":request["id"], "result":result})
@@ -72,11 +73,22 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(self.invoke("connect"), "connected")
             self.assertEqual(self.codes, [(account["DEVICE_URL"], "ABCD-1234")])
             self.assertEqual(json.loads(self.invoke("limits")), {"state": "connected",
-                "windows": {"primary": {"usedPercent": 17, "resetsAt": 200}}})
+                "windows": {"primary": {"usedPercent": 17, "remainingPercent": 83, "resetsAt": 200},
+                            "secondary": {"usedPercent": 83, "remainingPercent": 17,
+                                          "windowDurationMins": 300}}})
             self.assertEqual(self.invoke("status", "another"), "disconnected")
             self.assertEqual(self.invoke("disconnect"), "disconnected")
             self.assertEqual(self.invoke("status"), "disconnected")
             self.assertEqual(json.loads(self.invoke("limits")), {"state": "disconnected"})
+
+    def test_limits_remaining_percent_boundaries(self):
+        self.binary.write_text(FAKE_CODEX.replace('"usedPercent": 17', '"usedPercent": 0').replace(
+            '"usedPercent": 83', '"usedPercent": 100'))
+        self.assertEqual(self.invoke("connect"), "connected")
+        self.assertEqual(json.loads(self.invoke("limits"))["windows"], {
+            "primary": {"usedPercent": 0, "remainingPercent": 100, "resetsAt": 200},
+            "secondary": {"usedPercent": 100, "remainingPercent": 0, "windowDurationMins": 300},
+        })
 
     def test_rejects_shared_directory_symlink_and_concurrent_owner(self):
         home = account["account_home"]
