@@ -22,6 +22,12 @@ def git_environment():
     return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
+def patch_digest(value):
+    if not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", value or ""):
+        return None
+    return value.removeprefix("sha256:")
+
+
 def export(repo, commit, destination):
     env = git_environment()
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
@@ -84,7 +90,8 @@ def main():
     parser.add_argument("--patch", type=Path)
     parser.add_argument("--sha256", help="expected SHA-256 from the frozen patch Artifact")
     args = parser.parse_args()
-    if args.action == "replay" and not (args.patch and re.fullmatch("[0-9a-f]{64}", args.sha256 or "")):
+    expected_patch_digest = patch_digest(args.sha256)
+    if args.action == "replay" and not (args.patch and expected_patch_digest):
         parser.error("replay requires --patch and --sha256")
     if args.action == "prepare" and (args.patch or args.sha256):
         parser.error("patch arguments belong to replay")
@@ -103,7 +110,7 @@ def main():
                 while block := patch.read(1 << 20):
                     staged.write(block)
                     digest.update(block)
-                if staged.tell() == 0 or digest.hexdigest() != args.sha256:
+                if staged.tell() == 0 or digest.hexdigest() != expected_patch_digest:
                     raise ValueError("empty patch or Artifact SHA-256 mismatch")
                 for extra in (["--check"], []):
                     staged.seek(0)
