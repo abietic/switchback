@@ -55,9 +55,9 @@ def open_upstream() -> http.client.HTTPSConnection:
 
 
 def make_handler(directory: Path, relay_token: bytes, upstream_key: bytes, connect=open_upstream,
-                 *, api_family="chat-completions"):
-    if api_family == "responses" and connect is open_upstream:
-        raise ValueError("Responses relay requires an explicitly supplied upstream connection")
+                 *, api_family="chat-completions", acquire=consume_permit, live_responses=False):
+    if api_family == "responses" and connect is open_upstream and not live_responses:
+        raise ValueError("Responses relay requires an explicit connection or live_responses opt-in")
     request_path = API_PATHS[api_family]
     expected_authorization = b"Bearer " + relay_token
     upstream_authorization = b"Bearer " + upstream_key
@@ -106,7 +106,7 @@ def make_handler(directory: Path, relay_token: bytes, upstream_key: bytes, conne
                 return
 
             try:
-                if not consume_permit(directory):
+                if not acquire(directory):
                     self.send_error(409, "Request permit already consumed")
                     return
             except OSError:

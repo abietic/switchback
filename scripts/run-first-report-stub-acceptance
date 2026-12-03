@@ -103,6 +103,7 @@ def engine_lock():
 
 class Acceptance:
     subscription = False
+    relay_ready_line = "stub-relay-ready"
     run_prefix = "switchback-first-report-stub-"
     def __init__(self, args):
         self.args = args
@@ -126,11 +127,14 @@ class Acceptance:
     def save(self, name, value):
         (self.path / name).write_text(json.dumps(value, indent=2) + "\n")
 
+    def check_engine_occupancy(self):
+        require(not docker("ps", "-q"), "use an idle, dedicated acceptance Engine")
+
     def preflight(self):
         info = json.loads(docker("info", "--format", "{{json .}}"))
         require(info["ID"] == self.args.engine_id, "local Docker Engine differs from --engine-id")
         require(info["OSType"] == "linux" and info["Driver"] == "overlay2", "classic Linux overlay2 required")
-        require(not docker("ps", "-q"), "use an idle, dedicated acceptance Engine")
+        self.check_engine_occupancy()
         root = Path(info["DockerRootDir"]).resolve(strict=True)
         mount = command("findmnt", "-n", "-o", "FSTYPE,OPTIONS", "-T", str(root)).stdout.split()
         require(mount[0] == "xfs" and {"prjquota", "pquota"}.intersection(mount[1].split(",")),
@@ -232,7 +236,7 @@ class Acceptance:
                         *bind(self.path / "control", "/run/fixture-control"),
                         *bind(self.path / "permit", "/run/fixture-permit", True),
                         "--entrypoint", "python3", self.worker_image, "/run/fixture/stub_upstream.py")
-            wait_for(lambda: self.service_ready(self.relay) and "stub-relay-ready" in docker("logs", self.relay),
+            wait_for(lambda: self.service_ready(self.relay) and self.relay_ready_line in docker("logs", self.relay),
                      "local stub relay readiness timed out")
         env = {
             "SWITCHBACK_CONTAINERIZED": "1", "SWITCHBACK_WEB_ADDRESS": "0.0.0.0:8080",

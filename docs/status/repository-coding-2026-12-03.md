@@ -52,3 +52,27 @@ YHC 的补丁让关键依赖显示 Go 替换后的版本，本地目录替换显
 北京时间 12:45:47 完成回滚并回读。候选 Backend 已停止，原先保留的上一版 Backend 容器按原镜像、配置和源码快照启动。旧版 Web API 返回两张原 Task 并能下载原 Artifact。比对回滚前后 Task revision、Artifact 归属、长度、SHA-256 和完整字节均一致。PostgreSQL 容器、数据库系统标识与数据目录保持一致。隔离栈保留旧版 Backend、Web 和数据库供继续回看。两张新单的业务改动以已验收补丁归档。
 
 本地私有归档在 `.switchback/acceptance/2026-12-03-candidate-pair-95adkodu/`。其中 `read-history.sh` 从宿主实时核验旧版 API，`rollback.json`、`first/`、`second/` 分别保存回滚、关闭、复测和补丁证据。
+
+## YHC 作为编码执行器
+
+旧版 YHC 在 Switchback 的正式 Task 中修改了自己的候选源码。从验收后的提交构建的新版 YHC 接下第二单，完成了第二个补丁。两单使用 `deepseek-yhc-coding-v1` 和 `deepseek-v4-pro`。Switchback 通过 ACP 驱动 YHC，模型代理经宿主网络访问 DeepSeek。两单共用专用 Linux Engine，各自使用独立的服务栈、数据库和 Session。
+
+| 正式 Task | 执行器 → 待编辑提交 | 已验收改动 | 纳入候选的提交 |
+| --- | --- | --- | --- |
+| `task-7d133dcc531d47a441de6fbd0aa05d80` | `fe4e77ed` → `18f76a95` | `yhc version --output-format json` 按 Go 编译设置报告 `cgo_enabled`，未知时省略。候选起点已包含前一轮验收的依赖版本补丁 `ae60d7b20b71` | `6c2f0d22` |
+| `task-0bb852fd681a3e1c0e6e31758bbd2179` | `6c2f0d22` → `6c2f0d22` | 交互命令 `/version` 在平台行下方展示已知 CGO 状态，常规 CLI 短输出保持兼容 | `92e13aae` |
+
+**执行器交接。** 首单容器内运行的 YHC 进程的 SHA-256 为 `8a39a0d60483ceda22dd1f813adcdeba617de1e1ff8a27c2939a8053ff8bcbe3`。从干净提交 `6c2f0d22` 构建的 Linux ARM64 二进制输出该提交号和 `cgo_enabled=false`。第二单在 Worker 运行期间读取 `/proc/22/exe`，其 SHA-256 与新构建产物一致，均为 `2c232ebb26265edcc6891d532ad4b1e68b454af7a5be64ec7a113597d387b302`。
+
+**补丁与 Task 验收。** 两个冻结补丁分别从对应基线在断网、非特权的容器内重放，通过包测试和独立行为测试，再按摘要正式验收。两张 Task 均为 `completed`，revision 5。关闭 Session 后，通过 Web API 回读两张 Task 并重新下载补丁。回读内容和候选提交的 Git 差异均与验收补丁逐字节一致。
+
+| 补丁 | 大小 | SHA-256 |
+| --- | ---: | --- |
+| 首单 | 4,006 字节 | `d01d4d2754f85638c56a6d233e9dd239f80319e93e5b2d24f97346dd80567972` |
+| 第二单 | 3,230 字节 | `67d6bcfb1b450cdf32943e7313a2f9daa76ba4833a78761be9a4557ff43c0122` |
+
+**中断与回收。** 首次尝试 `task-8edb549d0929b1a28cafb6c51a583b76` 在完成 6 次编辑后遇到 WorkerControl 队列已满，最终归档为 `cancelled`，revision 4，正式补丁数为 0。Switchback 提交 `f69be6f` 合并同一消息内兼容的文本片段，并保留逐帧 ACP 轨迹。经授权重派后，两张成功单各用了 5 次模型请求，连同中断尝试的 11 次，共 21 次。提交 `5644238` 修复了 YHC 编码 Session 关闭后仍占用容量的问题。首单重放原 Close 命令后、第二单正常关闭后，容量预留均为零。临时模型凭据和两单的付费代理已回收。
+
+**仓库验证。** `6c2f0d22` 和 `92e13aae` 的本地提交级验证均达到 `evidence_ready`，包含构建、格式、lint、边界检查和测试。首单提交的测试报告记录 11,440 项，第二单提交记录 11,448 项，分别跳过 27 和 27 项，两份报告均为零失败、零错误。
+
+本机私有归档位于 `.switchback/acceptance/2026-12-03-yhc-bootstrap/`。`chain.json` 汇总 Task、执行器身份、补丁、提交和验证结果。`retry/` 和 `second/` 保存各单的原始补丁、断网复测及关闭后回读。`promotion/` 保存实际接第二单的二进制和构建记录，`interrupted/` 保留首次尝试。
