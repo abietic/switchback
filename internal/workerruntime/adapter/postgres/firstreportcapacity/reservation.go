@@ -22,9 +22,9 @@ func Reference(permitID string) string { return "first-report/" + permitID }
 // Reserve runs after the permit insert in the same transaction. A unique Engine
 // commitment makes competing initial Tasks contend in PostgreSQL. A conflicting
 // reservation or a stale observation rolls back the permit and queue changes.
-func Reserve(ctx context.Context, tx platformpostgres.Tx, permitID, taskID string, revision uint64, evidence *application.FirstReportCapacityEvidence) error {
+func Reserve(ctx context.Context, tx platformpostgres.Tx, permitID, taskID string, revision uint64, agentProfile string, evidence *application.FirstReportCapacityEvidence) error {
 	profile, ok := config.ProductionProfileRegistry().RuntimeResource(config.LocalStandardV1)
-	if !ok || !fits(evidence, profile) {
+	if !ok || !fits(evidence, profile, agentProfile) {
 		return application.ErrFirstReportCapacityUnavailable
 	}
 	var inserted string
@@ -84,11 +84,17 @@ WHERE r.permit_id=$1 AND r.task_id=$2 AND p.capacity_admission_ref=$3
 	return revision, nil
 }
 
-func fits(evidence *application.FirstReportCapacityEvidence, profile config.RuntimeResourceProfile) bool {
+func fits(evidence *application.FirstReportCapacityEvidence, profile config.RuntimeResourceProfile, agentProfile string) bool {
+	cpu := profile.CPUUnits * 1_000_000_000
+	memory := profile.MemoryBytes
+	if agentProfile == config.CodexSubscriptionV1 {
+		cpu += config.NativeHolderNanoCPUs
+		memory += config.NativeHolderMemoryBytes
+	}
 	return evidence != nil && engineIDPattern.MatchString(evidence.EngineID) && !evidence.ObservedAt.IsZero() &&
 		evidence.AvailableNanoCPUs > 0 && evidence.AvailableMemoryBytes > 0 && evidence.AvailableStorageBytes > 0 &&
-		fourFifths(evidence.AvailableNanoCPUs) >= profile.CPUUnits*1_000_000_000 &&
-		fourFifths(evidence.AvailableMemoryBytes) >= profile.MemoryBytes &&
+		fourFifths(evidence.AvailableNanoCPUs) >= cpu &&
+		fourFifths(evidence.AvailableMemoryBytes) >= memory &&
 		fourFifths(evidence.AvailableStorageBytes) >= profile.WritableLayerBytes
 }
 

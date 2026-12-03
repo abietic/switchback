@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	LiteLLMUID = 10001
-	AgentUID   = 10002
+	// NativeAccountReference is a non-secret connection selector in the legacy model input slot.
+	NativeAccountReference = "user-connection/codex"
+	LiteLLMUID             = 10001
+	AgentUID               = 10002
 
 	workerSecretRoot      = "/run/switchback-secrets"
 	workerBootstrapPath   = workerSecretRoot + "/bootstrap.json"
@@ -557,6 +559,9 @@ func validateRequest(request Request) error {
 	backendInfo, err := os.Lstat(request.SessionStorage.BackendRoot)
 	if err != nil || !backendInfo.IsDir() || backendInfo.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("Backend Session storage root must be a real directory")
+	}
+	if request.AgentProfile.ID == config.CodexSubscriptionV1 && string(request.ProviderCredential) != NativeAccountReference {
+		return fmt.Errorf("subscription bootstrap requires the account connection selector")
 	}
 	if len(request.ProviderCredential) == 0 || len(request.ProviderCredential) > 4<<10 ||
 		bytesContainAny(request.ProviderCredential, "\r\n\x00") {

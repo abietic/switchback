@@ -1,0 +1,9 @@
+# Build from trusted, digest-pinned images for the same target architecture.
+ARG GO_TOOLCHAIN_IMAGE
+ARG WORKER_BASE
+FROM ${GO_TOOLCHAIN_IMAGE} AS toolchain
+FROM ${WORKER_BASE}
+ARG GO_VERSION
+RUN rm -rf /usr/local/go
+COPY --from=toolchain /usr/local/go /usr/local/go
+RUN test "$(GOTOOLCHAIN=local /usr/local/go/bin/go env GOVERSION)" = "go${GO_VERSION}"

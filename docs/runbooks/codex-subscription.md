@@ -1,0 +1,76 @@
+# 单用户 Codex 订阅连接
+
+M1 操作员在部署选定的 Docker Engine 上管理自己的 Codex 登录。正式镜像内的 Codex 固定为 0.144.1。管理容器只挂本用户专用的 named volume，按 tenant、actor 和 harness 区分。关闭管理容器会保留该卷。控制面私有目录的权限为 0700，原生进程继承独立 HOME、CODEX_HOME 和固定 PATH。并发登录、登出和状态操作共用排他锁。设备码只在交互终端显示，Docker 日志驱动关闭。
+
+```sh
+python3 -B scripts/codex_account_container.py status --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+python3 -B scripts/codex_account_container.py connect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+python3 -B scripts/codex_account_container.py limits --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+python3 -B scripts/codex_account_container.py disconnect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+```
+
+`--image` 接受完整、已在 Engine 上受信任的镜像 ID。默认使用本地部署的 `tenant-local`、`user-local`。操作员可为另一个独立部署使用其服务端配置的 tenant 和 actor。账号命令有本机 Docker 管理权限，不能直接包装为接受客户端身份或镜像参数的 HTTP 接口。退出仅处理该连接。维护方保管账号卷，清理验收栈时保留它。
+
+### 已验的原生执行路径
+
+控制容器通过 stdio 使用 `codex app-server`。另一个容器只运行 `codex exec-server`，监听共享网络命名空间的 loopback。两个容器有独立的 PID 和 mount 命名空间。控制容器调用 `environment/add` 后用唯一的远程环境启动 Thread，`turn/start` 期间由模型响应驱动的 `exec_command` 和 `apply_patch` 均只改动 Worker 文件。该合同测试使用无外网、无账号的固定 Responses 上游：
+
+```sh
+python3 -B test/acceptance/repositorycoding/native_environment.py --worker-image "$TRUSTED_WORKER_IMAGE_ID"
+```
+
+在固定版本上，直接调用 `thread/shellCommand` 对该远程线程返回 `shell is unavailable in this session`。产品适配器只应通过正常 Turn 派发模型工作。不能接受客户端提交的 exec-server URL、网络命名空间或自选原生 JSON-RPC 方法。
+
+同一合同还会终止控制侧 app-server，启动新进程，重新注册环境，按原 thread ID 恢复并在原 Worker 再执行一次命令。恢复时显式重发服务端选定的 sandbox 和 approval 策略，每次 `turn/start` 都绑定原执行环境。测试对照 Worker 与控制容器的真实文件确认落点。下一 Turn 收到 `turn/started` 后按 exact thread ID 和 turn ID 中断，并等待 `interrupted` 终态。整套测试的上游只返回固定响应。
+
+### 正式 Task 部署
+
+在固定 tenant、actor 的独立 Linux Docker Engine 上启用 `codex-native-subscription-v1`。Backend 用服务端身份选择账号卷，Worker 内的非特权工具只接触 WorkingCopy。每个 runtime generation 都有独立的控制 socket。账号进程与 Worker 共用网络命名空间，OpenAI 请求经 Docker 网桥、Linux Engine 和宿主已有的网络出口发送。Docker Socket 仅挂给 Backend。两个真实任务均已通过这条出口读取账号状态并完成模型调用。
+
+准备独立数据根、固定提交快照和当前分支构建的 Backend 与 Worker 镜像。Engine 须支持经典 overlay2 和 XFS project quota。在 **Engine 所在机器** 执行，`SWITCHBACK_WORKER_IMAGE` 使用完整的可信镜像 ID。对 YHC 选择带仓库所需 Go 版本的镜像。以下 Compose 覆盖使用支持 `!override` 的 Compose 版本。
+
+```sh
+make local-env
+export SWITCHBACK_FIRST_REPORT_ENGINE_ID="$(docker info --format '{{.ID}}')"
+export SWITCHBACK_ENGINE_CAPACITY_DIR="$(docker info --format '{{.DockerRootDir}}')/.switchback-capacity"
+sudo install -d -m 0555 -o root -g root "$SWITCHBACK_ENGINE_CAPACITY_DIR"
+export SWITCHBACK_REPOSITORY_BUNDLE="$RUN_DIR/base"
+docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml \
+  -f deploy/local/compose.repository.yaml -f deploy/local/compose.codex-subscription.yaml config --quiet
+```
+
+用同一组 Compose 文件执行 `up -d switchback-web` 启动独立部署。使用预构建 Backend 时设置 `SWITCHBACK_SUBSCRIPTION_BACKEND_IMAGE`。订阅覆盖配置停用模型代理助手并移除 Backend 的 API key 挂载。Web 的创建选项应显示 `Codex · Personal subscription`。一个账号同一时间执行一个原生 Turn。完成手动验收后，通过 Worker 页关闭已结束工作的 Session。Docker 确认回收其账号进程、执行容器和临时卷后，释放本部署的容量预留。账号卷可由下一 Session 继续使用。
+
+### 复跑两张真实编码单
+
+在完成账号连接的专用 Engine 上，分别准备 Switchback 和 YHC 的 Git 快照。每次运行都会实际使用个人订阅。YHC 的独立复测需要本地 Go module proxy 目录，包含构建 `./cmd/yhc` 的全部依赖。
+
+```sh
+sudo python3 -B test/acceptance/repositorycoding/subscription.py \
+  --target switchback --snapshot "$SWITCHBACK_SNAPSHOT" --output-parent "$RUN_DIR" \
+  --engine-id "$ENGINE_ID" --backend-image "$BACKEND_IMAGE" --web-image "$WEB_IMAGE" \
+  --worker-image "$WORKER_IMAGE" --postgres-image "$POSTGRES_IMAGE"
+```
+
+YHC 使用 `--target yhc --snapshot "$YHC_SNAPSHOT" --worker-image "$YHC_WORKER_IMAGE" --module-proxy "$MODULE_PROXY"` 替换对应参数。每单从 Web 发出 Task，在无网络的新容器中从原提交重放冻结补丁并复测。看到 `Review ready` 后，在另一个终端检查该运行目录中的 `delivery.patch` 和 `review.json`。将审核过的 `sha256:<64位摘要>` 单行写入同一目录的 `reviewed.sha256` 后，程序以原 Task revision 提交 Accept，并把 `completed` 回读写入 `summary.json`。个人账号不进入复测容器。
+
+[两单实测记录](../status/repository-coding-2026-12-03.md)
+
+### 在同一部署验收候选并回滚
+
+`test/acceptance/repositorycoding/candidate_pair.py` 在专用 Engine 上执行。准备私有 `PAIR_ROOT`，其中 `previous/` 和 `candidate/` 是两个版本用 prepare 导出的完整快照，`objects/` 是只包含候选提交及其源码对象的浅层裸 Git 仓库。独立复测容器以 UID 10002 只读挂载该仓库，须满足 Git 的仓库所有权校验。Worker 执行模型工具时只接收候选 WorkingCopy。
+
+`release.json` 记录 `engine` 及六个本地完整镜像 ID，字段为 `old_backend`、`old_worker`、`backend`、`worker`、`web`、`postgres`。候选 Backend 和 Worker 镜像须由候选提交构建并带有 `org.opencontainers.image.revision` 标签。候选 Worker 镜像需包含该提交的 `/opt/switchback/repository_workspace.py`。保留原镜像身份和原容器供回滚。
+
+```sh
+pair() { sudo python3 -B test/acceptance/repositorycoding/candidate_pair.py "$1" --root "$PAIR_ROOT"; }
+pair start
+pair first
+pair close-first
+pair second
+pair close-second
+pair rollback
+pair history
+```
+
+每个编码阶段在输出 `Review ready` 后等待审核。在提示的 `first/` 或 `second/` 目录中核对补丁与断网复测结果，按上一节写入 `reviewed.sha256` 后才会 Accept。两次关闭使用各自 Session 的 exact revision 和固定幂等键。回滚保留数据库、产物、Web 和原 Backend，`history` 可重复执行并重新下载两份补丁。构建依赖、候选镜像和运行清单中的实际标识见该次演练的私有归档。

@@ -71,12 +71,14 @@ type HostPathRequirement struct {
 }
 
 type Options struct {
-	Image              string
-	Network            string
-	EngineDataRoot     string
-	BackendGRPCTarget  string
-	BackendHTTPBaseURL string
-	HostPathVerifier   HostPathVerifier
+	SubscriptionEnabled bool
+	TenantID, ActorID   string
+	Image               string
+	Network             string
+	EngineDataRoot      string
+	BackendGRPCTarget   string
+	BackendHTTPBaseURL  string
+	HostPathVerifier    HostPathVerifier
 }
 
 type Provisioner struct {
@@ -135,6 +137,9 @@ func (p *Provisioner) Provision(ctx context.Context, request application.Runtime
 				return application.ProvisionedRuntime{}, dockerError("start existing runtime container", err)
 			}
 		}
+		if err := p.ensureNativeHolder(ctx, request, inspected.Container.ID); err != nil {
+			return application.ProvisionedRuntime{}, err
+		}
 		return provisioned(request, inspected.Container.ID, parseCreated(inspected.Container.Created)), nil
 	}
 	if !cerrdefs.IsNotFound(err) {
@@ -176,6 +181,14 @@ func (p *Provisioner) Provision(ctx context.Context, request application.Runtime
 	if _, err := p.engine.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		_, cleanupErr := p.engine.ContainerRemove(context.WithoutCancel(ctx), created.ID, client.ContainerRemoveOptions{Force: true})
 		return application.ProvisionedRuntime{}, errors.Join(dockerError("start runtime container", err), cleanupErr)
+	}
+	if err := p.ensureNativeHolder(ctx, request, created.ID); err != nil {
+		cleanupCtx := context.WithoutCancel(ctx)
+		holderErr := p.removeNativeHolder(cleanupCtx, application.RuntimeCleanupRequest{
+			RuntimeInstanceID: request.RuntimeInstanceID, Generation: request.Generation, ExpectedContainerID: created.ID,
+		})
+		_, workerErr := p.engine.ContainerRemove(cleanupCtx, created.ID, client.ContainerRemoveOptions{Force: true})
+		return application.ProvisionedRuntime{}, errors.Join(err, holderErr, workerErr)
 	}
 	removeVolume = false
 	return provisioned(request, created.ID, time.Now().UTC()), nil
@@ -248,6 +261,11 @@ func (p *Provisioner) Cleanup(
 	containerID, containerExists, err := p.inspectCleanupContainer(ctx, request)
 	if err != nil {
 		return observation, err
+	}
+	if p.options.SubscriptionEnabled || p.options.Image == "" {
+		if err := p.removeNativeHolder(ctx, request); err != nil {
+			return observation, err
+		}
 	}
 	if containerExists {
 		_, _ = p.engine.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true})
@@ -373,7 +391,7 @@ func (p *Provisioner) createOptions(request application.RuntimeProvisionRequest,
 		storageOptions = map[string]string{"size": limit}
 	}
 	mounts := storageMounts(request.Storage, secretVolume)
-	if request.AgentProfile.ID == config.DeepSeekYHCFirstReportV1 {
+	if config.IsYHCAgentProfile(request.AgentProfile.ID) {
 		// YHC writes ACP transcripts relative to its cwd. Keep those writes off the
 		// physical WorkingCopy that Backend freezes or diffs.
 		mounts = append(mounts, mount.Mount{
@@ -581,7 +599,10 @@ func runtimeLabels(request application.RuntimeProvisionRequest) map[string]strin
 }
 
 func matchesRuntimeLabels(labels map[string]string, request application.RuntimeProvisionRequest) bool {
-	expected := runtimeLabels(request)
+	return matchesOwnedLabels(labels, runtimeLabels(request))
+}
+
+func matchesOwnedLabels(labels, expected map[string]string) bool {
 	for key, value := range expected {
 		if labels[key] != value {
 			return false

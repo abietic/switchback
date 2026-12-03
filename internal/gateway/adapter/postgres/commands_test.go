@@ -79,16 +79,19 @@ func TestDirectTaskCreateOptionsMatchAdmissionMode(t *testing.T) {
 		name        string
 		firstReport bool
 		yhcEnabled  bool
+		coding      bool
 		profileIDs  []string
 	}{
-		{"core", false, false, []string{config.DeepSeekCodexOpenAIV1, config.KimiCodexAnthropicV1}},
-		{"isolated codex", true, false, []string{config.DeepSeekFirstReportV1}},
-		{"isolated yhc", true, true, []string{config.DeepSeekFirstReportV1, config.DeepSeekYHCFirstReportV1}},
+		{"core", false, false, false, []string{config.DeepSeekCodexOpenAIV1, config.KimiCodexAnthropicV1}},
+		{"isolated codex", true, false, false, []string{config.DeepSeekFirstReportV1}},
+		{"isolated YHC coding", true, false, true, []string{config.DeepSeekFirstReportV1, config.DeepSeekYHCCodingV1}},
+		{"isolated yhc", true, true, false, []string{config.DeepSeekFirstReportV1, config.DeepSeekYHCFirstReportV1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			options := validCommandServiceOptions(t)
 			options.FirstReportMode = tc.firstReport
 			options.YHCAgentProfileEnabled = tc.yhcEnabled
+			options.YHCCodingEnabled = tc.coding
 			service, err := NewCommandService(options)
 			if err != nil {
 				t.Fatal(err)

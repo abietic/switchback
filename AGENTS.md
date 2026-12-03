@@ -60,7 +60,7 @@ Switchback（Switchback）是公司内部云端端到端需求交付平台，核
 - OpenViking 是已发布 Truth / Resource 的强依赖检索投影，但不是候选、修订、审批和审计的权威事实源；领域层仍通过端口访问。
 - LiteLLM 是 P0 模型代理实现；LLMGateway 仅作为未来可替换基础设施，不进入 P0。
 - P0 使用 PostgreSQL transactional outbox + polling dispatcher；P1 再增加 RocketMQ 5 integration profile，使用官方 Go 5.x client、FIFO message group、重试和 DLQ。
-- ACP 协议用于 Worker 装载主流 Coding Agent。
+- Worker 通过 AgentProfile 选择控制协议。既有 API 模型 profile 使用 ACP，个人 Codex 订阅 profile 使用锁定版本的 Codex app-server。
 
 如果仓库实际结构与上述不一致，优先跟随真实仓库。
 
@@ -158,7 +158,7 @@ domain 不依赖 application、infrastructure、adapter
 - Worker 负责执行重任务，必须考虑隔离、权限、资源、超时、取消、重试和清理。
 - M1 tracer bullet 使用 SingleUserLocalProfile：服务端配置固定 tenant/actor、客户端不得覆盖、Frontend 无登录页且默认仅监听 loopback；SSO/OIDC、多用户 session、动态 Membership/RBAC 延后。M1 仅由宿主 Repository resolver/Importer 使用 env/mounted read-only GitHub credential，Worker 容器不接收 provider token、不执行远端 Git/`gh`；完整 RepositoryAccessGrant/CredentialBroker/受管 B2 保留为后续能力。见 ADR 0058。
 - P0 Worker 必须在本地 Docker-compatible 容器中运行 Codex 作为第一个真实 Coding Agent，并通过网络请求与后端通信，不能影响宿主机；P0 固定 `github.com/coder/acp-go-sdk@v0.13.5`、`@agentclientprotocol/codex-acp@1.1.2` 和 lockfile 中的 `@openai/codex@0.144.1`。
-- Worker 不应绑定单一 Coding Agent；P0 先实现 ACP-controlled CodexAdapter，后续通过 AgentProfile/AgentAdapter 接入 ACP Agent 或其他主流 Coding Agent。
+- Worker 按 AgentProfile/AgentAdapter 装载编码器。单用户订阅部署显式启用 `codex-native-subscription-v1`，只向正式 Task 提供这个模型通道。账号进程持有按 tenant 和 actor 派生的专用卷，与 Worker 共用网络命名空间。工具经 Worker 中的 loopback exec-server 执行。见[订阅运行手册](docs/runbooks/codex-subscription.md)。
 - 容器运行时按传统 CI/CD runner 模式设计。M1 RuntimeSupervisor 是 Docker Compose 管理的 `switchback-backend` 容器内 Go 模块，通过只挂载给 Backend 的 Docker Socket/Engine API 编排 sibling WorkerSession 容器，挂载该 Session 的隔离 WorkingCopy/cache/agent state，注入 env/secret/capability，采集日志/产物/退出码并负责回收；它不是独立宿主进程。Worker 容器不得挂载 Docker Socket、不得 privileged，也不得接受客户端提供的任意宿主路径；所有 mount source 必须由 Backend 从服务端配置的 Switchback data root 派生。见 ADR 0059。
 - M1 Worker 网络固定使用服务端拥有的 `trusted_full_network_v1`：允许公网、私网、VPN、LAN、其他可路由容器和 Linux 宿主开发服务的任意出站协议/端口，宿主入口通过 `host.docker.internal=host-gateway` 注入；不做 destination/CIDR 过滤、redirect 重验、payload inspection 或 per-target ApprovalGrant。它只适用于 loopback-only SingleUserLocalProfile，不是 DLP。Worker 仍不得挂载 Docker Socket、使用 privileged/host network、接受任意宿主路径、发布 host/public 入站端口或继承 ambient infrastructure credential；PreviewProxy 仍是唯一受管入站。TaskSpec、RuntimeInstance、WorkerRunStartSnapshot、Trace 和 WorkerDetail 必须携带 exact profile id/revision/digest/status；旧 profile 只读为 `legacy_unenforced`。见 ADR 0065/0066。
 - M1 RuntimeResidencyPolicy 固定为 `m1_resident_until_session_terminal_v1`：首次分配后，`interactive/running/waiting_user/idle` WorkerSession 始终保持同一 RuntimeInstance、Shim、Codex ACP 和 LiteLLM 运行；阶段结果、Turn terminal、waiting_user 和普通 idle 不 stop/pause/hibernate，也不递增 generation。没有 active Turn/dispatch permit 时 Agent 不得自行执行。只有 explicit close、idle/absolute expiry、安全终止或故障 fencing 才停止或替换；M1 不增加 suspended/resuming 状态。见 ADR 0061。

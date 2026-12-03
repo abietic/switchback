@@ -60,7 +60,7 @@ func readWritableLayerEngine(ctx context.Context, reader engineInfoReader) (syst
 }
 
 func writableLayerLimit(request application.RuntimeProvisionRequest, profile config.RuntimeResourceProfile) string {
-	if config.IsFirstReportAgentProfile(request.AgentProfile.ID) {
+	if config.RequiresCapacityReservation(request.AgentProfile.ID) {
 		return strconv.FormatInt(profile.WritableLayerBytes, 10)
 	}
 	return ""

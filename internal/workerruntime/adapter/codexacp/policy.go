@@ -26,7 +26,7 @@ var fixedAgentEnvironment = []string{
 	"HOME=/var/lib/switchback/agent-state",
 	"INITIAL_AGENT_MODE=agent-full-access",
 	"NO_BROWSER=1",
-	"PATH=/usr/local/bin:/usr/bin:/bin",
+	"PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin",
 }
 
 func fixedCommand() *exec.Cmd {

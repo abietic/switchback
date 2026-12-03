@@ -19,41 +19,44 @@ const (
 )
 
 type Config struct {
-	Profile                 config.SingleUserLocalProfile
-	NetworkProfile          config.RuntimeNetworkProfile
-	Assistant               config.AssistantSettings
-	DatabaseURL             string
-	DataRoot                string
-	EngineDataRoot          string
-	WorkspaceSourceRoot     string
-	ProjectID               string
-	WorkspaceID             string
-	WorkspaceRevisionID     string
-	WorkerImage             string
-	WorkerNetwork           string
-	BackendGRPCTarget       string
-	BackendHTTPBaseURL      string
-	GRPCAddress             string
-	KimiCredentialFile      string
-	DeepSeekCredentialFile  string
-	RelayTokenFile          string
-	ReviewTokenSHA256       string
-	ArgusReviewConfig       string
-	FirstReportEngineID     string
-	YHCAgentProfileEnabled  bool
-	LangfuseBaseURL         string
-	LangfusePublicKey       string
-	LangfuseSecretKey       string
-	LangfuseBrowserBaseURL  string
-	LangfuseProjectID       string
-	TelemetryAddress        string
-	AlloyPushURL            string
-	GrafanaBrowserBaseURL   string
-	AssistantLiteLLMBaseURL string
-	AssistantLiteLLMAPIKey  string
-	ExecutionEnabled        bool
-	WorkerDisplayEnabled    bool
-	RuntimeRecoveryEnabled  bool
+	Profile                  config.SingleUserLocalProfile
+	NetworkProfile           config.RuntimeNetworkProfile
+	Assistant                config.AssistantSettings
+	DatabaseURL              string
+	DataRoot                 string
+	EngineDataRoot           string
+	WorkspaceSourceRoot      string
+	repositoryDigest         string
+	ProjectID                string
+	WorkspaceID              string
+	WorkspaceRevisionID      string
+	WorkerImage              string
+	WorkerNetwork            string
+	BackendGRPCTarget        string
+	BackendHTTPBaseURL       string
+	GRPCAddress              string
+	KimiCredentialFile       string
+	DeepSeekCredentialFile   string
+	RelayTokenFile           string
+	ReviewTokenSHA256        string
+	ArgusReviewConfig        string
+	FirstReportEngineID      string
+	CodexSubscriptionEnabled bool
+	YHCAgentProfileEnabled   bool
+	YHCCodingEnabled         bool
+	LangfuseBaseURL          string
+	LangfusePublicKey        string
+	LangfuseSecretKey        string
+	LangfuseBrowserBaseURL   string
+	LangfuseProjectID        string
+	TelemetryAddress         string
+	AlloyPushURL             string
+	GrafanaBrowserBaseURL    string
+	AssistantLiteLLMBaseURL  string
+	AssistantLiteLLMAPIKey   string
+	ExecutionEnabled         bool
+	WorkerDisplayEnabled     bool
+	RuntimeRecoveryEnabled   bool
 }
 
 func LoadConfig(lookup config.LookupEnv) (Config, error) {
@@ -103,6 +106,11 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 		AssistantLiteLLMBaseURL: value(lookup, "SWITCHBACK_ASSISTANT_LITELLM_BASE_URL", ""),
 		AssistantLiteLLMAPIKey:  value(lookup, "SWITCHBACK_ASSISTANT_LITELLM_API_KEY", ""),
 	}
+	if root := value(lookup, "SWITCHBACK_REPOSITORY_SNAPSHOT", ""); root != "" {
+		if err := result.loadRepositorySnapshot(root); err != nil {
+			return Config{}, err
+		}
+	}
 	result.ExecutionEnabled, err = boolValue(lookup, "SWITCHBACK_M1_WORKER_DELIVERY_ENABLED", false)
 	if err != nil {
 		return Config{}, err
@@ -115,7 +123,15 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	result.CodexSubscriptionEnabled, err = boolValue(lookup, "SWITCHBACK_CODEX_SUBSCRIPTION_ENABLED", false)
+	if err != nil {
+		return Config{}, err
+	}
 	result.YHCAgentProfileEnabled, err = boolValue(lookup, "SWITCHBACK_YHC_AGENT_PROFILE_ENABLED", false)
+	if err != nil {
+		return Config{}, err
+	}
+	result.YHCCodingEnabled, err = boolValue(lookup, "SWITCHBACK_YHC_CODING_ENABLED", false)
 	if err != nil {
 		return Config{}, err
 	}
@@ -166,6 +182,12 @@ func (configuration Config) Validate() error {
 			return err
 		}
 	}
+	if configuration.CodexSubscriptionEnabled && (!configuration.ExecutionEnabled || configuration.FirstReportEngineID == "" || configuration.RelayTokenFile != "" || configuration.KimiCredentialFile != "" || configuration.DeepSeekCredentialFile != "") {
+		return fmt.Errorf("subscription deployment requires Worker delivery, a pinned Engine and exclusively the user connection")
+	}
+	if configuration.YHCCodingEnabled && (configuration.RelayTokenFile == "" || configuration.repositoryDigest == "") {
+		return fmt.Errorf("YHC coding requires the isolated relay and a verified repository snapshot")
+	}
 	if configuration.YHCAgentProfileEnabled && configuration.RelayTokenFile == "" {
 		return fmt.Errorf("YHC AgentProfile requires the isolated first-report relay")
 	}
@@ -198,7 +220,7 @@ func (configuration Config) Validate() error {
 			"engine data root":      configuration.EngineDataRoot,
 			"Workspace source root": configuration.WorkspaceSourceRoot,
 		}
-		if configuration.RelayTokenFile == "" {
+		if configuration.RelayTokenFile == "" && !configuration.CodexSubscriptionEnabled {
 			paths["Kimi credential file"] = configuration.KimiCredentialFile
 			paths["DeepSeek credential file"] = configuration.DeepSeekCredentialFile
 		}

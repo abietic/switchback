@@ -5,6 +5,9 @@
 !cmd/**
 !internal/
 !internal/**
+!scripts/
+scripts/*
+!scripts/codex_account.py
 !images/
 !images/worker/
 !images/worker/**

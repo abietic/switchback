@@ -164,9 +164,9 @@ ORDER BY q.session_queue_sequence LIMIT 1`, record.Command.WorkerSessionID).Scan
 		if err != nil {
 			return fmt.Errorf("read SessionTaskQueue head: %w", err)
 		}
-		firstReport := config.IsFirstReportAgentProfile(agentProfileID)
+		reserveCapacity := config.RequiresCapacityReservation(agentProfileID)
 		capacityRef := record.Command.CapacityAdmissionRef
-		if firstReport {
+		if reserveCapacity {
 			if !initialGeneration || record.Command.FirstReportCapacity == nil || capacityRef != "" {
 				return workerapp.ErrFirstReportCapacityUnavailable
 			}
@@ -197,8 +197,8 @@ VALUES ($1,$2,'task',$3,$4,$5,$6,$7,$8,'active',$9,$10,$11)`,
 			record.Command.IdempotencyKey, record.ExpiresAt, record.Now); err != nil {
 			return fmt.Errorf("insert SessionDispatchPermit: %w", err)
 		}
-		if firstReport {
-			if err := firstreportcapacity.Reserve(ctx, tx, record.PermitID, taskID, taskRevision, record.Command.FirstReportCapacity); err != nil {
+		if reserveCapacity {
+			if err := firstreportcapacity.Reserve(ctx, tx, record.PermitID, taskID, taskRevision, agentProfileID, record.Command.FirstReportCapacity); err != nil {
 				return err
 			}
 		}

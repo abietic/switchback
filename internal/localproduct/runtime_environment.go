@@ -102,8 +102,13 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 	if !ok || profile.Digest != request.Command.AgentProfileDigest {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("AgentProfile is unavailable or stale")
 	}
-	if profile.ID == config.DeepSeekYHCFirstReportV1 {
-		if !environment.configuration.YHCAgentProfileEnabled || environment.configuration.RelayTokenFile == "" {
+	if profile.ID == config.CodexSubscriptionV1 && (!environment.configuration.CodexSubscriptionEnabled ||
+		request.Command.TenantID != environment.configuration.Profile.TenantID ||
+		request.Command.UserID != environment.configuration.Profile.ActorUserID) {
+		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("personal subscription owner mismatch")
+	}
+	if config.IsYHCAgentProfile(profile.ID) {
+		if environment.credentialFile(profile.ID) == "" {
 			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("YHC AgentProfile is disabled")
 		}
 		// Avoid shadowing repository content with the private transcript mount.
@@ -167,7 +172,7 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 			}
 		}
 	}()
-	providerCredential, err := readProviderCredential(environment.credentialFile(profile.ID))
+	providerCredential, err := environment.providerCredential(profile.ID)
 	if err != nil {
 		return workerapp.RuntimeProvisionRequest{}, err
 	}
@@ -249,6 +254,9 @@ func (environment *runtimeEnvironment) PrepareReplacementRuntime(
 		return workerapp.RuntimeProvisionRequest{}, err
 	}
 	sourceDigest := strings.TrimPrefix(state.WorkingCopyCheckpointDigest, "sha256:")
+	if environment.configuration.repositoryDigest != "" && sourceDigest != environment.configuration.repositoryDigest {
+		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement belongs to a different repository snapshot")
+	}
 	if len(sourceDigest) != 64 || "sha256:"+sourceDigest != state.WorkingCopyCheckpointDigest {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement WorkingCopy checkpoint is invalid")
 	}
@@ -293,7 +301,7 @@ func (environment *runtimeEnvironment) PrepareReplacementRuntime(
 		if err != nil {
 			return workerapp.RuntimeProvisionRequest{}, err
 		}
-		providerCredential, err := readProviderCredential(environment.credentialFile(profile.ID))
+		providerCredential, err := environment.providerCredential(profile.ID)
 		if err != nil {
 			return workerapp.RuntimeProvisionRequest{}, err
 		}
@@ -364,6 +372,9 @@ func (environment *runtimeEnvironment) RestoreLiveRuntime(
 		return preparedRuntime{}, fmt.Errorf("live Runtime AgentProfile is unavailable or stale")
 	}
 	sourceDigest := strings.TrimPrefix(request.WorkingCopyCheckpointDigest, "sha256:")
+	if environment.configuration.repositoryDigest != "" && sourceDigest != environment.configuration.repositoryDigest {
+		return preparedRuntime{}, fmt.Errorf("live Runtime belongs to a different repository snapshot")
+	}
 	if len(sourceDigest) != 64 ||
 		request.WorkingCopyCheckpointDigest != "sha256:"+sourceDigest {
 		return preparedRuntime{}, fmt.Errorf("live Runtime WorkingCopy checkpoint is invalid")
@@ -546,7 +557,8 @@ func (environment *runtimeEnvironment) discard(identity controlgrpc.RuntimeIdent
 
 func (environment *runtimeEnvironment) credentialFile(profileID string) string {
 	if environment.configuration.RelayTokenFile != "" {
-		if config.IsFirstReportAgentProfile(profileID) &&
+		if config.UsesIsolatedRelay(profileID) &&
+			(profileID != config.DeepSeekYHCCodingV1 || environment.configuration.YHCCodingEnabled) &&
 			(profileID != config.DeepSeekYHCFirstReportV1 || environment.configuration.YHCAgentProfileEnabled) {
 			return environment.configuration.RelayTokenFile
 		}
@@ -560,6 +572,16 @@ func (environment *runtimeEnvironment) credentialFile(profileID string) string {
 	default:
 		return ""
 	}
+}
+
+func (environment *runtimeEnvironment) providerCredential(id string) (runtimesecret.ProviderCredential, error) {
+	if (id == config.CodexSubscriptionV1) != environment.configuration.CodexSubscriptionEnabled {
+		return nil, fmt.Errorf("AgentProfile not admitted for deployment")
+	}
+	if id == config.CodexSubscriptionV1 {
+		return []byte(runtimesecret.NativeAccountReference), nil
+	}
+	return readProviderCredential(environment.credentialFile(id))
 }
 
 func readProviderCredential(path string) (runtimesecret.ProviderCredential, error) {

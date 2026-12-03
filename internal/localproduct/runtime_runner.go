@@ -231,7 +231,18 @@ func classifyAgentErrorTerminal(
 	if code == "acp_eof" {
 		return turnTerminalResult{}, true, nil
 	}
-	return turnTerminalResult{reason: "agent_error"}, false, nil
+	return turnTerminalResult{reason: agentFailureReason(code)}, false, nil
+}
+
+func agentFailureReason(code string) string {
+	switch code {
+	case "native_usageLimitExceeded":
+		return "subscription_limit_reached"
+	case "native_unauthorized":
+		return "subscription_login_required"
+	default:
+		return "agent_error"
+	}
 }
 
 func residentTargetsForTerminal(
@@ -249,7 +260,7 @@ func residentTargetsForTerminal(
 		sessionTarget = workerdomain.SessionWaitingUser
 		runTarget = workerdomain.RunTimedOut
 		turnTarget = workerdomain.TurnTimedOut
-	case terminal.reason == "agent_error":
+	case workerapp.IsAgentFailureReason(terminal.reason):
 		sessionTarget = workerdomain.SessionWaitingUser
 		runTarget = workerdomain.RunFailed
 		turnTarget = workerdomain.TurnFailed
@@ -289,7 +300,8 @@ func newRuntimeRunner(
 	}
 	provisioner, err := dockeradapter.NewProvisioner(engine, dockeradapter.Options{
 		Image: configuration.WorkerImage, Network: configuration.WorkerNetwork,
-		EngineDataRoot:     configuration.EngineDataRoot,
+		EngineDataRoot:      configuration.EngineDataRoot,
+		SubscriptionEnabled: configuration.CodexSubscriptionEnabled, TenantID: configuration.Profile.TenantID, ActorID: configuration.Profile.ActorUserID,
 		BackendGRPCTarget:  configuration.BackendGRPCTarget,
 		BackendHTTPBaseURL: configuration.BackendHTTPBaseURL,
 		HostPathVerifier:   verifier,
@@ -1067,6 +1079,10 @@ ORDER BY session.updated_at,session.worker_session_id LIMIT 1`, runner.configura
 }
 
 func (runner *runtimeRunner) startNextQueuedTask(ctx context.Context) error {
+	var revisionFilter string
+	if runner.configuration.repositoryDigest != "" {
+		revisionFilter = runner.configuration.WorkspaceRevisionID
+	}
 	var taskID, allocationRequestID, sessionID string
 	var taskRevision, sessionRevision uint64
 	err := runner.pool.QueryRow(ctx, `
@@ -1077,8 +1093,9 @@ JOIN session_allocation_requests allocation
   ON allocation.request_kind='task' AND allocation.owner_id=task.task_id
 LEFT JOIN worker_sessions session ON session.worker_session_id=task.worker_session_id
 WHERE task.tenant_id=$1 AND task.initiator_user_id=$2 AND task.status='queued'
+	AND ($3 = '' OR (task.workspace_revision_id=$3 AND task.workspace_id=$4))
 ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.TenantID,
-		runner.configuration.Profile.ActorUserID).Scan(
+		runner.configuration.Profile.ActorUserID, revisionFilter, runner.configuration.WorkspaceID).Scan(
 		&taskID, &taskRevision, &allocationRequestID, &sessionID, &sessionRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -1086,9 +1103,13 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	if err != nil {
 		return fmt.Errorf("read next queued Task: %w", err)
 	}
+	sourceDigest, err := runner.configuration.checkedSourceDigest()
+	if err != nil {
+		return err
+	}
 	capacityRef := "local-standard-admission"
 	var capacityEvidence *workerapp.FirstReportCapacityEvidence
-	if runner.configuration.RelayTokenFile != "" {
+	if runner.configuration.RelayTokenFile != "" || runner.configuration.CodexSubscriptionEnabled {
 		sample, err := runner.provisioner.SampleFirstReportCapacity(ctx, runner.configuration.FirstReportEngineID)
 		if err != nil {
 			return fmt.Errorf("sample first-report Engine capacity: %w", err)
@@ -1154,10 +1175,6 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	})
 	if err != nil {
 		return fmt.Errorf("persisted Runtime network profile is unavailable: %w", err)
-	}
-	sourceDigest, err := workspaceSourceDigest(runner.configuration.WorkspaceSourceRoot)
-	if err != nil {
-		return err
 	}
 	snapshot, _ := json.Marshal(map[string]any{
 		"workspace_revision_id":          spec.WorkspaceResolutionRef.WorkspaceRevisionID,
@@ -1933,7 +1950,7 @@ func (runner *runtimeRunner) finalizeTurnEvidence(
 	if len(rawTrace) == 0 {
 		return artifactapp.FinalizedTurnEvidence{}, live.traceOffset, fmt.Errorf("terminal ACP trace segment is empty")
 	}
-	patch, err := buildWorkspacePatch(ctx, runner.configuration.WorkspaceSourceRoot, live.storage.WorkingCopy.BackendPath)
+	patch, err := runner.configuration.buildRuntimePatch(ctx, live)
 	if err != nil {
 		return artifactapp.FinalizedTurnEvidence{}, live.traceOffset, err
 	}

@@ -792,6 +792,10 @@
       "sha256": "727a9bca872b9b975ddc16f8009cc1fe53431e6761b74433b2ea6500661b502e"
     },
     {
+      "id": "internal/localproduct/TestNativeSubscriptionFailureReasons",
+      "sha256": "8b2a04b34a8f321b684b8795560907b5518f5ca2882d98f5674e911f9b1130f2"
+    },
+    {
       "id": "internal/localproduct/TestObservabilityConstructsOnlyFragmentWorkers",
       "sha256": "9f5b2af6510da777f9c3d1c9f03f895142206dbb9a64c98640e381047dce843b"
     },
@@ -874,6 +878,10 @@
     {
       "id": "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
       "sha256": "7f02bdfd514a0d68752025bfb0e79e9c3697f6c760f6eaeff0d75f47a4c0d7b8"
+    },
+    {
+      "id": "internal/localproduct/TestRepositorySnapshotToolAndBackend",
+      "sha256": "477bf383f561ff467f4924b802c247e4bcde7a7f89d0d4df00c28eef2459e35a"
     },
     {
       "id": "internal/localproduct/TestRequireSchemaRequiresDurableWorkerTurnSettlement",
@@ -2162,6 +2170,7 @@
         "internal/localproduct/TestLoadConfigRequiresServerOwnedRuntimeInputsWhenExecutionIsEnabled",
         "internal/localproduct/TestLoadConfigResolvesTrustedFullNetworkFromDeploymentProfile",
         "internal/localproduct/TestLocalScheduledDeadlineRequiresDurableSourceClaimHandler",
+        "internal/localproduct/TestNativeSubscriptionFailureReasons",
         "internal/localproduct/TestObservabilityConstructsOnlyFragmentWorkers",
         "internal/localproduct/TestObservabilityDisabledOrPartialIsNonfatal",
         "internal/localproduct/TestObservationRegistryCleanupDiscardAfterRestart",
@@ -2175,6 +2184,7 @@
         "internal/localproduct/TestProcessWorkerControlEventAppliesOnlyAfterBusinessSuccess",
         "internal/localproduct/TestProcessWorkerControlEventDoesNotHideDeliveryFailure",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
+        "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestResidentTargetsForTerminalIncludesAgentFailure",
         "internal/localproduct/TestRestoreLiveRuntimeAfterTransientInputsAreRemoved",
         "internal/localproduct/TestRestoreOneUnownedRuntimeStartsBlockingAdoptionOnce",
@@ -2423,6 +2433,7 @@
         "internal/localproduct/TestLoadStartupRuntimeCandidatesRestoresCurrentTurnFromOriginalBootstrapRun",
         "internal/localproduct/TestLocalScheduledDeadlineRequiresDurableSourceClaimHandler",
         "internal/localproduct/TestLocalScheduledDeadlineRoutesToDurableSourceWithoutLiveRuntime",
+        "internal/localproduct/TestNativeSubscriptionFailureReasons",
         "internal/localproduct/TestObservabilityConstructsOnlyFragmentWorkers",
         "internal/localproduct/TestObservabilityDisabledOrPartialIsNonfatal",
         "internal/localproduct/TestObservationFixtureRuntimeHeartbeatsRemainIndependentAndMonotonic",
@@ -2444,6 +2455,7 @@
         "internal/localproduct/TestProductCompositionProcessesAssistantRunThroughLiteLLMAndFrontier",
         "internal/localproduct/TestProductCompositionServesGatewayAndLiveFrontierViews",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
+        "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestRequireSchemaRequiresDurableWorkerTurnSettlement",
         "internal/localproduct/TestResidentTargetsForTerminalIncludesAgentFailure",
         "internal/localproduct/TestRestoreLiveRuntimeAfterTransientInputsAreRemoved",

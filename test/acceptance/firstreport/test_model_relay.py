@@ -61,12 +61,12 @@ class RelayTest(unittest.TestCase):
         Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         return server
 
-    def start_relay(self, api_family="chat-completions"):
+    def start_relay(self, api_family="chat-completions", **handler_options):
         def connect():
             return http.client.HTTPConnection("127.0.0.1", self.upstream.server_port, timeout=0.3)
 
         return self.start_server(model_relay.make_handler(self.permit, RELAY_TOKEN, UPSTREAM_KEY, connect,
-                                                          api_family=api_family))
+                                                          api_family=api_family, **handler_options))
 
     def request(self, *, path=model_relay.COMPLETION_PATH, token=RELAY_TOKEN, model=model_relay.MODEL, server=None):
         server = server or self.relay
@@ -109,6 +109,22 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.request(path="/responses", server=responses)[0], 409)
         self.assertEqual(self.request()[0], 409)
         self.assertEqual(self.requests, [("/responses", "Bearer " + UPSTREAM_KEY.decode(), model_relay.MODEL)])
+
+    def test_coding_relay_uses_a_bounded_permit_only_for_valid_requests(self):
+        # Constructing the explicitly enabled live handler opens no connection.
+        model_relay.make_handler(self.permit, RELAY_TOKEN, UPSTREAM_KEY, api_family="responses",
+                                 live_responses=True)
+        permits = iter([True, True, False])
+
+        def acquire(directory):
+            self.assertEqual(directory, self.permit)
+            return next(permits)
+
+        server = self.start_relay("responses", acquire=acquire)
+        self.assertEqual(self.request(server=server, path="/responses", token=b"invalid")[0], 401)
+        for expected in (200, 200, 409):
+            self.assertEqual(self.request(server=server, path="/responses")[0], expected)
+        self.assertEqual(self.requests, [("/responses", "Bearer " + UPSTREAM_KEY.decode(), model_relay.MODEL)] * 2)
 
     def test_redirect_does_not_follow_or_enable_another_relay(self):
         self.behavior = "redirect"

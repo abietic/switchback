@@ -13,12 +13,22 @@ const AgentHome = "/var/lib/switchback/agent-state/yhc-user"
 
 // New composes the fixed YHC launcher for the isolated relay profile.
 func New(trace io.Writer, token string) (*acpclient.Adapter, error) {
+	return newAdapter(trace, token, false, []string{"--tools="})
+}
+
+// NewCoding enables workspace editing on deployments admitting repository Tasks.
+func NewCoding(trace io.Writer, token string) (*acpclient.Adapter, error) {
+	return newAdapter(trace, token, true, []string{"--tools=Read,Edit", "--permission-mode=acceptEdits"})
+}
+
+func newAdapter(trace io.Writer, token string, batchText bool, toolArgs []string) (*acpclient.Adapter, error) {
 	return acpclient.NewPreconfigured(acpclient.Options{
 		ProcessName: "yhc", WorkspaceRoot: "/workspace", Trace: trace,
-		ExtensionFailureSession: FailureSession,
+		ExtensionFailureSession: FailureSession, BatchTextChunks: batchText,
 	}, token, func(proxyToken string) *exec.Cmd {
-		cmd := exec.Command("/opt/switchback/yhc", "serve", "acp", "--provider", "deepseek", "--model", "switchback-yhc",
-			"--base-url", "http://127.0.0.1:4000/v1", "--tools=", "--disable-long-session-services")
+		args := []string{"serve", "acp", "--provider", "deepseek", "--model", "switchback-yhc",
+			"--base-url", "http://127.0.0.1:4000/v1", "--disable-long-session-services"}
+		cmd := exec.Command("/opt/switchback/yhc", append(args, toolArgs...)...)
 		cmd.Dir = "/workspace"
 		cmd.Env = []string{
 			"HOME=" + AgentHome,

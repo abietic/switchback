@@ -1,0 +1,11 @@
+services:
+  switchback-backend:
+    environment:
+      SWITCHBACK_REPOSITORY_SNAPSHOT: /opt/switchback/workspace-source
+    volumes:
+      - type: bind
+        source: ${SWITCHBACK_REPOSITORY_BUNDLE:?prepare a repository snapshot first}
+        target: /opt/switchback/workspace-source
+        read_only: true
+        bind:
+          create_host_path: false

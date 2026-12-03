@@ -1178,7 +1178,7 @@ func terminalResultFromRuntimeSettlementEvent(
 				"Runtime Turn settlement Agent error code is invalid",
 			)
 		}
-		reason := "agent_error"
+		reason := agentFailureReason(failure.Code)
 		recoverable := false
 		if failure.Code == "acp_eof" {
 			reason = failure.Code
@@ -1427,11 +1427,7 @@ func (runner *runtimeRunner) prepareRuntimeSettlementEvidence(
 	if content.ReworkTarget != nil {
 		targetKey = content.ReworkTarget.ReportKey
 	}
-	patch, err := buildWorkspacePatch(
-		ctx,
-		runner.configuration.WorkspaceSourceRoot,
-		live.storage.WorkingCopy.BackendPath,
-	)
+	patch, err := runner.configuration.buildRuntimePatch(ctx, live)
 	if err != nil {
 		return runtimeTurnSettlementCheckpoint{}, err
 	}
@@ -1931,9 +1927,9 @@ func (runner *runtimeRunner) planRuntimeSettlementTask(
 		plan.Action = "pause"
 		plan.Reason = "agent_turn_deadline"
 		plan.IdempotencyKey = "pause-turn/" + input.AgentTurnID
-	case checkpoint.Source.Reason == "agent_error":
+	case workerapp.IsAgentFailureReason(checkpoint.Source.Reason):
 		plan.Action = "pause"
-		plan.Reason = "agent_error"
+		plan.Reason = checkpoint.Source.Reason
 		plan.IdempotencyKey = "pause-turn/" + input.AgentTurnID
 	case terminalReasonCancelled(checkpoint.Source.Reason):
 		plan.Action = "pause"
