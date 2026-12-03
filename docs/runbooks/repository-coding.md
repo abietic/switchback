@@ -34,3 +34,43 @@ sudo python3 -B test/acceptance/repositorycoding/run.py \
 `TARGET` 取 `switchback` 或 `yhc`。运行目录中的 `summary.json` 和 `delivery.patch` 供核对。测试使用原有受管清理流程回收容器、临时卷和网络。实际模型交付须另存使用的账号通道、真实 Turn、工具结果和独立测试证据。
 
 个人订阅部署、两单命令和按摘要验收的流程见[Codex 订阅运行手册](codex-subscription.md)。
+
+## 复测冻结补丁并晋级候选
+
+同一入口适用于 Switchback 和 YHC。在可信 checkout 中运行，使用从正式 Task 下载的回执与补丁。复测可使用交付或验收回执，晋级须使用同一 Task 的 `completed` 回执。保存 `TARGET_REPO` 对应的 Git 对象和含所需工具、依赖的本地镜像。若 Docker 连接远端 Engine，镜像须已存在于该 Engine。源码通过 stdin 传入断网容器，容器以非特权用户运行。
+
+下例复测 YHC。Switchback 可将 `--` 后的命令换为任务约定的测试，例如 `python3 -B -m unittest discover -s test/acceptance/repositorycoding -p test_repository_workspace.py -v`。测试命令由验收方指定。
+
+```sh
+python3 -B scripts/repository_candidate.py retest \
+  --repo "$TARGET_REPO" --receipt "$DELIVERY_JSON" --patch "$FROZEN_PATCH" \
+  --image "$TEST_IMAGE_ID" --output "$RUN_DIR/retest" \
+  -- /usr/local/go/bin/go test -count=1 ./internal/buildinfo
+```
+
+核对 `retest/test.log` 和冻结 diff，按补丁摘要在 Task 中验收。将这份补丁单独提交到交付基线之上，记录完整提交号。如果后续需要 rebase，保留原始候选提交供复核，并在新基线上重新执行仓库和 PR 门禁。
+
+```sh
+python3 -B scripts/repository_candidate.py promote \
+  --repo "$TARGET_REPO" --accepted "$ACCEPTED_JSON" \
+  --retest "$RUN_DIR/retest/retest.json" --commit "$CANDIDATE_COMMIT" \
+  --output "$RUN_DIR/release"
+```
+
+晋级检查 Task、WorkerRun、Artifact、补丁摘要、父提交和完整源码树（含可执行位）。输出的 `release/snapshot/` 可直接作为下单或构建的源码输入，`release/promotion.json` 记录提交、测试命令和测试镜像。用新目录重试失败的复测，原目录保留测试日志。两个命令均不触发模型请求。
+
+## 部署、回滚并回读历史
+
+对于 Switchback 的专用隔离部署，按[候选部署运行手册](codex-subscription.md)准备旧版快照、只读对象库及按提交构建的镜像，将上述 `release/snapshot/` 复制为新部署的 `$PAIR_ROOT/candidate/`。在 Engine 上用 `start --promotion` 交叉核对源码摘要和镜像提交。维护期间保持该专用部署停止接收新单。
+
+```sh
+pair() { sudo python3 -B test/acceptance/repositorycoding/candidate_pair.py "$@" --root "$PAIR_ROOT"; }
+pair start --promotion "$RUN_DIR/release/promotion.json"
+# 如需执行两张真实订阅单，使用候选部署运行手册中的 first、close-first、second、close-second。
+pair rollback > "$RUN_DIR/rollback.json"
+pair history > "$RUN_DIR/history.json"
+```
+
+`rollback` 在两单验收并关闭后切回原容器，复核同一数据库、Task revision、补丁归属及原始字节。已演练过的部署可用 `pair promote` 再次启用原先保留的候选，然后重复 `rollback` 和 `history`，全程无需重新派单。传入 `--promotion` 可按晋级记录核对候选。
+
+若在两单完成前就需要恢复，关闭仍占用容量的 Session 后执行 `pair restore-previous`。它恢复旧版，并回读已记录为完成的 Task。这个恢复命令与两单连续接单的验收记录分别保存。YHC 的候选快照用于构建新的 Worker 执行器，切换 Backend 的命令仅用于上述 Switchback 隔离部署。
