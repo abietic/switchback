@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -75,6 +76,56 @@ class RepositoryWorkspaceTests(unittest.TestCase):
                                    "--sha256", digest)
             self.assertNotEqual(result.returncode, 0, (label, result.stdout, result.stderr))
             self.assertFalse(output.exists(), label)
+
+    def test_expect_source_sha256_accepts_matching_digest_for_prepare_and_replay(self):
+        prepared = self.prepare()
+        source_digest = json.loads((prepared / "manifest.json").read_text())["source_sha256"]
+
+        guarded_prepare = self.root / "guarded-prepared"
+        result = self.run_tool("prepare", guarded_prepare,
+                               "--expect-source-sha256", source_digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((guarded_prepare / "manifest.json").read_text())["source_sha256"],
+                         source_digest)
+
+        replay = self.root / "guarded-replay"
+        result = self.run_tool("replay", replay, "--patch", str(self.patch),
+                               "--sha256", self.digest,
+                               "--expect-source-sha256", source_digest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((replay / "source/tracked.txt").read_text(), "after\n")
+
+    def test_expect_source_sha256_rejects_mismatch_for_prepare_and_replay(self):
+        self.prepare()
+        for action, extra in (
+            ("prepare", ()),
+            ("replay", ("--patch", str(self.root / "missing.patch"), "--sha256", self.digest)),
+        ):
+            output = self.root / f"mismatched-{action}"
+            result = self.run_tool(action, output, *extra,
+                                   "--expect-source-sha256", "0" * 64)
+            self.assertNotEqual(result.returncode, 0, (action, result.stdout, result.stderr))
+            self.assertIn("source tree SHA-256 mismatch", result.stderr)
+            self.assertFalse(output.exists(), action)
+
+    def test_expect_source_sha256_rejects_malformed_digest_for_prepare_and_replay(self):
+        self.prepare()
+        for label, digest in (
+            ("prefix", "sha256:" + "0" * 64),
+            ("uppercase", "A" * 64),
+            ("short", "0" * 63),
+        ):
+            for action, extra in (
+                ("prepare", ()),
+                ("replay", ("--patch", str(self.patch), "--sha256", self.digest)),
+            ):
+                output = self.root / f"malformed-{label}-{action}"
+                result = self.run_tool(action, output, *extra,
+                                       "--expect-source-sha256", digest)
+                self.assertNotEqual(result.returncode, 0,
+                                    (label, action, result.stdout, result.stderr))
+                self.assertIn("bare lowercase 64-hex digest", result.stderr)
+                self.assertFalse(output.exists(), (label, action))
 
 
 if __name__ == "__main__":

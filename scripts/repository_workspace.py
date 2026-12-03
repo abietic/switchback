@@ -28,6 +28,12 @@ def patch_digest(value):
     return value.removeprefix("sha256:")
 
 
+def source_digest(value):
+    if not re.fullmatch(r"[0-9a-f]{64}", value or ""):
+        return None
+    return value
+
+
 def update_source_digest(tree, name, permissions, content_digest):
     tree.update(name + b"\0" + permissions + b"\0" + content_digest.encode() + b"\n")
 
@@ -93,8 +99,12 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--patch", type=Path)
     parser.add_argument("--sha256", help="expected SHA-256 from the frozen patch Artifact")
+    parser.add_argument("--expect-source-sha256", help="expected SHA-256 of the clean source tree")
     args = parser.parse_args()
     expected_patch_digest = patch_digest(args.sha256)
+    expected_source_digest = source_digest(args.expect_source_sha256)
+    if args.expect_source_sha256 is not None and expected_source_digest is None:
+        parser.error("--expect-source-sha256 requires a bare lowercase 64-hex digest")
     if args.action == "replay" and not (args.patch and expected_patch_digest):
         parser.error("replay requires --patch and --sha256")
     if args.action == "prepare" and (args.patch or args.sha256):
@@ -106,6 +116,8 @@ def main():
         source = output / "source"
         source.mkdir()
         tree = export(args.repo.resolve(strict=True), args.commit, source)
+        if expected_source_digest is not None and tree != expected_source_digest:
+            raise ValueError("source tree SHA-256 mismatch")
         record = {"schema": "switchback.repository-snapshot.v1", "commit": args.commit,
                   "source_sha256": tree}
         if args.action == "replay":
