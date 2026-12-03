@@ -79,7 +79,9 @@ func TestCorePeerProcess(t *testing.T) {
 		case "session/new":
 			encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"sessionId": "fixture-session"}})
 		case "session/prompt":
-			if os.Getenv("SWITCHBACK_CORE_SCENARIO") == "frames" {
+			if scenario == "text-burst" {
+				writeTextBurst(encoder)
+			} else if scenario == "frames" {
 				p := unknownFrame + knownFrame
 				os.Stdout.Write([]byte(p[:11]))
 				os.Stdout.Write([]byte(p[11:]))

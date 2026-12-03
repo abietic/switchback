@@ -50,6 +50,7 @@ type Adapter struct {
 	activeTurnID       string
 	lastTerminalTurnID string
 	activeUpdates      chan application.AgentUpdate
+	textBatch          *textBatch
 	cancelRequested    bool
 	systemError        bool
 	extensionFailure   bool
@@ -274,6 +275,9 @@ func (a *Adapter) runPrompt(ctx context.Context, connection *sdk.ClientSideConne
 		}},
 	})
 	a.mu.Lock()
+	a.flushTextLocked()
+	// Fence late notifications before publishing the terminal update.
+	a.activeUpdates = nil
 	systemError := a.systemError
 	cancelRequested := a.cancelRequested
 	extensionFailure := a.extensionFailure
@@ -364,12 +368,21 @@ func (a *Adapter) observeSessionUpdate(notification sdk.SessionNotification) {
 		a.systemError = true
 		return
 	}
-	updates := a.activeUpdates
 	if a.options.IsSystemError != nil && a.options.IsSystemError(notification) {
 		a.systemError = true
 	}
+	if a.options.BatchTextChunks {
+		if a.bufferTextLocked(kind, notification.Update) {
+			return
+		}
+		a.flushTextLocked()
+	}
+	a.enqueueUpdateLocked(application.AgentUpdate{Kind: kind, Payload: payload})
+}
+
+func (a *Adapter) enqueueUpdateLocked(update application.AgentUpdate) {
 	select {
-	case updates <- application.AgentUpdate{Kind: kind, Payload: payload}:
+	case a.activeUpdates <- update:
 	default:
 		// Bounded backpressure is a protocol failure, not permission to drop updates.
 		a.systemError = true

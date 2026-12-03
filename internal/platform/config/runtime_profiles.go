@@ -17,6 +17,7 @@ const (
 	NativeHolderMemoryBytes   = 512 << 20
 	DeepSeekCodexOpenAIV1     = "deepseek-codex-openai-v1"
 	DeepSeekFirstReportV1     = "deepseek-codex-first-report-v1"
+	DeepSeekYHCCodingV1       = "deepseek-yhc-coding-v1"
 	DeepSeekYHCFirstReportV1  = "deepseek-yhc-first-report-v1"
 	KimiCodexAnthropicV1      = "kimi-codex-anthropic-v1"
 	KimiAssistantOpenAIV1     = "kimi-assistant-openai-v1"
@@ -26,13 +27,16 @@ const (
 	UpstreamProtocolAnthropic = "anthropic"
 )
 
-// IsFirstReportAgentProfile identifies the profiles that require the isolated relay and capacity gate.
-func IsFirstReportAgentProfile(id string) bool {
-	return id == DeepSeekFirstReportV1 || id == DeepSeekYHCFirstReportV1
+func IsYHCAgentProfile(id string) bool {
+	return id == DeepSeekYHCFirstReportV1 || id == DeepSeekYHCCodingV1
+}
+
+func UsesIsolatedRelay(id string) bool {
+	return id == DeepSeekFirstReportV1 || IsYHCAgentProfile(id)
 }
 
 func RequiresCapacityReservation(id string) bool {
-	return IsFirstReportAgentProfile(id) || id == CodexSubscriptionV1
+	return UsesIsolatedRelay(id) || id == CodexSubscriptionV1
 }
 
 type RuntimeResourceProfileRef struct {
@@ -205,6 +209,11 @@ func ProductionProfileRegistry() ProfileRegistry {
 	yhc.CredentialRef = "model-profile/" + yhc.ID
 	yhc.Digest = agentProfileDigest(yhc)
 
+	yhcCoding := yhc
+	yhcCoding.ID = DeepSeekYHCCodingV1
+	yhcCoding.CredentialRef = "model-profile/" + yhcCoding.ID
+	yhcCoding.Digest = agentProfileDigest(yhcCoding)
+
 	kimi := AgentProfile{
 		ID:               KimiCodexAnthropicV1,
 		Revision:         1,
@@ -247,6 +256,7 @@ func ProductionProfileRegistry() ProfileRegistry {
 			deepseek.ID:    deepseek,
 			firstReport.ID: firstReport,
 			yhc.ID:         yhc,
+			yhcCoding.ID:   yhcCoding,
 			kimi.ID:        kimi,
 		},
 		assistants: map[string]AssistantModelProfile{

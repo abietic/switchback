@@ -107,8 +107,8 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 		request.Command.UserID != environment.configuration.Profile.ActorUserID) {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("personal subscription owner mismatch")
 	}
-	if profile.ID == config.DeepSeekYHCFirstReportV1 {
-		if !environment.configuration.YHCAgentProfileEnabled || environment.configuration.RelayTokenFile == "" {
+	if config.IsYHCAgentProfile(profile.ID) {
+		if environment.credentialFile(profile.ID) == "" {
 			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("YHC AgentProfile is disabled")
 		}
 		// Avoid shadowing repository content with the private transcript mount.
@@ -557,7 +557,8 @@ func (environment *runtimeEnvironment) discard(identity controlgrpc.RuntimeIdent
 
 func (environment *runtimeEnvironment) credentialFile(profileID string) string {
 	if environment.configuration.RelayTokenFile != "" {
-		if config.IsFirstReportAgentProfile(profileID) &&
+		if config.UsesIsolatedRelay(profileID) &&
+			(profileID != config.DeepSeekYHCCodingV1 || environment.configuration.YHCCodingEnabled) &&
 			(profileID != config.DeepSeekYHCFirstReportV1 || environment.configuration.YHCAgentProfileEnabled) {
 			return environment.configuration.RelayTokenFile
 		}

@@ -108,7 +108,7 @@ func Run(ctx context.Context, stdout, stderr io.Writer) error {
 		return fmt.Errorf("prepare Runtime trace spool")
 	}
 	agentState := "/var/lib/switchback/agent-state/codex"
-	if inputs.Bootstrap.AgentProfileID == config.DeepSeekYHCFirstReportV1 {
+	if config.IsYHCAgentProfile(inputs.Bootstrap.AgentProfileID) {
 		profile, err := config.ProductionProfileRegistry().ResolveAgent(config.AgentProfileRef{
 			ID: inputs.Bootstrap.AgentProfileID, Revision: inputs.Bootstrap.AgentProfileRevision, Digest: inputs.Bootstrap.AgentProfileDigest,
 		})
@@ -200,6 +200,9 @@ func Run(ctx context.Context, stdout, stderr io.Writer) error {
 func newAgent(bootstrap runtimesecret.Bootstrap, trace io.Writer) (application.AgentAdapter, error) {
 	if bootstrap.AgentProfileID == config.CodexSubscriptionV1 {
 		return codexnative.New(trace), nil
+	}
+	if bootstrap.AgentProfileID == config.DeepSeekYHCCodingV1 {
+		return yhcacp.NewCoding(trace, bootstrap.ProxyToken)
 	}
 	if bootstrap.AgentProfileID == config.DeepSeekYHCFirstReportV1 {
 		return yhcacp.New(trace, bootstrap.ProxyToken)
@@ -1035,7 +1038,7 @@ func modelProxyCommand(bootstrap runtimesecret.Bootstrap, credential runtimesecr
 		return nil, err
 	}
 	configPath := liteLLMConfigPath
-	if bootstrap.AgentProfileID == config.DeepSeekYHCFirstReportV1 {
+	if config.IsYHCAgentProfile(bootstrap.AgentProfileID) {
 		configPath = "/opt/switchback/litellm/yhc-config.yaml"
 	}
 	command := exec.Command(liteLLMBinary, "--config", configPath, "--host", "127.0.0.1", "--port", "4000")

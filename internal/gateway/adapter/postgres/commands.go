@@ -42,6 +42,7 @@ type CommandServiceOptions struct {
 	CodexSubscriptionEnabled bool
 	FirstReportMode          bool
 	YHCAgentProfileEnabled   bool
+	YHCCodingEnabled         bool
 }
 
 type CommandService struct {
@@ -216,8 +217,9 @@ func (service *CommandService) directTaskProfile(id string) (config.AgentProfile
 	if (id == config.CodexSubscriptionV1) != service.options.CodexSubscriptionEnabled {
 		return config.AgentProfile{}, false
 	}
-	if config.IsFirstReportAgentProfile(id) != service.options.FirstReportMode ||
-		(id == config.DeepSeekYHCFirstReportV1 && !service.options.YHCAgentProfileEnabled) {
+	if config.UsesIsolatedRelay(id) != service.options.FirstReportMode ||
+		(id == config.DeepSeekYHCFirstReportV1 && !service.options.YHCAgentProfileEnabled) ||
+		(id == config.DeepSeekYHCCodingV1 && !service.options.YHCCodingEnabled) {
 		return config.AgentProfile{}, false
 	}
 	profile, ok := service.options.Profiles.Agent(id)
@@ -237,6 +239,7 @@ func (service *CommandService) TaskCreateOptions() gatewayhttp.TaskCreateOptions
 		{ID: config.KimiCodexAnthropicV1, Label: "Codex · Kimi"},
 		{ID: config.DeepSeekFirstReportV1, Label: "Codex · DeepSeek (isolated)"},
 		{ID: config.DeepSeekYHCFirstReportV1, Label: "YHC · DeepSeek (isolated)"},
+		{ID: config.DeepSeekYHCCodingV1, Label: "YHC · DeepSeek (repository coding)"},
 	} {
 		if _, ok := service.directTaskProfile(candidate.ID); ok {
 			options.AgentProfiles = append(options.AgentProfiles, candidate)

@@ -391,7 +391,7 @@ func (p *Provisioner) createOptions(request application.RuntimeProvisionRequest,
 		storageOptions = map[string]string{"size": limit}
 	}
 	mounts := storageMounts(request.Storage, secretVolume)
-	if request.AgentProfile.ID == config.DeepSeekYHCFirstReportV1 {
+	if config.IsYHCAgentProfile(request.AgentProfile.ID) {
 		// YHC writes ACP transcripts relative to its cwd. Keep those writes off the
 		// physical WorkingCopy that Backend freezes or diffs.
 		mounts = append(mounts, mount.Mount{

@@ -88,6 +88,7 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 		NetworkProfile: configuration.NetworkProfile, Assistant: configuration.Assistant,
 		CodexSubscriptionEnabled: configuration.CodexSubscriptionEnabled,
 		FirstReportMode:          configuration.RelayTokenFile != "", YHCAgentProfileEnabled: configuration.YHCAgentProfileEnabled,
+		YHCCodingEnabled: configuration.YHCCodingEnabled,
 		Workspace: taskapp.WorkspaceRevisionEvidence{
 			TenantID: configuration.Profile.TenantID, WorkspaceID: configuration.WorkspaceID,
 			WorkspaceRevisionID: configuration.WorkspaceRevisionID, ResolutionID: "resolution-local",

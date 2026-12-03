@@ -25,7 +25,7 @@ func newPeerWithAuth(t *testing.T, root, scenario string, trace io.Writer, build
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
-	a, err := acpclient.New(acpclient.Options{Command: func() *exec.Cmd {
+	a, err := acpclient.New(acpclient.Options{BatchTextChunks: scenario == "text-burst", Command: func() *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestCorePeerProcess$")
 		cmd.Env = append(os.Environ(), "SWITCHBACK_CORE_PEER=1", "SWITCHBACK_CORE_SCENARIO="+scenario, "SWITCHBACK_CORE_ROOT="+root)
 		return cmd

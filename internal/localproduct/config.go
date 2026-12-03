@@ -43,6 +43,7 @@ type Config struct {
 	FirstReportEngineID      string
 	CodexSubscriptionEnabled bool
 	YHCAgentProfileEnabled   bool
+	YHCCodingEnabled         bool
 	LangfuseBaseURL          string
 	LangfusePublicKey        string
 	LangfuseSecretKey        string
@@ -130,6 +131,10 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	result.YHCCodingEnabled, err = boolValue(lookup, "SWITCHBACK_YHC_CODING_ENABLED", false)
+	if err != nil {
+		return Config{}, err
+	}
 	if err := result.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -179,6 +184,9 @@ func (configuration Config) Validate() error {
 	}
 	if configuration.CodexSubscriptionEnabled && (!configuration.ExecutionEnabled || configuration.FirstReportEngineID == "" || configuration.RelayTokenFile != "" || configuration.KimiCredentialFile != "" || configuration.DeepSeekCredentialFile != "") {
 		return fmt.Errorf("subscription deployment requires Worker delivery, a pinned Engine and exclusively the user connection")
+	}
+	if configuration.YHCCodingEnabled && (configuration.RelayTokenFile == "" || configuration.repositoryDigest == "") {
+		return fmt.Errorf("YHC coding requires the isolated relay and a verified repository snapshot")
 	}
 	if configuration.YHCAgentProfileEnabled && configuration.RelayTokenFile == "" {
 		return fmt.Errorf("YHC AgentProfile requires the isolated first-report relay")
