@@ -99,7 +99,7 @@ async def native_turn(rpc, reader, writer, thread, prompt):
                     continue
                 event = event_task.result()
                 if not event:
-                    raise EOFError()
+                    raise AccountError("native_connection_lost")
                 method, params = event["method"], event["params"]
                 if params.get("threadId") != thread:
                     continue
@@ -113,8 +113,13 @@ async def native_turn(rpc, reader, writer, thread, prompt):
                             interrupt = False
                     else:
                         status = params["turn"]["status"]
-                        error = (params["turn"].get("error") or {}).get("codexErrorInfo")
+                        failure = params["turn"].get("error") or {}
+                        error = failure.get("codexErrorInfo")
                         code = next(iter(error), "") if isinstance(error, dict) else error
+                        # Codex 0.144 tags a transport 401 as "other" on some provider routes.
+                        # Only classify its fixed status prefix. Never forward the response body.
+                        if code == "other" and str(failure.get("message", "")).startswith("unexpected status 401 Unauthorized:"):
+                            code = "unauthorized"
                         allowed = {"usageLimitExceeded", "unauthorized", "contextWindowExceeded", "httpConnectionFailed",
                                    "responseStreamConnectionFailed", "serverOverloaded", "responseTooManyFailedAttempts"}
                         return {"kind": "terminal", "status": status, "turn": turn,
@@ -192,7 +197,8 @@ async def handle(reader, writer, tenant, actor, session):
                 terminal = await native_turn(rpc, reader, writer, thread, req["text"])
             finally:
                 if process.returncode is None:
-                    process.terminate()
+                    with contextlib.suppress(ProcessLookupError):
+                        process.terminate()
                     try:
                         await asyncio.wait_for(process.wait(), 3)
                     except asyncio.TimeoutError:

@@ -797,7 +797,12 @@ func validateTurnSettlementTaskProof(proof turnSettlementCheckpointProof) error 
 }
 
 func IsAgentFailureReason(reason string) bool {
-	return reason == "agent_error" || reason == "subscription_limit_reached" || reason == "subscription_login_required"
+	switch reason {
+	case "agent_error", "subscription_limit_reached", "subscription_login_required", "subscription_connection_lost":
+		return true
+	default:
+		return false
+	}
 }
 
 func turnSettlementTaskPauseMatchesSource(
