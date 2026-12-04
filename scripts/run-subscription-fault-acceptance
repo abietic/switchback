@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Run all three native Codex fault cases on one isolated Switchback deployment."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import io
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SUITE = Path("test/acceptance/repositorycoding")
+FAULTS = ("expired", "quota", "crash")
+
+
+class Engine:
+    def __init__(self, config):
+        self.host = config.get("ssh_host")
+        self.ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
+        if "ssh_config" in config:
+            self.ssh += ["-F", str(Path(config["ssh_config"]).expanduser().resolve(strict=True))]
+
+    def command(self, *args):
+        if self.host:
+            return [*self.ssh, "--", self.host, shlex.join(["sudo", "-n", *args])]
+        return ([] if os.geteuid() == 0 else ["sudo", "-n"]) + list(args)
+
+    def stage(self, config):
+        parent = Path(config.get("state_root", "/var/tmp"))
+        if not parent.is_absolute():
+            raise ValueError("state_root must be absolute on the Engine host")
+        stage = subprocess.check_output(self.command("mktemp", "-d", str(parent / "sb-fault-run.XXXXXXXX")),
+                                       text=True, timeout=30).strip()
+        if Path(stage).parent != parent or not re.fullmatch(r"sb-fault-run\.[A-Za-z0-9]+", Path(stage).name):
+            raise RuntimeError("unexpected staging directory")
+        # Only the selected harness inputs and selected image IDs cross to the Engine.
+        paths = [Path("scripts/run-first-report-stub-acceptance"), Path("scripts/repository_workspace.py"),
+                 SUITE / "subscription.py", SUITE / "faults/exercise.py", SUITE / "faults/Dockerfile",
+                 SUITE / "faults/offline_codex.py", Path("deploy/local/init-postgres.sh"),
+                 Path("deploy/local/migrate-postgres.sh"), *sorted(p.relative_to(ROOT) for p in (ROOT / "migrations").glob("*.sql"))]
+        self.inputs = {str(p): hashlib.sha256((ROOT / p).read_bytes()).hexdigest()
+                       for p in [*paths, SUITE / "faults/browser.cjs", Path("scripts/run-subscription-fault-acceptance")]}
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as tar:
+            for path in paths:
+                tar.add(ROOT / path, arcname="checkout/" + str(path), recursive=False)
+            opts = {k: config[k] for k in ("engine_id", "web_image", "backend_image", "worker_image", "postgres_image")}
+            raw = json.dumps(opts).encode()
+            member = tarfile.TarInfo("config.json")
+            member.size, member.mode = len(raw), 0o600
+            tar.addfile(member, io.BytesIO(raw))
+        subprocess.run(self.command("tar", "-xz", "-C", stage), input=data.getvalue(), timeout=60, check=True)
+        print(f"Private Engine evidence under {stage}", flush=True)
+        return self.command("python3", "-Bu", str(Path(stage) / "checkout" / SUITE / "faults/exercise.py"),
+                            str(Path(stage) / "config.json"))
+
+    @contextmanager
+    def browser_origin(self, address):
+        ip = ipaddress.IPv4Address(address)
+        if not ip.is_private or ip.is_loopback or ip.is_unspecified:
+            raise ValueError("unexpected isolated Web address")
+        if not self.host:
+            yield f"http://{ip}:8080"
+            return
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        with subprocess.Popen([*self.ssh, "-o", "ExitOnForwardFailure=yes", "-N", "-L",
+                               f"127.0.0.1:{port}:{ip}:8080", "--", self.host]) as tunnel:
+            try:
+                until = time.monotonic() + 12
+                while tunnel.poll() is None and time.monotonic() < until:
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=.5):
+                            break
+                    except OSError:
+                        time.sleep(.1)
+                else:
+                    raise RuntimeError("could not open isolated Web tunnel")
+                yield f"http://127.0.0.1:{port}"
+            finally:
+                tunnel.terminate()
+
+
+def run(config, output):
+    engine = Engine(config)
+    command = engine.stage(config)
+    observed = []
+    summary = None
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+        try:
+            for line in child.stdout:
+                if not line.startswith("{"):
+                    print(line, end="", flush=True)
+                    continue
+                msg = json.loads(line)
+                if msg["event"] == "complete":
+                    if summary is not None or observed != list(FAULTS):
+                        raise RuntimeError("incomplete or duplicated browser evidence")
+                    summary = msg
+                    continue
+                if msg["event"] != "browser" or len(observed) >= len(FAULTS) or msg["mode"] != FAULTS[len(observed)]:
+                    raise RuntimeError("unexpected acceptance event")
+                mode, session = msg["mode"], msg["session"]
+                if not re.fullmatch(r"worker-session-[a-z0-9]+", session):
+                    raise ValueError("invalid Session identity")
+                with engine.browser_origin(msg["ip"]) as origin:
+                    subprocess.run(["node", str(ROOT / SUITE / "faults/browser.cjs"), origin, session, msg["hint"],
+                                    str(output / (mode + ".png"))], timeout=60, check=True)
+                observed.append(mode)
+                print(f"{mode}: Worker page verified", flush=True)
+                child.stdin.write(session + "\n")
+                child.stdin.flush()
+        finally:
+            # EOF also releases an Engine driver waiting for a failed browser assertion.
+            child.stdin.close()
+            try:
+                child.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                raise
+        if child.returncode or summary is None:
+            raise RuntimeError(f"Engine acceptance incomplete (exit {child.returncode})")
+    summary["harness_files_sha256"] = engine.inputs
+    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"PASS: 3 faults, 7 settled Tasks, 4 historical patches. Evidence: {output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / ".switchback/subscription-faults.json")
+    parser.add_argument("--output-parent", type=Path, default=ROOT / ".switchback/acceptance")
+    args = parser.parse_args()
+    config = json.loads(args.config.read_bytes())
+    if not (ROOT / "web/node_modules/playwright").is_dir():
+        parser.error("install the checkout's web dependencies and Playwright Chromium first")
+    os.umask(0o077)
+    args.output_parent.mkdir(parents=True, exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix="subscription-faults-", dir=args.output_parent.resolve()))
+    print(f"Local evidence: {output}", flush=True)
+    run(config, output)
+
+
+if __name__ == "__main__":
+    def stop(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
+    main()

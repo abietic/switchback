@@ -74,3 +74,35 @@ pair history
 ```
 
 每个编码阶段在输出 `Review ready` 后等待审核。在提示的 `first/` 或 `second/` 目录中核对补丁与断网复测结果，按上一节写入 `reviewed.sha256` 后才会 Accept。两次关闭使用各自 Session 的 exact revision 和固定幂等键。回滚保留数据库、产物、Web 和原 Backend，`history` 可重复执行并重新下载两份补丁。构建依赖、候选镜像和运行清单中的实际标识见该次演练的私有归档。
+
+### 一条命令复验三种订阅故障
+
+从 Switchback checkout 根目录运行：
+
+```sh
+./scripts/run-subscription-fault-acceptance
+```
+
+入口从 `.switchback/subscription-faults.json` 读取专用引擎和四个受信任的本地镜像 ID。第一次使用时，准备待验版本的 Backend、原生 Worker、生产 Web 和项目支持的 PostgreSQL 镜像，使用 `docker image inspect --format '{{.Id}}' IMAGE` 取完整 ID。引擎需要 Linux、经典 overlay2、XFS 项目配额、Git、Python 3 和现有 first-report 验收所用的 Docker/XFS 工具。启动命令的机器需要 Python 3.9+、Node，以及在 `web/` 下执行过 `npm ci` 和 `npx playwright install chromium` 的浏览器环境。
+
+```json
+{
+  "ssh_host": "switchback-acceptance",
+  "engine_id": "<docker info --format '{{.ID}}' 的值>",
+  "backend_image": "sha256:<backend 的 64 位十六进制摘要>",
+  "worker_image": "sha256:<worker 的 64 位十六进制摘要>",
+  "web_image": "sha256:<web 的 64 位十六进制摘要>",
+  "postgres_image": "sha256:<postgres 的 64 位十六进制摘要>"
+}
+```
+
+远程模式使用操作员的 SSH host 别名、非交互 `sudo -n` 和临时环回端口转发。可用 `ssh_config` 指定 SSH 配置文件。在 Linux 引擎本机执行时省略 `ssh_host`。可用 `state_root` 选择引擎上现有的私有回执父目录，默认 `/var/tmp`。每次运行都会创建新的数据库、租户、账号卷和无外网出口的网络。夹具在临时 Worker 镜像中模拟账号状态和回环 Responses，实际运行 Codex app-server 与 exec-server。
+
+| 正式 Task 场景 | 必须通过的断言 |
+|---|---|
+| 登录失效 / 限额耗尽 | 模型请求收到 401 / 用量上限 429。原生 Turn 返回对应错误；真实 Worker 页面分别提示重新登录、等待额度重置。 |
+| Turn 中途进程退出 | app-server 在发出模型请求后收到 SIGKILL，退出码为 −9。已启动的 Turn 缺少原生完成响应；页面提示取消 Task、关闭 Session 后重新发单。 |
+| 每张故障单 | 仅有一个 Run、Turn、已提交结算、暂停转换和对应事件；重复取消后只有一次取消转换。关闭前两项预留各为 1，关闭后各为 0，Worker 容器和运行专属卷已释放。 |
+| 每次恢复 | 新 Task 交付的补丁须在无网络容器中重新应用，产出预期文件后才能验收。恢复前后再次读取历次已完成 Task 与补丁并比对版本、字节及 SHA-256。 |
+
+成功时共关闭 7 个 Session，最后能读取种子单和 3 张恢复单的 4 份补丁。本机回执默认写入 `.switchback/acceptance/subscription-faults-*/`，包含三个浏览器截图、对应页面文本和 `summary.json`。引擎端保留各份补丁和运行回执，路径会打印在终端。用 `--config FILE` 或 `--output-parent DIR` 可覆盖本机默认位置。任何断言失败都会以非零状态退出；运行结束时回收本轮服务、一次性账号卷、网络和夹具标签。
