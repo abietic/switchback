@@ -60,8 +60,9 @@ class FaultRun(Run):
         (self.args.snapshot / "source").chmod(0o755)
 
         # Build from an already inspected local image. The test-only entrypoint is never installed on it.
-        source_tag = self.network + ":input"
-        test_tag = self.network + ":fixture"
+        # tempfile suffixes can end in '_', valid in a tag but not a repository name.
+        source_tag = "switchback-faults:" + self.network + "-input"
+        test_tag = "switchback-faults:" + self.network + "-fixture"
         for tag in (source_tag, test_tag):
             require(not docker("image", "ls", "-q", "--filter", "reference=" + tag), "fixture tag already exists")
         docker("tag", self.worker_image, source_tag)
