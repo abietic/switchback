@@ -102,6 +102,7 @@ def engine_lock():
 
 
 class Acceptance:
+    external_network = False
     subscription = False
     relay_ready_line = "stub-relay-ready"
     run_prefix = "switchback-first-report-stub-"
@@ -212,9 +213,9 @@ class Acceptance:
             (self.path / "workspace" / "README.txt").write_text("Synthetic first-report workspace.\n")
             token.write_text(self.token)
         expected_schema = self.stage_postgres_inputs()
-        docker("network", "create", *([] if self.subscription else ["--internal"]), "--label", f"{OWNER}={self.network}", self.network)
+        docker("network", "create", *([] if self.external_network else ["--internal"]), "--label", f"{OWNER}={self.network}", self.network)
         self.network_created = True
-        require(docker("network", "inspect", "--format", "{{.Internal}}", self.network) == ("false" if self.subscription else "true"),
+        require(docker("network", "inspect", "--format", "{{.Internal}}", self.network) == ("false" if self.external_network else "true"),
                 "acceptance network route mismatch")
         self.launch(self.postgres, "-e", "POSTGRES_USER=switchback", "-e", "POSTGRES_DB=postgres",
                     "-e", "POSTGRES_PASSWORD=" + self.password,
@@ -298,7 +299,7 @@ class Acceptance:
         row = next((line.split() for line in report.splitlines() if line.split()[:1] == ["#" + project[1]]), [])
         require(len(row) >= 4 and int(row[3]) == 10 * 1024**2, "Worker XFS project hard limit is not 10 GiB")
         routes = docker("exec", worker, "cat", "/proc/net/route").splitlines()[1:]
-        require(any(line.split()[1] == "00000000" for line in routes) == self.subscription, "Worker default route differs from the run network")
+        require(any(line.split()[1] == "00000000" for line in routes) == self.external_network, "Worker default route differs from the run network")
         self.save("worker-quota.json", {"container_id": worker, "project_id": int(project[1]),
                                        "hard_limit_kib": int(row[3])})
 

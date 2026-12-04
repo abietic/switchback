@@ -28,13 +28,14 @@ CASES = {
 
 class Run(h["Acceptance"]):
     subscription = True
+    external_network = True
     run_prefix = "switchback-repository-subscription-"
 
     def setup(self):
         self.workspace_source = self.args.snapshot.resolve(strict=True)
         self.manifest = json.loads((self.workspace_source / "manifest.json").read_bytes())
         require(self.manifest["schema"] == "switchback.repository-snapshot.v1", "invalid source snapshot")
-        self.extra_backend_env = {"SWITCHBACK_CODEX_SUBSCRIPTION_ENABLED":"1", "SWITCHBACK_REPOSITORY_SNAPSHOT":"/opt/fixture"}
+        self.extra_backend_env.update({"SWITCHBACK_CODEX_SUBSCRIPTION_ENABLED":"1", "SWITCHBACK_REPOSITORY_SNAPSHOT":"/opt/fixture"})
         return super().setup()
 
     def cleanup(self):
@@ -51,10 +52,7 @@ class Run(h["Acceptance"]):
                     docker("rm", "-f", cid)
         super().cleanup()
 
-    def verify(self, schema, *, case=None, key=None, output=None, objects=None):
-        case = case or CASES[self.args.target]
-        key = key or self.args.target
-        output = output or self.path
+    def create_task(self, key, goal):
         opts = json.loads(self.request("/api/v1/tasks/create-options"))
         rev = "git-" + self.manifest["commit"]
         require(opts["workspace_revision_id"] == rev and [p["id"] for p in opts["agent_profiles"]] == [PROFILE],
@@ -62,13 +60,21 @@ class Run(h["Acceptance"]):
         req = {"schema_version":"gateway.direct_task_input.v1","idempotency_key":"native-"+key,
                "project_id":opts["project_id"],"workspace_id":opts["workspace_id"],"workspace_revision_id":rev,
                "target":{"kind":"workspace","ref":rev},"title":"Repository coding · "+key,
-               "goal":case["goal"],"constraints":["Keep the change scoped. Use local dependencies."],
+               "goal":goal,"constraints":["Keep the change scoped. Use local dependencies."],
                "acceptance_criteria":["Deliver a nonempty patch with passing regression tests."],"agent_profile_id":PROFILE,
                "acceptance_mode":"manual","user_visible_types":["report","patch"]}
         view = json.loads(self.request("/api/v1/tasks",req,expected=202))["view_ref"]
         require(re.fullmatch(r"/api/v1/views/task_summary/task-[a-z0-9]+",view),"unexpected task view")
         task = view.split("/")[-1]
         print(f"Task {task} created", flush=True)
+        return task, view
+
+    def verify(self, schema, *, case=None, key=None, output=None, objects=None):
+        case = case or CASES[self.args.target]
+        key = key or self.args.target
+        output = output or self.path
+        task, view = self.create_task(key, case["goal"])
+        rev = "git-" + self.manifest["commit"]
         def delivered():
             snap = self.task_projection(view)
             if snap:
