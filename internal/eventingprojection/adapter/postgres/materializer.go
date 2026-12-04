@@ -1368,13 +1368,13 @@ FROM worker_sessions WHERE worker_session_id=$1 AND tenant_id=$2 AND user_id=$3`
 		return nil, nil, nil, nil, fmt.Errorf("read WorkerSession detail: %w", err)
 	}
 
-	var runID, runStatus, profileID string
+	var runID, runStatus, profileID, runReason string
 	var runRevision uint64
 	var runStartedAt *time.Time
 	err = m.Pool.QueryRow(ctx, `
-SELECT worker_run_id,status,revision,agent_profile_id,COALESCE(started_at,created_at)
+SELECT worker_run_id,status,revision,agent_profile_id,COALESCE(started_at,created_at),COALESCE(terminal_reason,'')
 FROM worker_runs WHERE worker_session_id=$1 ORDER BY created_at DESC LIMIT 1`, sessionID).Scan(
-		&runID, &runStatus, &runRevision, &profileID, &runStartedAt)
+		&runID, &runStatus, &runRevision, &profileID, &runStartedAt, &runReason)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil, nil, fmt.Errorf("read latest WorkerRun: %w", err)
 	}
@@ -1505,6 +1505,15 @@ LIMIT 1`, sessionID).Scan(
 		if recoveryPhase == "exhausted" {
 			reason = "runtime_recovery_failed"
 			message = "Runtime recovery stopped after its single safe replacement attempt."
+		} else if runStatus == "failed" {
+			switch runReason {
+			case "subscription_login_required":
+				reason, message = runReason, "Sign in to this Codex account again before starting a new Task."
+			case "subscription_limit_reached":
+				reason, message = runReason, "Wait for this Codex account's usage limit to reset before starting a new Task."
+			case "subscription_connection_lost":
+				reason, message = runReason, "The Codex connection closed during the turn. Close this Worker Session after cancelling the Task, then start a new Task."
+			}
 		}
 		waiting = map[string]any{"reason": reason, "message": message,
 			"allowed_actions": []string{"reply", "cancel"}}

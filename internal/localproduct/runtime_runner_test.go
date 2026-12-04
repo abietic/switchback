@@ -327,10 +327,18 @@ func TestLocalScheduledDeadlineRequiresDurableSourceClaimHandler(
 }
 
 func TestNativeSubscriptionFailureReasons(t *testing.T) {
-	for code, reason := range map[string]string{"native_usageLimitExceeded": "subscription_limit_reached", "native_unauthorized": "subscription_login_required"} {
+	for code, reason := range map[string]string{
+		"native_usageLimitExceeded": "subscription_limit_reached",
+		"native_unauthorized":       "subscription_login_required",
+		"native_connection_lost":    "subscription_connection_lost",
+	} {
 		got, recovery, err := classifyAgentErrorTerminal(code, false)
 		if err != nil || recovery || got.reason != reason {
 			t.Fatalf("subscription failure %q: reason %q, recovery %t, err %v", code, got.reason, recovery, err)
+		}
+		session, run, turn := residentTargetsForTerminal(got)
+		if session != "waiting_user" || run != "failed" || turn != "failed" {
+			t.Fatalf("%s produced session %s, run %s and turn %s", code, session, run, turn)
 		}
 	}
 }

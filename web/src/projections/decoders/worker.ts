@@ -568,15 +568,21 @@ function parseWaitingUser(
   if (sessionStatus !== "waiting_user") throw new Error("Worker waiting-user state is invalid");
   const waiting = requireRecord(value, "Worker waiting-user state");
   const recoveryFailed = recovery?.phase === "exhausted";
-  const expectedReason = recoveryFailed ? "runtime_recovery_failed" : "worker_waiting_user";
-  const expectedMessage = recoveryFailed
-    ? "Runtime recovery stopped after its single safe replacement attempt."
-    : "Worker needs input before it can continue.";
+  const reason = requireString(waiting.reason, "Worker waiting-user reason");
+  const messages = new Map([
+    ["worker_waiting_user", "Worker needs input before it can continue."],
+    ["runtime_recovery_failed", "Runtime recovery stopped after its single safe replacement attempt."],
+    ["subscription_login_required", "Sign in to this Codex account again before starting a new Task."],
+    ["subscription_limit_reached", "Wait for this Codex account's usage limit to reset before starting a new Task."],
+    ["subscription_connection_lost", "The Codex connection closed during the turn. Close this Worker Session after cancelling the Task, then start a new Task."],
+  ]);
+  const expectedMessage = messages.get(reason);
   const actions = requireArray(waiting.allowed_actions, "Worker waiting-user actions").map((item) => (
     requireString(item, "Worker waiting-user action")
   ));
   if (
-    waiting.reason !== expectedReason
+    (reason === "runtime_recovery_failed") !== recoveryFailed
+    || expectedMessage === undefined
     || waiting.message !== expectedMessage
     || actions.length !== 2
     || actions[0] !== "reply"
@@ -584,7 +590,7 @@ function parseWaitingUser(
   ) {
     throw new Error("Worker waiting-user state is invalid");
   }
-  return { reason: expectedReason, message: expectedMessage, allowed_actions: actions };
+  return { reason, message: expectedMessage, allowed_actions: actions };
 }
 
 function validateTaskTuple(

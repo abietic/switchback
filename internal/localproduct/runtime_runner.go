@@ -238,6 +238,8 @@ func agentFailureReason(code string) string {
 	switch code {
 	case "native_usageLimitExceeded":
 		return "subscription_limit_reached"
+	case "native_connection_lost":
+		return "subscription_connection_lost"
 	case "native_unauthorized":
 		return "subscription_login_required"
 	default:

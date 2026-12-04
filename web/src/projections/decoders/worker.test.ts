@@ -411,6 +411,19 @@ describe("WorkerDetail production view contract", () => {
     })));
   });
 
+  it.each([
+    ["subscription_login_required", "Sign in to this Codex account again before starting a new Task."],
+    ["subscription_limit_reached", "Wait for this Codex account's usage limit to reset before starting a new Task."],
+    ["subscription_connection_lost", "The Codex connection closed during the turn. Close this Worker Session after cancelling the Task, then start a new Task."],
+  ])("recognizes the public recovery guidance for %s", (reason, message) => {
+    const snapshot = (text: string) => workerData({
+      status: "waiting_user", status_tone: "waiting",
+      waiting_user: { reason, message: text, allowed_actions: ["reply", "cancel"] },
+    });
+    expect(() => decodeSnapshot(snapshot(message))).not.toThrow();
+    expectMalformed(() => decodeSnapshot(snapshot("unfiltered provider diagnostic")));
+  });
+
   it("validates waiting-user authority against Session and recovery state", () => {
     const waiting = {
       reason: "worker_waiting_user",

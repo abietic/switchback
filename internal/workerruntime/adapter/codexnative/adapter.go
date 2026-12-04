@@ -176,6 +176,9 @@ func (a *Adapter) consume(ctx context.Context, c *channel, r application.AgentPr
 		}
 		if e.Kind == "error" {
 			code = "native_service_unavailable"
+			if nativeTurn != "" && e.Error == "native_connection_lost" {
+				code = "native_connection_lost"
+			}
 			break
 		}
 		if e.Kind == "started" && nativeTurn == "" {
