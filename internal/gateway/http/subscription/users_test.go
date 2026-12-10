@@ -1,4 +1,4 @@
-package localproduct
+package subscription
 
 import (
 	"crypto/sha256"
@@ -13,12 +13,12 @@ import (
 
 func TestSubscriptionSubjectsAreBoundAtHTTPSIngress(t *testing.T) {
 	first, second := strings.Repeat("a", 43), strings.Repeat("b", 43)
-	cfg := Config{SubscriptionUsers: &SubscriptionUsers{digests: map[string][32]byte{"alice": sha256.Sum256([]byte(first)), "bob": sha256.Sum256([]byte(second))}}}
+	users := &Users{digests: map[string][32]byte{"alice": sha256.Sum256([]byte(first)), "bob": sha256.Sum256([]byte(second))}}
 	handlers := map[string]http.Handler{}
 	for _, actor := range []string{"alice", "bob"} {
 		handlers[actor] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, actor) })
 	}
-	api := (&App{configuration: cfg}).subscriptionHTTP(handlers)
+	api := users.Handler(handlers, func(http.ResponseWriter, *http.Request, string) { t.Fatal("unexpected close") })
 	for _, tc := range []struct {
 		scheme, actor, password, method, path, origin string
 		status                                        int
@@ -67,7 +67,7 @@ func TestSubscriptionEnrollmentRequiresUniqueIdentitiesAndWorkspace(t *testing.T
 		if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := loadSubscriptionUsers(path, "tenant", "workspace")
+		_, err := LoadUsers(path, "tenant", "workspace")
 		if (err == nil) != tc.ok {
 			t.Fatalf("workspace %s: error %v", tc.workspace, err)
 		}

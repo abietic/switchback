@@ -131,7 +131,7 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 		handlers[actor] = handler
 	}
 	if configuration.SubscriptionUsers != nil {
-		app.handler = app.subscriptionHTTP(handlers)
+		app.handler = configuration.SubscriptionUsers.Handler(handlers, app.closeSubscriptionSession)
 	} else {
 		app.handler = handlers[configuration.Profile.ActorUserID]
 	}

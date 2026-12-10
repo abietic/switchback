@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/abietic/switchback/internal/gateway/http/subscription"
 	"github.com/abietic/switchback/internal/platform/config"
 )
 
@@ -42,7 +43,7 @@ type Config struct {
 	ArgusReviewConfig        string
 	FirstReportEngineID      string
 	CodexSubscriptionEnabled bool
-	SubscriptionUsers        *SubscriptionUsers
+	SubscriptionUsers        *subscription.Users
 	SubscriptionTLSCert      string
 	SubscriptionTLSKey       string
 	YHCAgentProfileEnabled   bool
@@ -139,7 +140,7 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 		return Config{}, err
 	}
 	if file, present := lookup("SWITCHBACK_SUBSCRIPTION_USERS_FILE"); present {
-		result.SubscriptionUsers, err = loadSubscriptionUsers(file, result.Profile.TenantID, result.WorkspaceID)
+		result.SubscriptionUsers, err = subscription.LoadUsers(file, result.Profile.TenantID, result.WorkspaceID)
 		if err != nil {
 			return Config{}, err
 		}
