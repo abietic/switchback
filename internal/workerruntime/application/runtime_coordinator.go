@@ -3,6 +3,8 @@ package application
 import (
 	"context"
 	"fmt"
+
+	"github.com/abietic/switchback/internal/platform/config"
 )
 
 type RuntimePreparationRequest struct {
@@ -74,6 +76,9 @@ func validateProvisionIdentity(
 		request.RuntimeInstanceID != ownership.RuntimeInstanceID ||
 		request.Generation != ownership.RuntimeGeneration {
 		return fmt.Errorf("prepared Runtime identity does not match committed ownership")
+	}
+	if request.AgentProfile.ID == config.CodexSubscriptionV1 && (request.SubscriptionTenant != command.TenantID || request.SubscriptionActor != command.UserID) {
+		return fmt.Errorf("prepared subscription owner does not match dispatch")
 	}
 	if request.NetworkProfile.ID != command.NetworkPolicyID ||
 		request.NetworkProfile.Revision != command.NetworkPolicyRevision ||

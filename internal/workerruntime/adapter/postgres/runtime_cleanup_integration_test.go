@@ -121,7 +121,8 @@ WHERE scheduled_command_id=$1`, failed.Reconciliation.ScheduledCommandID).Scan(
 		Confirmed: true, ContainerRef: "switchback-runtime-runtime-cleanup",
 		SecretVolumeRef: "switchback-runtime-secrets-runtime-cleanup-g1", ObservedAt: now.Add(2 * time.Minute),
 	}
-	service.Now = func() time.Time { return now.Add(3 * time.Minute) }
+	// The engine wall clock can step backwards between creation and reconciliation.
+	service.Now = func() time.Time { return now.Add(-time.Second) }
 	fenceFailed, err := service.Reconcile(ctx, failed.Reconciliation)
 	if err != nil {
 		t.Fatal(err)

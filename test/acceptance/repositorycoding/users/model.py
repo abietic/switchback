@@ -1,0 +1,54 @@
+"""Offline Responses service. The request's bearer, never the Worker name, identifies the account."""
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        if self.path != "/v1/responses":
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", 0))
+        if not 0 < length <= 4 << 20:
+            self.send_error(400)
+            return
+        payload = self.rfile.read(length)
+        token = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        actor = self.server.accounts.get(hashlib.sha256(token.encode()).hexdigest())
+        cases = set(re.findall(rb"SBCASE_([a-z]+[0-9]+)", payload))
+        case = cases.pop().decode() if len(cases) == 1 else ""
+        if not actor or self.server.expected.get(case) != actor:
+            print(json.dumps({"event": "rejected", "case": case}), flush=True)
+            self.send_error(401)
+            return
+        print(json.dumps({"event": "authorized", "actor": actor, "case": case}), flush=True)
+        if any(item.get("type") == "function_call_output" for item in json.loads(payload)["input"]):
+            item = {"type": "message", "id": "msg", "role": "assistant", "content": [
+                {"type": "output_text", "text": "Wrote and checked proof.txt."}]}
+        else:
+            item = {"type": "function_call", "call_id": "call_edit", "name": "exec_command",
+                    "arguments": json.dumps({"cmd": f"echo {case} > proof.txt && cat proof.txt"})}
+        response = {"id": "resp-" + case}
+        frames = [{"type": "response.created", "response": response},
+                  {"type": "response.output_item.done", "item": item},
+                  {"type": "response.completed", "response": response}]
+        body = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+if __name__ == "__main__":
+    config = json.loads(Path("/fixture/accounts.json").read_bytes())
+    with ThreadingHTTPServer(("0.0.0.0", 8081), Model) as server:
+        server.accounts = config["accounts"]
+        server.expected = config["expected"]
+        server.serve_forever()

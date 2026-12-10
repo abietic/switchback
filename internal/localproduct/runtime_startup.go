@@ -683,13 +683,13 @@ LEFT JOIN runtime_first_heartbeat_watchdogs watchdog
  AND watchdog.worker_session_id=runtime.worker_session_id
  AND watchdog.runtime_generation=runtime.generation
  AND watchdog.channel_epoch=runtime.control_channel_epoch
-WHERE session.tenant_id=$1 AND session.user_id=$2
+WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
   AND session.status IN ('interactive','running','waiting_user','idle')
   AND runtime.status IN ('active','suspect')
   AND runtime.container_id IS NOT NULL
 ORDER BY session.updated_at,session.worker_session_id`,
 		runner.configuration.Profile.TenantID,
-		runner.configuration.Profile.ActorUserID,
+		runner.configuration.actorIDs(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query startup Runtime restore candidates: %w", err)

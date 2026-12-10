@@ -98,21 +98,7 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	if err != nil {
 		return nil, err
 	}
-	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
-		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: configuration.Profile.ActorUserID},
-		Commands:      commands,
-		Assistant:     commands,
-		CreateOptions: commands.TaskCreateOptions,
-		DeliveryReview: gatewayhttp.DeliveryReviewOptions{
-			Store: taskpostgres.NewDeliveryStore(pool), WorkspaceID: configuration.WorkspaceID,
-			TokenSHA256: configuration.ReviewTokenSHA256,
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
 	projectionStore := projectionpostgres.NewStore(pool)
-	viewer := projectionapp.Viewer{TenantID: configuration.Profile.TenantID, UserID: configuration.Profile.ActorUserID}
 	views, err := projectionapp.NewViewContinuityReader(
 		projectionStore,
 		projectionapp.ViewContinuityReaderOptions{Now: now, ReplayLimit: 128},
@@ -126,40 +112,29 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	if err != nil {
 		return nil, err
 	}
-	stream, err := frontiersse.NewHandler(frontiersse.Options{
-		Viewer: viewer, Views: views,
-		Transient: transientDisplay,
-	})
-	if err != nil {
-		return nil, err
-	}
-	frontier, err := frontierhttp.NewHandler(frontierhttp.Options{
-		Viewer: viewer, Views: views,
-		Streams: stream, Timeline: projectionStore,
-		Diagnostics: projectionStore, WorkspaceID: configuration.WorkspaceID,
-		GrafanaBrowserBaseURL:  configuration.GrafanaBrowserBaseURL,
-		LangfuseBrowserBaseURL: configuration.LangfuseBrowserBaseURL,
-		LangfuseProjectID:      configuration.LangfuseProjectID,
-	})
-	if err != nil {
-		return nil, err
-	}
 	materializer := projectionpostgres.Materializer{
 		Pool: pool, Projector: projectionapp.Projector{Store: projectionStore}, Objects: objects,
-		Views: views, UserID: configuration.Profile.ActorUserID, Now: now,
+		Views: views, ScopedUsers: configuration.SubscriptionUsers != nil, UserID: configuration.Profile.ActorUserID, Now: now,
 	}
-	artifactContent, err := artifacthttp.NewContentHandler(artifacthttp.FixedViewer{
-		TenantID: configuration.Profile.TenantID, UserID: configuration.Profile.ActorUserID,
-	}, artifactpostgres.ContentReader{Pool: pool}, objects)
-	if err != nil {
-		return nil, err
+	app := &App{configuration: configuration, pool: pool, telemetry: newTelemetryRunner(configuration)}
+	handlers := make(map[string]http.Handler)
+	for _, actor := range configuration.actorIDs() {
+		userViews := materializer
+		userViews.UserID = actor
+		if err := userViews.Bootstrap(ctx, configuration.Profile.TenantID); err != nil {
+			return nil, err
+		}
+		handler, err := actorHTTP(configuration, projectionStore, pool, commands, objects, views, transientDisplay, actor)
+		if err != nil {
+			return nil, err
+		}
+		handlers[actor] = handler
 	}
-	if err := materializer.Bootstrap(ctx, configuration.Profile.TenantID); err != nil {
-		return nil, fmt.Errorf("bootstrap Frontier Task index: %w", err)
+	if configuration.SubscriptionUsers != nil {
+		app.handler = app.subscriptionHTTP(handlers)
+	} else {
+		app.handler = handlers[configuration.Profile.ActorUserID]
 	}
-	app := &App{configuration: configuration, pool: pool,
-		telemetry: newTelemetryRunner(configuration),
-		handler:   productHandler{gateway: gateway, frontier: frontier, artifactContent: artifactContent}}
 	app.outbox = platformpostgres.OutboxDispatcher{
 		Pool:       pool,
 		Publisher:  materializer,
@@ -187,6 +162,48 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	app.fragmentHistory = artifactpostgres.NewFragmentHistoryStore(pool, configuration.Profile.TenantID, configuration.Profile.ActorUserID, objects, app.runtime)
 	app.fragmentCoverage = artifactpostgres.NewFragmentCoverageStore(pool, configuration.Profile.TenantID, configuration.Profile.ActorUserID)
 	return app, nil
+}
+
+func actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, pool *pgxpool.Pool, commands *gatewaypostgres.CommandService, objects *artifactlocal.ObjectStore, views *projectionapp.ViewContinuityReader, transientDisplay *projectionapp.TransientBroker, actor string) (http.Handler, error) {
+	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
+		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: actor},
+		Commands:      commands,
+		Assistant:     commands,
+		CreateOptions: commands.TaskCreateOptions,
+		DeliveryReview: gatewayhttp.DeliveryReviewOptions{
+			Store: taskpostgres.NewDeliveryStore(pool), WorkspaceID: configuration.WorkspaceID,
+			TokenSHA256: configuration.ReviewTokenSHA256,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	viewer := projectionapp.Viewer{TenantID: configuration.Profile.TenantID, UserID: actor}
+	stream, err := frontiersse.NewHandler(frontiersse.Options{
+		Viewer: viewer, Views: views,
+		Transient: transientDisplay,
+	})
+	if err != nil {
+		return nil, err
+	}
+	frontier, err := frontierhttp.NewHandler(frontierhttp.Options{
+		Viewer: viewer, Views: views,
+		Streams: stream, Timeline: projectionStore,
+		Diagnostics: projectionStore, WorkspaceID: configuration.WorkspaceID,
+		GrafanaBrowserBaseURL:  configuration.GrafanaBrowserBaseURL,
+		LangfuseBrowserBaseURL: configuration.LangfuseBrowserBaseURL,
+		LangfuseProjectID:      configuration.LangfuseProjectID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	artifactContent, err := artifacthttp.NewContentHandler(artifacthttp.FixedViewer{
+		TenantID: configuration.Profile.TenantID, UserID: actor,
+	}, artifactpostgres.ContentReader{Pool: pool}, objects)
+	if err != nil {
+		return nil, err
+	}
+	return productHandler{gateway: gateway, frontier: frontier, artifactContent: artifactContent}, nil
 }
 
 func (app *App) Handler() http.Handler { return app.handler }

@@ -34,6 +34,7 @@ type OpenRuntimeRecoveryRecord struct {
 }
 
 type RuntimeRecoveryState struct {
+	UserID                       string
 	IncidentID                   string
 	TenantID                     string
 	WorkerSessionID              string

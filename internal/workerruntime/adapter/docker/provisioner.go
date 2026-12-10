@@ -72,7 +72,6 @@ type HostPathRequirement struct {
 
 type Options struct {
 	SubscriptionEnabled bool
-	TenantID, ActorID   string
 	Image               string
 	Network             string
 	EngineDataRoot      string

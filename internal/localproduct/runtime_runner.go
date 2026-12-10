@@ -303,10 +303,10 @@ func newRuntimeRunner(
 	provisioner, err := dockeradapter.NewProvisioner(engine, dockeradapter.Options{
 		Image: configuration.WorkerImage, Network: configuration.WorkerNetwork,
 		EngineDataRoot:      configuration.EngineDataRoot,
-		SubscriptionEnabled: configuration.CodexSubscriptionEnabled, TenantID: configuration.Profile.TenantID, ActorID: configuration.Profile.ActorUserID,
-		BackendGRPCTarget:  configuration.BackendGRPCTarget,
-		BackendHTTPBaseURL: configuration.BackendHTTPBaseURL,
-		HostPathVerifier:   verifier,
+		SubscriptionEnabled: configuration.CodexSubscriptionEnabled,
+		BackendGRPCTarget:   configuration.BackendGRPCTarget,
+		BackendHTTPBaseURL:  configuration.BackendHTTPBaseURL,
+		HostPathVerifier:    verifier,
 	})
 	if err != nil {
 		engine.Close()
@@ -798,12 +798,12 @@ SELECT session.worker_session_id,runtime.runtime_instance_id,
        runtime.generation,runtime.control_channel_epoch
 FROM worker_sessions session
 JOIN runtime_instances runtime ON runtime.runtime_instance_id=session.active_runtime_instance_id
-WHERE session.tenant_id=$1 AND session.user_id=$2
+WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
   AND session.status IN ('interactive','running','waiting_user','idle')
   AND runtime.status IN ('starting','active','suspect')
 ORDER BY session.updated_at,session.worker_session_id`,
 		runner.configuration.Profile.TenantID,
-		runner.configuration.Profile.ActorUserID,
+		runner.configuration.actorIDs(),
 	)
 	if err != nil {
 		return err
@@ -1028,7 +1028,7 @@ func (runner *runtimeRunner) cleanupTerminalRuntime(ctx context.Context) error {
        COALESCE(runtime.container_id,''),session.session_revision,runtime.revision,runtime.generation
 FROM worker_sessions session
 JOIN runtime_instances runtime ON runtime.runtime_instance_id=session.active_runtime_instance_id
-WHERE session.tenant_id=$1 AND session.user_id=$2
+WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
   AND (session.status IN ('closed','expired') OR
     (session.status='lost' AND runtime.status='lost'
       AND runtime.loss_diagnostic->>'idempotency_key' IN (
@@ -1055,7 +1055,7 @@ WHERE session.tenant_id=$1 AND session.user_id=$2
               AND incident.failed_channel_epoch=runtime.control_channel_epoch)))))
   AND runtime.status IN ('starting','active','lost')
 ORDER BY session.updated_at,session.worker_session_id LIMIT 1`, runner.configuration.Profile.TenantID,
-		runner.configuration.Profile.ActorUserID).Scan(
+		runner.configuration.actorIDs()).Scan(
 		&sessionID, &runtimeID, &containerID, &sessionRevision, &runtimeRevision, &generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -1085,20 +1085,20 @@ func (runner *runtimeRunner) startNextQueuedTask(ctx context.Context) error {
 	if runner.configuration.repositoryDigest != "" {
 		revisionFilter = runner.configuration.WorkspaceRevisionID
 	}
-	var taskID, allocationRequestID, sessionID string
+	var taskID, allocationRequestID, sessionID, actorID string
 	var taskRevision, sessionRevision uint64
 	err := runner.pool.QueryRow(ctx, `
-SELECT task.task_id,task.revision,allocation.allocation_request_id,
+SELECT task.task_id,task.initiator_user_id,task.revision,allocation.allocation_request_id,
        COALESCE(task.worker_session_id,''),COALESCE(session.session_revision,0)
 FROM tasks task
 JOIN session_allocation_requests allocation
   ON allocation.request_kind='task' AND allocation.owner_id=task.task_id
 LEFT JOIN worker_sessions session ON session.worker_session_id=task.worker_session_id
-WHERE task.tenant_id=$1 AND task.initiator_user_id=$2 AND task.status='queued'
+WHERE task.tenant_id=$1 AND task.initiator_user_id=ANY($2::text[]) AND task.status='queued'
 	AND ($3 = '' OR (task.workspace_revision_id=$3 AND task.workspace_id=$4))
 ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.TenantID,
-		runner.configuration.Profile.ActorUserID, revisionFilter, runner.configuration.WorkspaceID).Scan(
-		&taskID, &taskRevision, &allocationRequestID, &sessionID, &sessionRevision)
+		runner.configuration.actorIDs(), revisionFilter, runner.configuration.WorkspaceID).Scan(
+		&taskID, &actorID, &taskRevision, &allocationRequestID, &sessionID, &sessionRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -1121,7 +1121,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	if sessionID == "" {
 		allocated, err := runner.allocator.Execute(ctx, workerapp.AllocateWorkerSessionCommand{
 			TenantID:            runner.configuration.Profile.TenantID,
-			UserID:              runner.configuration.Profile.ActorUserID,
+			UserID:              actorID,
 			AllocationRequestID: allocationRequestID,
 		})
 		if err != nil {
@@ -1131,7 +1131,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 		sessionRevision = 1
 		enqueued, err := runner.dispatch.EnqueueTask(ctx, taskapp.EnqueueTaskCommand{
 			TenantID: runner.configuration.Profile.TenantID,
-			UserID:   runner.configuration.Profile.ActorUserID, TaskID: taskID,
+			UserID:   actorID, TaskID: taskID,
 			WorkerSessionID: sessionID, ExpectedTaskRevision: taskRevision,
 			ExpectedSessionRevision: sessionRevision,
 			IdempotencyKey:          "local-enqueue/" + taskID,
@@ -1148,7 +1148,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	}
 	permit, err := runner.dispatch.IssueTaskPermit(ctx, taskapp.IssueTaskPermitCommand{
 		TenantID: runner.configuration.Profile.TenantID,
-		UserID:   runner.configuration.Profile.ActorUserID, WorkerSessionID: sessionID,
+		UserID:   actorID, WorkerSessionID: sessionID,
 		RuntimeGeneration: 1, CapacityAdmissionRef: capacityRef, FirstReportCapacity: capacityEvidence,
 		IdempotencyKey: "local-dispatch/" + taskID,
 	})
@@ -1186,7 +1186,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	prompt, _ := json.Marshal(map[string]string{"text": taskPrompt(spec)})
 	started, err := runner.starts.Start(ctx, workerapp.StartRuntimeCommand{Run: workerapp.StartWorkerRunCommand{
 		TenantID: runner.configuration.Profile.TenantID,
-		UserID:   runner.configuration.Profile.ActorUserID, WorkerSessionID: sessionID,
+		UserID:   actorID, WorkerSessionID: sessionID,
 		TaskID: taskID, PermitID: permit.PermitID,
 		ExpectedSessionRevision: permit.ExpectedSessionRevision, RuntimeGeneration: 1,
 		TriggerType: "task_initial", StartSnapshot: snapshot,
@@ -1762,7 +1762,11 @@ func (runner *runtimeRunner) publishDisplayCheckpoint(
 	active *activeDisplayStream,
 	checkpoint projectionapp.DisplayCheckpoint,
 ) bool {
-	if err := runner.display.PublishDisplayCheckpoint(ctx, checkpoint); err != nil {
+	display := runner.display
+	if display.ScopedUsers && runner.configuration.allowsActor(checkpoint.UserID) {
+		display.UserID = checkpoint.UserID
+	}
+	if err := display.PublishDisplayCheckpoint(ctx, checkpoint); err != nil {
 		slog.Error("publish durable Display checkpoint",
 			"display_stream_id", checkpoint.DisplayStreamID,
 			"checkpoint_version", checkpoint.CheckpointVersion,
@@ -1877,9 +1881,9 @@ JOIN worker_sessions session ON session.worker_session_id=turn.worker_session_id
 JOIN runtime_instances runtime ON runtime.runtime_instance_id=session.active_runtime_instance_id
 LEFT JOIN tasks task ON task.task_id=run.task_id
 WHERE turn.status='delivered' AND run.status='running' AND session.status='running'
-  AND runtime.status='active' AND session.tenant_id=$1 AND session.user_id=$2
+  AND runtime.status='active' AND session.tenant_id=$1 AND session.user_id=ANY($2::text[])
 ORDER BY turn.created_at,turn.agent_turn_id LIMIT 1`, runner.configuration.Profile.TenantID,
-		runner.configuration.Profile.ActorUserID).Scan(
+		runner.configuration.actorIDs()).Scan(
 		&turn.TenantID, &turn.UserID, &turn.WorkspaceID, &turn.TaskID, &turn.TaskRevision,
 		&turn.WorkerSessionID, &turn.SessionRevision, &turn.WorkerRunID, &turn.RunRevision,
 		&turn.AgentTurnID, &turn.TurnRevision, &turn.AgentSessionID, &turn.RuntimeInstanceID,
@@ -2022,9 +2026,9 @@ JOIN LATERAL (
   SELECT agent_turn_id,revision FROM agent_turns
   WHERE worker_run_id=run.worker_run_id ORDER BY created_at DESC,agent_turn_id DESC LIMIT 1
 ) turn ON true
-WHERE session.tenant_id=$1 AND session.user_id=$2
+WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
   AND runtime.status IN ('starting','active','suspect','unhealthy','draining')`,
-		runner.configuration.Profile.TenantID, runner.configuration.Profile.ActorUserID)
+		runner.configuration.Profile.TenantID, runner.configuration.actorIDs())
 	if err != nil {
 		return err
 	}

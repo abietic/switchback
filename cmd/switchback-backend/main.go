@@ -54,7 +54,12 @@ func main() {
 	go shutdownOnCancel(ctx, server)
 
 	slog.Info("switchback backend listening", "address", configuration.Profile.WebAddress, "profile", configuration.Profile.Name)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if configuration.SubscriptionUsers != nil {
+		err = server.ListenAndServeTLS(configuration.SubscriptionTLSCert, configuration.SubscriptionTLSKey)
+	} else {
+		err = server.ListenAndServe()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("switchback backend stopped", "error", err)
 		os.Exit(1)
 	}

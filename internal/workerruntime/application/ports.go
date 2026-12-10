@@ -15,16 +15,17 @@ type Clock interface {
 }
 
 type RuntimeProvisionRequest struct {
-	WorkerSessionID          string
-	WorkerRunID              string
-	RuntimeInstanceID        string
-	Generation               uint64
-	ResourceProfile          ProfileRef
-	AgentProfile             ProfileRef
-	NetworkProfile           ProfileRef
-	NetworkEnforcementStatus string
-	Storage                  SessionStorage
-	Secrets                  RuntimeSecretResources
+	SubscriptionTenant, SubscriptionActor string
+	WorkerSessionID                       string
+	WorkerRunID                           string
+	RuntimeInstanceID                     string
+	Generation                            uint64
+	ResourceProfile                       ProfileRef
+	AgentProfile                          ProfileRef
+	NetworkProfile                        ProfileRef
+	NetworkEnforcementStatus              string
+	Storage                               SessionStorage
+	Secrets                               RuntimeSecretResources
 }
 
 type ProfileRef struct {
