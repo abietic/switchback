@@ -25,6 +25,11 @@ async function main() {
         await panel.waitFor({state:"visible",timeout:15000});
         if (await panel.locator(".stage-copy").innerText() !== msg.hint) throw new Error("Incorrect recovery prompt");
         await panel.screenshot({path:screenshot});
+        if (msg.manage_account) {
+          await page.getByRole("link",{name:"管理我的 Codex 订阅"}).click();
+          await page.getByRole("button",{name:"重新登录"}).click();
+          await page.getByRole("link",{name:"打开 Codex 授权页"}).waitFor({timeout:30000});
+        }
       } else if (await page.getByText(msg.hint, {exact:true}).isVisible()) {
         throw new Error("Healthy context displays peer recovery prompt");
       }

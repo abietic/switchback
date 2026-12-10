@@ -1,0 +1,10 @@
+# Apply with the enrolled multi-user overlay on the same Engine as the account helpers.
+services:
+  switchback-backend:
+    volumes:
+      - type: bind
+        source: ${SWITCHBACK_ACCOUNT_CONTROL_ROOT:?set the private Engine control directory}
+        target: /run/sb-accounts
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,3 +1,4 @@
+import { SubscriptionPage } from "../features/subscription/SubscriptionPage";
 import { useEffect, useRef, useState } from "react";
 import {
   createBrowserRouter,
@@ -44,6 +45,7 @@ import { useFrontierView } from "../state/useFrontierView";
 import { isSwitchbackRouteHandle, type SwitchbackRouteHandle } from "./routeHandles";
 
 const handles = {
+  subscription: { shellMode: "overview", title: "订阅连接" },
   home: { shellMode: "overview", title: "工作台" },
   tasks: { shellMode: "overview", title: "任务交付" },
   assistantStart: { shellMode: "overview", title: "Assistant" },
@@ -73,6 +75,7 @@ export const appRoutes: RouteObject[] = [{
   element: <ProductShell />,
   children: [
     { index: true, element: <HomePage />, handle: handles.home },
+    { path: "subscription", element: <SubscriptionPage />, handle: handles.subscription },
     { path: "tasks", element: <TaskRoute />, handle: handles.tasks },
     { path: "assistant", element: <AssistantStartRoute />, handle: handles.assistantStart },
     { path: "assistant/:conversationId", element: <AssistantRoute />, handle: handles.assistant },

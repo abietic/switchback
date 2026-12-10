@@ -35,7 +35,7 @@ class Engine:
             return [*self.ssh, "--", self.host, shlex.join(["sudo", "-n", *args])]
         return ([] if os.geteuid() == 0 else ["sudo", "-n"]) + list(args)
 
-    def stage(self, config, *, users=False, dual=False):
+    def stage(self, config, *, users=False, dual=False, rollout=False, account_ui=False):
         parent = Path(config.get("state_root", "/var/tmp"))
         if not parent.is_absolute():
             raise ValueError("state_root must be absolute on the Engine host")
@@ -52,6 +52,10 @@ class Engine:
             paths += [SUITE / "users/exercise_users.py", SUITE / "users/model.py", Path("deploy/local/nginx.subscription-users.conf")]
         if dual:
             paths += [SUITE / "users/dual.py", SUITE / "users/Dockerfile", SUITE / "users/fixture_codex.sh"]
+        if rollout:
+            paths.append(SUITE / "users/rollout.py")
+        if account_ui:
+            paths.extend([SUITE / "users/connected.py", SUITE / "users/device_issuer.py", SUITE / "users/device_rpc_fixture.py"])
         receipts = [*paths, Path("scripts/run-subscription-fault-acceptance")]
         if dual:
             receipts.append(SUITE / "users/browser.cjs")
@@ -63,13 +67,15 @@ class Engine:
             for path in paths:
                 tar.add(ROOT / path, arcname="checkout/" + str(path), recursive=False)
             opts = {k: config[k] for k in ("engine_id", "web_image", "backend_image", "worker_image", "postgres_image")}
+            if rollout:
+                opts["previous_backend_image"] = config["previous_backend_image"]
             raw = json.dumps(opts).encode()
             member = tarfile.TarInfo("config.json")
             member.size, member.mode = len(raw), 0o600
             tar.addfile(member, io.BytesIO(raw))
         subprocess.run(self.command("tar", "-xz", "-C", stage), input=data.getvalue(), timeout=60, check=True)
         print(f"Private Engine evidence under {stage}", flush=True)
-        return self.command("python3", "-Bu", str(Path(stage) / "checkout" / SUITE / ("users/dual.py" if dual else "users/exercise_users.py" if users else "faults/exercise.py")),
+        return self.command("python3", "-Bu", str(Path(stage) / "checkout" / SUITE / ("users/connected.py" if account_ui else "users/rollout.py" if rollout else "users/dual.py" if dual else "users/exercise_users.py" if users else "faults/exercise.py")),
                             str(Path(stage) / "config.json"))
 
     @contextmanager
@@ -144,9 +150,10 @@ def run(config, output):
     print(f"PASS: 3 faults, 7 settled Tasks, 4 historical patches. Evidence: {output}")
 
 
-def run_users(config, output, dual=False):
+def run_users(config, output, dual=False, rollout=False, account_ui=False):
     engine = Engine(config)
-    command = engine.stage(config, users=True, dual=dual)
+    command = engine.stage(config, users=True, dual=dual, rollout=rollout, account_ui=account_ui)
+    modes = ["expired"] if account_ui else ["expired", "quota"]
     verified_modes = []
     summary = None
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
@@ -155,7 +162,7 @@ def run_users(config, output, dual=False):
                 msg = json.loads(line)
                 if dual and msg.get("event") == "pages":
                     mode = msg["mode"]
-                    if mode != {0:"expired",1:"quota"}.get(len(verified_modes)) or not re.fullmatch(r"worker-session-[a-z0-9]+", msg["session"]):
+                    if (len(verified_modes) >= len(modes) or mode != modes[len(verified_modes)]) or not re.fullmatch(r"worker-session-[a-z0-9]+", msg["session"]):
                         raise RuntimeError("invalid browser check")
                     with engine.browser_origin(msg["ip"]) as origin:
                         subprocess.run(["node", str(ROOT / SUITE / "users/browser.cjs"),
@@ -170,13 +177,13 @@ def run_users(config, output, dual=False):
                 summary = msg
             else:
                 print(line, end="", flush=True)
-        if child.wait() or summary is None or (dual and verified_modes != ["expired", "quota"]):
+        if child.wait() or summary is None or (dual and verified_modes != modes):
             raise RuntimeError("multi-user acceptance incomplete")
     if dual:
         summary["verified_page_pairs"] = verified_modes
     summary["harness_files_sha256"] = engine.inputs
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    case = "concurrent 401/429 isolation" if dual else "sequential users and Backend restart"
+    case = "owner subscription reauthorization" if account_ui else "single to dual upgrade and rollback" if rollout else "concurrent 401/429 isolation" if dual else "sequential users and Backend restart"
     print(f"PASS: {case}; historical patches verified. Evidence: {output}")
 
 
@@ -187,16 +194,18 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dual", action="store_true", help="verify overlapping subscription Tasks and fault isolation")
     mode.add_argument("--users", action="store_true", help="verify two disposable users across a Backend restart")
+    mode.add_argument("--rollout", action="store_true", help="upgrade the previous single-slot Backend and roll back with preserved history")
+    mode.add_argument("--account-ui", action="store_true", help="reauthorize one disposable account while the other completes two Tasks")
     args = parser.parse_args()
     config = json.loads(args.config.read_bytes())
-    if not args.users and not (ROOT / "web/node_modules/playwright").is_dir():
+    if not (args.users or args.rollout) and not (ROOT / "web/node_modules/playwright").is_dir():
         parser.error("install the checkout's web dependencies and Playwright Chromium first")
     os.umask(0o077)
     args.output_parent.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="subscription-faults-", dir=args.output_parent.resolve()))
     print(f"Local evidence: {output}", flush=True)
-    if args.users or args.dual:
-        run_users(config, output, dual=args.dual)
+    if args.users or args.dual or args.rollout or args.account_ui:
+        run_users(config, output, dual=args.dual or args.account_ui, rollout=args.rollout, account_ui=args.account_ui)
     else:
         run(config, output)
 

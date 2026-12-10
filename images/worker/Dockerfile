@@ -43,7 +43,7 @@ RUN mkdir -p /workspace /var/lib/switchback/agent-state /var/lib/switchback/trac
     && chmod 0755 /usr/local/bin/worker-shim \
     && test "$(/opt/switchback/node_modules/.bin/codex-acp --version | awk '{print $NF}')" = '1.1.2' \
     && /usr/local/bin/worker-shim --build-info | grep -F '"litellm_version":"1.93.0"'
-COPY --chmod=0444 scripts/codex_account.py images/worker/native/holder.py /opt/switchback/native/
+COPY --chmod=0444 scripts/codex_account.py images/worker/native/holder.py images/worker/native/account_service.py /opt/switchback/native/
 RUN chmod 0755 /opt/switchback/native
 ENV PATH="/usr/local/go/bin:/opt/switchback/node_modules/.bin:/usr/local/bin:/usr/bin:/bin"
 WORKDIR /workspace
