@@ -1,3 +1,4 @@
+import { SubscriptionLink } from "../subscription/SubscriptionPage";
 import { ChevronRight, Clock3, GitBranch, HardDrive, MessageSquare, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskIndexData, TaskListItem } from "../../api/contracts";
@@ -175,6 +176,7 @@ function CreateTaskForm({
     <label>Agent<select disabled={editingDisabled || !optionsReady} value={profile} onChange={(event) => setProfile(event.target.value)}>
       {options?.agent_profiles.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
     </select></label>
+    {profile === "codex-native-subscription-v1" && <SubscriptionLink />}
     <footer>
       <span role="status">{feedback ?? (!enabled ? "Task creation is suspended until the projection is live."
         : optionsUnavailable ? "Task creation options are unavailable."

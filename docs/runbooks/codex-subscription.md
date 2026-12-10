@@ -155,3 +155,20 @@ pair history
 ```
 
 旧版先为两人各交付一份补丁。排空后应用迁移，等待两人的模型请求同时到达，再依次放行并验收两单。降级在同一事务中恢复唯一键并删除 000031 的迁移记录。旧版再次为两人各接一单。回执记录三次 schema 检查、两个并发槽位、六份补丁摘要、属主和最终预留数。
+
+### 用户自助连接 Codex
+
+在专用 Linux Engine 上创建仅 root 可访问的持久控制目录，设置 `SWITCHBACK_ACCOUNT_CONTROL_ROOT` 指向它。为每个已登记的订阅用户运行一次下列命令。服务容器需要可达 Codex 的网络。使用已构建且包含 `account_service.py` 的受信任 Worker 镜像 ID。
+
+```sh
+sudo python3 scripts/serve_subscription_account.py \
+  --engine-id "$ENGINE_ID" --image "$WORKER_IMAGE_ID" \
+  --tenant "$TENANT" --actor "$ACTOR" --users-file "$SWITCHBACK_ENROLLMENT_DIR/users.json" \
+  --control-root "$SWITCHBACK_ACCOUNT_CONTROL_ROOT"
+```
+
+在多用户 Compose 命令上追加 `-f deploy/local/compose.subscription-account-ui.yaml`，启动同版本 Backend 和 Web。每名用户用自己的平台身份打开私有 HTTPS 站点的 `/subscription`，或从新建 Codex Task 的表单进入。用户点击连接后，在 Codex 官方页面完成设备授权。401 恢复提示也能进入该页重新登录。设备码在等待授权期间只返回给发起者，请在浏览器内使用。
+
+Backend 按认证身份选择专用 Unix 套接字。每个连接进程仅挂自己的账号卷和控制目录，使用与原生 Turn 相同的账号目录锁；当前 Turn 占用账号时页面会提示稍后重试。登录完成后可关闭页面，新 Session 仍使用原卷。平台账号撤销会在 Backend 重新载入登记文件后生效。
+
+用一次性签发端验收时，运行 `./scripts/run-subscription-fault-acceptance --account-ui --config "$TEST_CONFIG"`。Codex 0.144.1 的发行构建固定了设备授权签发端。验收夹具模拟设备授权 RPC，登录状态读取、Task 运行和凭据使用仍调用原生 Codex。测试用 Web 页面为 A 发起重新登录，在设备授权等待期间让 B 完成并接下一单，再确认 A 的新任务使用新凭据；账号资料与设备码不写入回执。真实试点需要两位用户分别同意使用本人订阅，各自完成设备授权。

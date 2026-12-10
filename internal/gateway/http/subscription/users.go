@@ -19,8 +19,10 @@ import (
 
 // All entries are explicitly enrolled editors of the one configured workspace.
 type Users struct {
-	digests map[string][32]byte
-	actors  []string
+	tenant      string
+	controlRoot string
+	digests     map[string][32]byte
+	actors      []string
 }
 
 var subscriptionIdentity = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
@@ -51,7 +53,7 @@ func LoadUsers(path, tenant, workspace string) (*Users, error) {
 	if dec.Decode(&doc) != nil || dec.Decode(new(any)) != io.EOF || doc.Tenant != tenant || doc.Workspace != workspace || !subscriptionIdentity.MatchString(tenant) || len(doc.Users) == 0 {
 		return nil, fmt.Errorf("invalid subscription enrollment file or deployment scope")
 	}
-	users := &Users{digests: make(map[string][32]byte)}
+	users := &Users{tenant: tenant, controlRoot: "/run/sb-accounts", digests: make(map[string][32]byte)}
 	seen := make(map[[32]byte]bool)
 	for _, entry := range doc.Users {
 		digest, err := hex.DecodeString(entry.Digest)
@@ -96,6 +98,21 @@ func (users *Users) Handler(handlers map[string]http.Handler, closeSession func(
 		// The actor-bound Frontier performs the timeline ownership check.
 		routes.Handle("GET /api/v1/views/worker_detail/{id}/timeline", handler)
 		routes.HandleFunc("POST /api/v1/worker-sessions/{session}/close", func(w http.ResponseWriter, r *http.Request) { closeSession(w, r, actor) })
+		routes.HandleFunc("HEAD /api/v1/subscription", func(w http.ResponseWriter, r *http.Request) {
+			if socket, err := os.Lstat(filepath.Join(users.controlRoot, controlScope(users.tenant, actor), "ctl")); err != nil || socket.Mode()&os.ModeSocket == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("X-Switchback-Account", "available")
+			w.WriteHeader(http.StatusNoContent)
+		})
+		for _, command := range []struct{ pattern, action string }{
+			{"GET /api/v1/subscription", "status"},
+			{"POST /api/v1/subscription/connect", "connect"},
+			{"POST /api/v1/subscription/reconnect", "reconnect"},
+		} {
+			routes.HandleFunc(command.pattern, func(w http.ResponseWriter, r *http.Request) { users.account(w, r, actor, command.action) })
+		}
 		allowed[actor] = routes
 	}
 	protect := http.NewCrossOriginProtection()

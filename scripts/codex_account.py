@@ -132,7 +132,7 @@ class AccountRPC:
         state = await self.status()
         if action == "limits":
             return await self.limits() if state == "connected" else json.dumps({"state": state})
-        if action == "status" or state == "connected":
+        if action == "status" or state == "connected" and action != "reconnect":
             return state
         login = await self.request("account/login/start", {"type": "chatgptDeviceCode"})
         code = login.get("userCode")
@@ -168,7 +168,7 @@ async def execute(binary, home, action, show_device):
         binary, "app-server", "-c", 'cli_auth_credentials_store="file"',
         stdin=asyncio.subprocess.PIPE, **options)
     try:
-        timeout = 900 if action == "connect" else 30
+        timeout = 900 if action in ("connect", "reconnect") else 30
         return await asyncio.wait_for(AccountRPC(process).manage(action, show_device), timeout)
     finally:
         if process.returncode is None:

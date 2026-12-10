@@ -51,7 +51,7 @@ class DualRun(UsersRun):
         der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pub)
         # The launcher passes short-lived platform passwords through pipes only.
         healthy_session = self.sql(f"SELECT worker_session_id FROM tasks WHERE task_id='{peer_task}'")
-        msg = dict(event="pages", mode=mode, ip=self.web_ip, session=record["session"], healthy_session=healthy_session,
+        msg = dict(event="pages", manage_account=getattr(self,"manage_account",False), mode=mode, ip=self.web_ip, session=record["session"], healthy_session=healthy_session,
                    hint=hint, pin=base64.b64encode(hashlib.sha256(der).digest()).decode(),
                    users=[dict(username=self.user(a), password=self.passwords[a]) for a in (fault_actor, healthy_actor)])
         print(json.dumps(msg), flush=True)
@@ -106,18 +106,21 @@ class DualRun(UsersRun):
             self.request("/api/v1/worker-sessions/"+record["session"]+"/close", close)
         require(self.capacity_counts() == "0|0", "fault Session capacity was not released")
         if mode == "expired":
-            volume = self.accounts[fault[0]]
-            scope = volume.removeprefix("switchback-codex-account-")
-            write = ('from pathlib import Path; import os,sys; os.umask(0o077); '
-                     'p=Path("/fixture/accounts")/sys.argv[1]/"codex"; '
-                     'tmp=p/"auth.test-new"; tmp.write_bytes(sys.stdin.buffer.read()); tmp.replace(p/"auth.json")')
-            docker("run", "--rm", "-i", "--pull=never", "--network", "none", "--read-only", "--cap-drop", "ALL",
-                   "--user", "10002:10002", "--mount", "type=volume,src="+volume+",dst=/fixture",
-                   "--entrypoint", "python3", self.worker_image, "-c", write, scope, stdin=json.dumps(self.renewed))
-            del self.renewed
+            self.recover_login(fault[0])
         self.verify_task(recovered)
         require(self.settlement(bad[0],mode) == record, "recovery duplicated the failed settlement")
         return dict(outcome=record, native_turn=turn, overlap=overlap, holder_volumes=holder_volumes, healthy=[healthy,next_healthy], recovered=recovered)
+
+    def recover_login(self, actor):
+        volume = self.accounts[actor]
+        scope = volume.removeprefix("switchback-codex-account-")
+        write = ('from pathlib import Path; import os,sys; os.umask(0o077); '
+                 'p=Path("/fixture/accounts")/sys.argv[1]/"codex"; '
+                 'tmp=p/"auth.test-new"; tmp.write_bytes(sys.stdin.buffer.read()); tmp.replace(p/"auth.json")')
+        docker("run", "--rm", "-i", "--pull=never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+               "--user", "10002:10002", "--mount", "type=volume,src="+volume+",dst=/fixture",
+               "--entrypoint", "python3", self.worker_image, "-c", write, scope, stdin=json.dumps(self.renewed))
+        del self.renewed
 
     def verify_cases(self):
         self.request("/api/v1/tasks/create-options", actor="", expected=401)

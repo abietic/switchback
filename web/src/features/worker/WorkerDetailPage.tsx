@@ -1,3 +1,4 @@
+import { SubscriptionLink } from "../subscription/SubscriptionPage";
 import {
   AlertCircle,
   Check,
@@ -493,6 +494,7 @@ function WaitingUser({ worker }: { worker: WorkerDetailData }) {
   return <section className="side-section attention-section">
     <div className="panel-title"><AlertCircle size={17} /><h2>Needs your input</h2></div>
     <p className="stage-copy">{waiting.message}</p>
+    {waiting.reason === "subscription_login_required" && <SubscriptionLink />}
     <div className="reason-row"><span>{humanStatus(waiting.reason)}</span><small>{waiting.allowed_actions.map(humanStatus).join(" · ")}</small></div>
   </section>;
 }
