@@ -51,7 +51,7 @@ class Engine:
         if users:
             paths += [SUITE / "users/exercise_users.py", SUITE / "users/model.py", Path("deploy/local/nginx.subscription-users.conf")]
         if dual:
-            paths.append(SUITE / "users/dual.py")
+            paths += [SUITE / "users/dual.py", SUITE / "users/Dockerfile", SUITE / "users/fixture_codex.sh"]
         receipts = [*paths, Path("scripts/run-subscription-fault-acceptance")]
         if dual:
             receipts.append(SUITE / "users/browser.cjs")

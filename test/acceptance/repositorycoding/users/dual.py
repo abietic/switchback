@@ -6,7 +6,7 @@ import select
 import subprocess
 import sys
 
-from exercise_users import UsersRun, bind, docker, main, require, wait_for
+from exercise_users import HERE, UsersRun, bind, docker, fixture_login, main, require, wait_for
 from exercise import CASES
 
 
@@ -15,6 +15,25 @@ class DualRun(UsersRun):
     keys = ("a1", "b1", "b2", "a2", "b3", "a3", "a4", "b4")
     gated = ("a1", "b1", "b3", "a3")
 
+    def setup_fixture(self):
+        original, candidate = ("switchback-dual:" + self.network + suffix for suffix in ("-input", "-issuer"))
+        for tag in (original, candidate):
+            require(not docker("image", "ls", "-q", "--filter", "reference="+tag), "fixture tag collision")
+        docker("tag", self.worker_image, original)
+        self.tags.append(original)
+        self.tags.append(candidate)
+        docker("build", "--pull=false", "--network", "none", "--build-arg", "WORKER_IMAGE="+original,
+               "-t", candidate, str(HERE), timeout=180)
+        self.worker_image = docker("image", "inspect", "--format", "{{.Id}}", candidate)
+        return super().setup_fixture()
+
+    def cleanup(self):
+        try:
+            super().cleanup()
+        finally:
+            for tag in reversed(self.tags):
+                docker("image", "rm", tag, check=False)
+
     def make_accounts(self):
         super().make_accounts()
         self.gates = self.path / "gates"
@@ -22,7 +41,10 @@ class DualRun(UsersRun):
         self.model_mounts = bind(self.gates, "/fixture/gates")
         p = self.path / "model.json"
         cfg = json.loads(p.read_bytes())
-        cfg.update(gated=self.gated, faults={"a1": 401, "b3": 429})
+        self.renewed = fixture_login("a")
+        renewed = hashlib.sha256(self.renewed["tokens"]["access_token"].encode()).hexdigest()
+        cfg["accounts"][renewed] = "a"
+        cfg.update(refresh=self.refresh_fingerprints, renewed=renewed, gated=self.gated, faults={"a1": 401, "b3": 429})
         p.write_text(json.dumps(cfg))
         self.extra_backend_env["SWITCHBACK_SUBSCRIPTION_SLOTS"] = "2"
 
@@ -91,6 +113,16 @@ class DualRun(UsersRun):
         for _ in range(2):
             self.request("/api/v1/worker-sessions/"+record["session"]+"/close", close)
         require(self.capacity_counts() == "0|0", "fault Session capacity was not released")
+        if mode == "expired":
+            volume = self.accounts[fault[0]]
+            scope = volume.removeprefix("switchback-codex-account-")
+            write = ('from pathlib import Path; import os,sys; os.umask(0o077); '
+                     'p=Path("/fixture/accounts")/sys.argv[1]/"codex"; '
+                     'tmp=p/"auth.test-new"; tmp.write_bytes(sys.stdin.buffer.read()); tmp.replace(p/"auth.json")')
+            docker("run", "--rm", "-i", "--pull=never", "--network", "none", "--read-only", "--cap-drop", "ALL",
+                   "--user", "10002:10002", "--mount", "type=volume,src="+volume+",dst=/fixture",
+                   "--entrypoint", "python3", self.worker_image, "-c", write, scope, stdin=json.dumps(self.renewed))
+            del self.renewed
         self.verify_task(recovered)
         require(self.settlement(bad[0],mode) == record, "recovery duplicated the failed settlement")
         return dict(outcome=record, native_turn=turn, overlap=overlap, holder_volumes=holder_volumes, healthy=[healthy,next_healthy], recovered=recovered)
@@ -106,6 +138,7 @@ class DualRun(UsersRun):
             self.request(path,actor="b" if self.actor=="a" else "a",expected=404)
         events=self.events()
         require(all(e.get("actor")==e["case"][0] for e in events) and
+                any(e["event"]=="refresh_expired" for e in events) and
                 {(e["case"], e["status"]) for e in events if e["event"]=="fault"} == {("a1",401),("b3",429)} and
                 all(any(e["case"]==key and e["event"]=="authorized" for e in events) for key in self.keys),
                 "missing credential or fault evidence")

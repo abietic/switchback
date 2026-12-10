@@ -40,6 +40,7 @@ class UsersRun(FaultRun):
         super().__init__(args)
         self.accounts = {}
         self.passwords = {}
+        self.refresh_fingerprints = {}
         self.tenant = "tenant-" + self.network
         self.actor = "a"
         self.model = self.network + "-model"
@@ -62,6 +63,7 @@ class UsersRun(FaultRun):
             self.accounts[actor] = volume
             self.passwords[actor] = secrets.token_urlsafe(32)
             login = fixture_login(actor)
+            self.refresh_fingerprints[hashlib.sha256(login["tokens"]["refresh_token"].encode()).hexdigest()] = actor
             if actor == "a":
                 self.probe_token = login["tokens"]["access_token"]
             fingerprints[hashlib.sha256(login["tokens"]["access_token"].encode()).hexdigest()] = actor

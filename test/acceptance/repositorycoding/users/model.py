@@ -12,7 +12,7 @@ class Model(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        if self.path != "/v1/responses":
+        if self.path not in ("/v1/responses", "/oauth/token"):
             self.send_error(404)
             return
         length = int(self.headers.get("Content-Length", 0))
@@ -20,11 +20,25 @@ class Model(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         payload = self.rfile.read(length)
+        if self.path == "/oauth/token":
+            refresh = json.loads(payload).get("refresh_token", "")
+            actor = self.server.refresh.get(hashlib.sha256(refresh.encode()).hexdigest())
+            print(json.dumps({"event": "refresh_expired" if actor == "a" else "rejected",
+                              "case": "a1", "actor": actor}), flush=True)
+            body = json.dumps({"error": {"code": "refresh_token_expired", "message": "Fixture token expired"}}).encode()
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         token = self.headers.get("Authorization", "").removeprefix("Bearer ")
         actor = self.server.accounts.get(hashlib.sha256(token.encode()).hexdigest())
         cases = set(re.findall(rb"SBCASE_([a-z]+[0-9]+)", payload))
         case = cases.pop().decode() if len(cases) == 1 else ""
-        if not actor or self.server.expected.get(case) != actor:
+        stale = (self.server.renewed and case == "a2" and
+                 hashlib.sha256(token.encode()).hexdigest() != self.server.renewed)
+        if not actor or self.server.expected.get(case) != actor or stale:
             print(json.dumps({"event": "rejected", "case": case}), flush=True)
             self.send_error(401)
             return
@@ -70,6 +84,8 @@ class Model(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     config = json.loads(Path("/fixture/accounts.json").read_bytes())
     with ThreadingHTTPServer(("0.0.0.0", 8081), Model) as server:
+        server.refresh = config.get("refresh", {})
+        server.renewed = config.get("renewed")
         server.gated = config.get("gated", [])
         server.faults = config.get("faults", {})
         server.accounts = config["accounts"]
