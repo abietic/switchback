@@ -99,9 +99,10 @@ class UsersRun(FaultRun):
 
     def launch(self, name, *options):
         if name == self.backend:
-            super().launch(self.model, "--network-alias", "users-model", "--read-only", "--cap-drop", "ALL",
-                           *self.model_mounts, *bind(HERE / "model.py", "/fixture/model.py"), *bind(self.path / "model.json", "/fixture/accounts.json"),
-                           "--user", "0:0", "--entrypoint", "python3", self.worker_image, "-Bu", "/fixture/model.py")
+            if self.model not in self.services:
+                super().launch(self.model, "--network-alias", "users-model", "--read-only", "--cap-drop", "ALL",
+                               *self.model_mounts, *bind(HERE / "model.py", "/fixture/model.py"), *bind(self.path / "model.json", "/fixture/accounts.json"),
+                               "--user", "0:0", "--entrypoint", "python3", self.worker_image, "-Bu", "/fixture/model.py")
             options = (*bind(self.path / "users.json", "/run/subscription-users.json"), *bind(self.tls/"key", "/run/users.key"),
                        *bind(self.tls/"cert", "/run/users.crt"), *options)
         if name == self.web:
