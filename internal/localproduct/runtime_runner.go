@@ -147,6 +147,18 @@ func (supervisors *activeTurnSupervisors) start(
 	return true, nil
 }
 
+// Multiple delivered Turns can coexist. Skip Turns already owned by a supervisor
+// so an older, blocked Responses call cannot starve the other slot.
+func (supervisors *activeTurnSupervisors) activeIDs() []string {
+	supervisors.mu.Lock()
+	defer supervisors.mu.Unlock()
+	ids := make([]string, 0, len(supervisors.active))
+	for id := range supervisors.active {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 func (supervisors *activeTurnSupervisors) stopAndWait() {
 	supervisors.mu.Lock()
 	supervisors.stopping = true
@@ -1096,8 +1108,12 @@ JOIN session_allocation_requests allocation
 LEFT JOIN worker_sessions session ON session.worker_session_id=task.worker_session_id
 WHERE task.tenant_id=$1 AND task.initiator_user_id=ANY($2::text[]) AND task.status='queued'
 	AND ($3 = '' OR (task.workspace_revision_id=$3 AND task.workspace_id=$4))
+    AND ($5::integer < 2 OR NOT EXISTS (
+        SELECT 1 FROM first_report_capacity_reservations r JOIN tasks resident ON resident.task_id=r.task_id
+        WHERE r.engine_id=$6 AND resident.tenant_id=task.tenant_id
+          AND resident.initiator_user_id=task.initiator_user_id AND resident.task_id<>task.task_id))
 ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.TenantID,
-		runner.configuration.actorIDs(), revisionFilter, runner.configuration.WorkspaceID).Scan(
+		runner.configuration.actorIDs(), revisionFilter, runner.configuration.WorkspaceID, runner.configuration.SubscriptionSlots, runner.configuration.FirstReportEngineID).Scan(
 		&taskID, &actorID, &taskRevision, &allocationRequestID, &sessionID, &sessionRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -1116,6 +1132,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 		if err != nil {
 			return fmt.Errorf("sample first-report Engine capacity: %w", err)
 		}
+		sample.SubscriptionSlots = runner.configuration.SubscriptionSlots
 		capacityEvidence, capacityRef = &sample, ""
 	}
 	if sessionID == "" {
@@ -1882,8 +1899,9 @@ JOIN runtime_instances runtime ON runtime.runtime_instance_id=session.active_run
 LEFT JOIN tasks task ON task.task_id=run.task_id
 WHERE turn.status='delivered' AND run.status='running' AND session.status='running'
   AND runtime.status='active' AND session.tenant_id=$1 AND session.user_id=ANY($2::text[])
+  AND turn.agent_turn_id<>ALL($3::text[])
 ORDER BY turn.created_at,turn.agent_turn_id LIMIT 1`, runner.configuration.Profile.TenantID,
-		runner.configuration.actorIDs()).Scan(
+		runner.configuration.actorIDs(), runner.turnSupervisors.activeIDs()).Scan(
 		&turn.TenantID, &turn.UserID, &turn.WorkspaceID, &turn.TaskID, &turn.TaskRevision,
 		&turn.WorkerSessionID, &turn.SessionRevision, &turn.WorkerRunID, &turn.RunRevision,
 		&turn.AgentTurnID, &turn.TurnRevision, &turn.AgentSessionID, &turn.RuntimeInstanceID,

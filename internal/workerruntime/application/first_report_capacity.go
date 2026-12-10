@@ -11,6 +11,7 @@ var ErrFirstReportCapacityUnavailable = errors.New("first-report runtime capacit
 // observer. It is internal to Backend and never part of a TaskSpec or HTTP input.
 type FirstReportCapacityEvidence struct {
 	EngineID              string
+	SubscriptionSlots     int // Zero keeps legacy single-slot admission.
 	ObservedAt            time.Time
 	AvailableNanoCPUs     int64
 	AvailableMemoryBytes  int64
