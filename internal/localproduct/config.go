@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/abietic/switchback/internal/gateway/http/subscription"
 	"github.com/abietic/switchback/internal/platform/config"
 )
 
@@ -42,6 +43,9 @@ type Config struct {
 	ArgusReviewConfig        string
 	FirstReportEngineID      string
 	CodexSubscriptionEnabled bool
+	SubscriptionUsers        *subscription.Users
+	SubscriptionTLSCert      string
+	SubscriptionTLSKey       string
 	YHCAgentProfileEnabled   bool
 	YHCCodingEnabled         bool
 	LangfuseBaseURL          string
@@ -135,6 +139,14 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	if file, present := lookup("SWITCHBACK_SUBSCRIPTION_USERS_FILE"); present {
+		result.SubscriptionUsers, err = subscription.LoadUsers(file, result.Profile.TenantID, result.WorkspaceID)
+		if err != nil {
+			return Config{}, err
+		}
+		result.SubscriptionTLSCert = value(lookup, "SWITCHBACK_SUBSCRIPTION_TLS_CERT", "")
+		result.SubscriptionTLSKey = value(lookup, "SWITCHBACK_SUBSCRIPTION_TLS_KEY", "")
+	}
 	if err := result.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -179,6 +191,17 @@ func (configuration Config) Validate() error {
 	}
 	if configuration.ArgusReviewConfig != "" {
 		if err := absolutePath("Argus review config", configuration.ArgusReviewConfig); err != nil {
+			return err
+		}
+	}
+	if configuration.SubscriptionUsers != nil {
+		if !configuration.CodexSubscriptionEnabled || configuration.Assistant.Enabled || configuration.ArgusReviewConfig != "" {
+			return fmt.Errorf("multiple users require a subscription-only deployment")
+		}
+		if err := absolutePath("subscription TLS certificate", configuration.SubscriptionTLSCert); err != nil {
+			return err
+		}
+		if err := absolutePath("subscription TLS key", configuration.SubscriptionTLSKey); err != nil {
 			return err
 		}
 	}

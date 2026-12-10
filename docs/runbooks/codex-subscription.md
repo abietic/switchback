@@ -106,3 +106,28 @@ pair history
 | 每次恢复 | 新 Task 交付的补丁须在无网络容器中重新应用，产出预期文件后才能验收。恢复前后再次读取历次已完成 Task 与补丁并比对版本、字节及 SHA-256。 |
 
 成功时共关闭 7 个 Session，最后能读取种子单和 3 张恢复单的 4 份补丁。本机回执默认写入 `.switchback/acceptance/subscription-faults-*/`，包含三个浏览器截图、对应页面文本和 `summary.json`。引擎端保留各份补丁和运行回执，路径会打印在终端。用 `--config FILE` 或 `--output-parent DIR` 可覆盖本机默认位置。任何断言失败都会以非零状态退出；运行结束时回收本轮服务、一次性账号卷、网络和夹具标签。
+
+### 同一个 Backend 的两名订阅用户
+
+在独立的订阅部署中，给同一个工作区的两名编辑者分别签发至少 32 字节随机生成的平台口令，单独交给本人。在 Engine 的私有目录保存 `users.json`（0600）。文件中的 `token_sha256` 是原始口令字节的 SHA-256 十六进制摘要。用户可以创建 Task，对自己交付的补丁验收、返工或取消，并按 revision 关闭自己的 Session。
+
+```json
+{
+  "tenant_id": "tenant-local",
+  "workspace_id": "workspace-local",
+  "users": [
+    {"user_id": "alice", "token_sha256": "<Alice 平台口令的 64 位摘要>"},
+    {"user_id": "bob", "token_sha256": "<Bob 平台口令的 64 位摘要>"}
+  ]
+}
+```
+
+设置 `SWITCHBACK_ENROLLMENT_DIR` 指向该目录，准备浏览器信任的 `web.crt/web.key`、签有 DNS 名 `switchback-backend` 的 `backend.crt/backend.key` 以及签发 Backend 证书的 `ca.crt`。Web 私钥仅供 Nginx 用户读取。将 `-f deploy/local/compose.subscription-users.yaml` 追加到上文订阅 Compose 命令，重建 Backend 和 Web。用户经 HTTPS Basic 输入用户名和平台口令，注册表由 Backend 启动时载入。轮换或撤销平台口令后重新创建 Backend 使新文件挂载生效。
+
+运维在同一 Engine 上使用上述账号管理命令，为每个人指定其注册的 `--tenant` 和 `--actor`。账号卷由服务端按 harness、租户和用户定位。正式 Task 的创建人随队列、启动和恢复传递；Worker 只能访问本单 WorkingCopy。操作员应保留引擎、个人卷、数据库和产物目录。单槽部署中应先验收或取消当前单并关闭其 Session，再让下一单使用该槽。
+
+以下命令在无外网出口的临时部署里生成两份平台口令、两套模拟订阅登录，运行原生 app-server，并由本地 Responses 端校验每一单实际提交的凭据。A、B 各交付一单，重启 Backend 后各再交付一单。夹具在断网容器中重放每份补丁，经 HTTPS 正式验收，并核对跨用户读写、挂卷、历史补丁及引擎释放。
+
+```sh
+./scripts/run-subscription-fault-acceptance --users
+```

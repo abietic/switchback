@@ -177,14 +177,14 @@ RETURNING revision`, record.Lease.RuntimeInstanceID, diagnosticJSON, record.Now,
 			var sessionRevision uint64
 			if err := tx.QueryRow(ctx, `
 UPDATE worker_sessions
-SET active_runtime_instance_id=NULL,session_revision=session_revision+1,updated_at=$2
+SET active_runtime_instance_id=NULL,session_revision=session_revision+1,updated_at=GREATEST(updated_at,$2)
 WHERE worker_session_id=$1 AND session_revision=$3 AND active_runtime_instance_id=$4
 RETURNING session_revision`, record.Lease.WorkerSessionID, record.Now,
 				record.Lease.ExpectedSessionRevision, record.Lease.RuntimeInstanceID).Scan(&sessionRevision); err != nil {
 				return fmt.Errorf("release cleaned Runtime from WorkerSession: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `UPDATE scheduled_commands
-SET status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END,updated_at=$2
+SET status=CASE WHEN status='pending' THEN 'cancelled' ELSE status END,updated_at=GREATEST(updated_at,$2)
 WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`,
 				record.Lease.ScheduledCommandID, record.Now); err != nil {
 				return fmt.Errorf("cancel Runtime cleanup reconciliation: %w", err)
@@ -215,7 +215,7 @@ RETURNING revision`, record.Lease.RuntimeInstanceID, diagnosticJSON,
 		payload, _ := json.Marshal(next)
 		if _, err := tx.Exec(ctx, `
 UPDATE scheduled_commands
-SET expected_revision=$2,payload=$3,due_at=$4,updated_at=$5
+SET expected_revision=$2,payload=$3,due_at=$4,updated_at=GREATEST(updated_at,$5)
 WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`, record.Lease.ScheduledCommandID,
 			runtimeRevision, payload, record.RetryAt, record.Now); err != nil {
 			return fmt.Errorf("reschedule Runtime cleanup reconciliation: %w", err)

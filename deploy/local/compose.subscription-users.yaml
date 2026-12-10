@@ -1,0 +1,19 @@
+# Add after compose.codex-subscription.yaml on an enrolled deployment.
+services:
+  switchback-backend:
+    environment:
+      SWITCHBACK_SUBSCRIPTION_USERS_FILE: /run/subscription-users.json
+      SWITCHBACK_SUBSCRIPTION_TLS_CERT: /run/subscription-tls/backend.crt
+      SWITCHBACK_SUBSCRIPTION_TLS_KEY: /run/subscription-tls/backend.key
+    volumes:
+      - ${SWITCHBACK_ENROLLMENT_DIR:?set the private enrollment directory}/users.json:/run/subscription-users.json:ro
+      - ${SWITCHBACK_ENROLLMENT_DIR}/backend.crt:/run/subscription-tls/backend.crt:ro
+      - ${SWITCHBACK_ENROLLMENT_DIR}/backend.key:/run/subscription-tls/backend.key:ro
+  switchback-web:
+    volumes:
+      - ./nginx.subscription-users.conf:/etc/nginx/nginx.conf:ro
+      - ${SWITCHBACK_ENROLLMENT_DIR}/web.crt:/run/subscription-tls/web.crt:ro
+      - ${SWITCHBACK_ENROLLMENT_DIR}/web.key:/run/subscription-tls/web.key:ro
+      - ${SWITCHBACK_ENROLLMENT_DIR}/ca.crt:/run/subscription-tls/ca.crt:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]

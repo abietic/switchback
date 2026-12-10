@@ -43,7 +43,7 @@ class FaultRun(Run):
         require(not docker("network", "ls", "-q", "--filter", "name=^" + self.network + "$"),
                 "test network already exists")
 
-    def setup_fixture(self):
+    def prepare_source(self):
         repo = self.path / "repository"
         h["command"]("git", "init", "-q", str(repo))
         (repo / "README.txt").write_text("Disposable coding fixture.\n")
@@ -59,6 +59,8 @@ class FaultRun(Run):
         # Allow the replay UID to traverse the bind-mounted fixture. Exported file modes are hashed.
         (self.args.snapshot / "source").chmod(0o755)
 
+    def setup_fixture(self):
+        self.prepare_source()
         # Build from an already inspected local image. The test-only entrypoint is never installed on it.
         # tempfile suffixes can end in '_', valid in a tag but not a repository name.
         source_tag = "switchback-faults:" + self.network + "-input"

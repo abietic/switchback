@@ -20,9 +20,9 @@ import (
 	"github.com/abietic/switchback/internal/workerruntime/application"
 )
 
-func (p *Provisioner) nativeVolume() (string, string, error) {
+func nativeVolume(tenantID, actorID string) (string, string, error) {
 	// Account manager encodes the three server-selected ASCII identities with Python's JSON separators.
-	values := []string{"codex", p.options.TenantID, p.options.ActorID}
+	values := []string{"codex", tenantID, actorID}
 	encoded := make([]string, 0, len(values))
 	for _, v := range values {
 		if err := validateIdentity("account identity", v); err != nil {
@@ -46,7 +46,7 @@ func (p *Provisioner) ensureNativeHolder(ctx context.Context, r application.Runt
 	if !p.options.SubscriptionEnabled {
 		return fmt.Errorf("subscription profile disabled")
 	}
-	volume, scope, err := p.nativeVolume()
+	volume, scope, err := nativeVolume(r.SubscriptionTenant, r.SubscriptionActor)
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func (p *Provisioner) ensureNativeHolder(ctx context.Context, r application.Runt
 	pids := int64(128)
 	opts := client.ContainerCreateOptions{Name: name, Image: p.options.Image, Config: &container.Config{
 		User: "0:0", WorkingDir: "/", Labels: labels, Entrypoint: []string{"/usr/bin/tini", "--", "python3", "-B", "/opt/switchback/native/holder.py"},
-		Cmd: []string{p.options.TenantID, p.options.ActorID, r.WorkerSessionID},
+		Cmd: []string{r.SubscriptionTenant, r.SubscriptionActor, r.WorkerSessionID},
 	}, HostConfig: &container.HostConfig{
 		NetworkMode: container.NetworkMode("container:" + workerID), ReadonlyRootfs: true, CapDrop: []string{"ALL"}, CapAdd: []string{"CAP_KILL", "CAP_SETGID", "CAP_SETUID"},
 		SecurityOpt: []string{"no-new-privileges"}, LogConfig: container.LogConfig{Type: "none"}, Tmpfs: map[string]string{"/tmp": "rw,nosuid,mode=1777,size=64m"},

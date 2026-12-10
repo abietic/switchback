@@ -396,7 +396,7 @@ WHERE incident.worker_session_id=$1 AND incident.failed_generation=$2`,
 }
 
 const runtimeRecoverySelect = `
-SELECT incident.incident_id,incident.tenant_id,incident.worker_session_id,
+SELECT incident.incident_id,incident.tenant_id,session.user_id,incident.worker_session_id,
        COALESCE(incident.worker_run_id,''),COALESCE(incident.agent_turn_id,''),
        incident.failed_runtime_instance_id,incident.failed_generation,incident.failed_channel_epoch,
        incident.trigger,incident.phase,incident.attempt_count,
@@ -468,7 +468,7 @@ func scanRuntimeRecoveryState(row rowScanner) (application.RuntimeRecoveryState,
 	var state application.RuntimeRecoveryState
 	var agentTurnDeadlineAt *time.Time
 	err := row.Scan(
-		&state.IncidentID, &state.TenantID, &state.WorkerSessionID,
+		&state.IncidentID, &state.TenantID, &state.UserID, &state.WorkerSessionID,
 		&state.WorkerRunID, &state.AgentTurnID, &state.FailedRuntimeInstanceID,
 		&state.FailedGeneration, &state.FailedChannelEpoch, &state.Trigger,
 		&state.Phase, &state.AttemptCount,

@@ -41,12 +41,13 @@ const (
 // owner events into page-shaped Frontier views before Outbox publication is
 // acknowledged.
 type Materializer struct {
-	Pool      *pgxpool.Pool
-	Projector projectionapp.Projector
-	Views     *projectionapp.ViewContinuityReader
-	Objects   workerapp.ObjectStore
-	UserID    string
-	Now       func() time.Time
+	Pool        *pgxpool.Pool
+	Projector   projectionapp.Projector
+	Views       *projectionapp.ViewContinuityReader
+	Objects     workerapp.ObjectStore
+	UserID      string
+	ScopedUsers bool
+	Now         func() time.Time
 
 	homeRefreshObserved     func()
 	homeRefreshLockAttempt  func(uint32, string)
@@ -81,6 +82,13 @@ func (m Materializer) validateBootstrapDependencies(tenantID string) error {
 	return nil
 }
 
+// Bootstrap events are global receipt keys, while snapshots belong to a viewer.
+func (m Materializer) bootstrapID(tenant, id string) string {
+	if !m.ScopedUsers {
+		return id
+	}
+	return fmt.Sprintf("%s/%s/%s", id, tenant, m.UserID)
+}
 func (m Materializer) bootstrapTaskIndex(ctx context.Context, tenantID string) error {
 	if _, err := m.Views.ReadSnapshot(ctx, projectionapp.SnapshotQuery{
 		Viewer:   projectionapp.Viewer{TenantID: tenantID, UserID: m.UserID},
@@ -97,8 +105,8 @@ func (m Materializer) bootstrapTaskIndex(ctx context.Context, tenantID string) e
 	}
 	event := contractsv1.IntegrationEvent{
 		SchemaVersion: contractsv1.IntegrationEventSchemaVersion,
-		EventID:       "local-task-index-bootstrap-v1", EventType: "LocalTaskIndexBootstrap.v1",
-		ProducerContext: "eventing-projection", StreamID: "local-task-index-bootstrap",
+		EventID:       m.bootstrapID(tenantID, "local-task-index-bootstrap-v1"), EventType: "LocalTaskIndexBootstrap.v1",
+		ProducerContext: "eventing-projection", StreamID: m.bootstrapID(tenantID, "local-task-index-bootstrap"),
 		Sequence: 1, TenantID: tenantID, AggregateType: "TaskIndex", AggregateID: TaskIndexViewID,
 		TraceID: "local-task-index-bootstrap", CorrelationID: "local-product-startup",
 		CausationID: "local-product-startup", IdempotencyKey: "local-task-index-bootstrap-v1",
@@ -133,8 +141,8 @@ func (m Materializer) bootstrapHomeDashboard(ctx context.Context, tenantID strin
 	}
 	event := contractsv1.IntegrationEvent{
 		SchemaVersion: contractsv1.IntegrationEventSchemaVersion,
-		EventID:       homeDashboardBootstrapEventID, EventType: "LocalHomeDashboardBootstrap.v1",
-		ProducerContext: "eventing-projection", StreamID: homeDashboardBootstrapStreamID,
+		EventID:       m.bootstrapID(tenantID, homeDashboardBootstrapEventID), EventType: "LocalHomeDashboardBootstrap.v1",
+		ProducerContext: "eventing-projection", StreamID: m.bootstrapID(tenantID, homeDashboardBootstrapStreamID),
 		Sequence: 1, TenantID: tenantID, AggregateType: "HomeDashboard", AggregateID: HomeDashboardViewID,
 		TraceID: homeDashboardBootstrapStreamID, CorrelationID: "local-product-startup",
 		CausationID: "local-product-startup", IdempotencyKey: "local-home-dashboard-bootstrap-v1",
@@ -198,6 +206,7 @@ SELECT pg_advisory_lock(hashtextextended($1, 0))`, lockKey); err != nil {
 	sourceID := fmt.Sprintf(
 		"%s%d/%d", homeDashboardUpgradeSourceIDPrefix, epoch, cursor,
 	)
+	sourceID = m.bootstrapID(tenantID, sourceID)
 	event := contractsv1.IntegrationEvent{
 		SchemaVersion: contractsv1.IntegrationEventSchemaVersion,
 		EventID:       sourceID, EventType: "LocalHomeDashboardContractUpgraded.v2",
@@ -377,6 +386,22 @@ func (m Materializer) Publish(ctx context.Context, event contractsv1.Integration
 	}
 	if err := event.Validate(); err != nil {
 		return err
+	}
+	if m.ScopedUsers {
+		var query string
+		switch event.AggregateType {
+		case "Task":
+			query = "SELECT initiator_user_id FROM tasks WHERE tenant_id=$1 AND task_id=$2"
+		case "WorkerSession":
+			query = "SELECT user_id FROM worker_sessions WHERE tenant_id=$1 AND worker_session_id=$2"
+		case "Conversation":
+			query = "SELECT actor_user_id FROM assistant_conversations WHERE tenant_id=$1 AND conversation_id=$2"
+		default:
+			return fmt.Errorf("unrecognized subscription projection owner type %q", event.AggregateType)
+		}
+		if err := m.Pool.QueryRow(ctx, query, event.TenantID, event.AggregateID).Scan(&m.UserID); err != nil {
+			return fmt.Errorf("resolve projection owner: %w", err)
+		}
 	}
 	digestEvent := event
 	digestEvent.OccurredAt = digestEvent.OccurredAt.UTC()

@@ -35,7 +35,7 @@ class Engine:
             return [*self.ssh, "--", self.host, shlex.join(["sudo", "-n", *args])]
         return ([] if os.geteuid() == 0 else ["sudo", "-n"]) + list(args)
 
-    def stage(self, config):
+    def stage(self, config, *, users=False):
         parent = Path(config.get("state_root", "/var/tmp"))
         if not parent.is_absolute():
             raise ValueError("state_root must be absolute on the Engine host")
@@ -48,8 +48,12 @@ class Engine:
                  SUITE / "subscription.py", SUITE / "faults/exercise.py", SUITE / "faults/Dockerfile",
                  SUITE / "faults/offline_codex.py", Path("deploy/local/init-postgres.sh"),
                  Path("deploy/local/migrate-postgres.sh"), *sorted(p.relative_to(ROOT) for p in (ROOT / "migrations").glob("*.sql"))]
-        self.inputs = {str(p): hashlib.sha256((ROOT / p).read_bytes()).hexdigest()
-                       for p in [*paths, SUITE / "faults/browser.cjs", Path("scripts/run-subscription-fault-acceptance")]}
+        if users:
+            paths += [SUITE / "users/exercise_users.py", SUITE / "users/model.py", Path("deploy/local/nginx.subscription-users.conf")]
+        receipts = [*paths, Path("scripts/run-subscription-fault-acceptance")]
+        if not users:
+            receipts.append(SUITE / "faults/browser.cjs")
+        self.inputs = {str(p): hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in receipts}
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode="w:gz") as tar:
             for path in paths:
@@ -61,7 +65,7 @@ class Engine:
             tar.addfile(member, io.BytesIO(raw))
         subprocess.run(self.command("tar", "-xz", "-C", stage), input=data.getvalue(), timeout=60, check=True)
         print(f"Private Engine evidence under {stage}", flush=True)
-        return self.command("python3", "-Bu", str(Path(stage) / "checkout" / SUITE / "faults/exercise.py"),
+        return self.command("python3", "-Bu", str(Path(stage) / "checkout" / SUITE / ("users/exercise_users.py" if users else "faults/exercise.py")),
                             str(Path(stage) / "config.json"))
 
     @contextmanager
@@ -136,19 +140,43 @@ def run(config, output):
     print(f"PASS: 3 faults, 7 settled Tasks, 4 historical patches. Evidence: {output}")
 
 
+def run_users(config, output):
+    engine = Engine(config)
+    command = engine.stage(config, users=True)
+    summary = None
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as child:
+        for line in child.stdout:
+            if line.startswith("{"):
+                msg = json.loads(line)
+                if msg.get("event") != "complete" or summary is not None:
+                    raise RuntimeError("unexpected account acceptance event")
+                summary = msg
+            else:
+                print(line, end="", flush=True)
+        if child.wait() or summary is None:
+            raise RuntimeError("multi-user acceptance incomplete")
+    summary["harness_files_sha256"] = engine.inputs
+    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"PASS: independently authenticated users, restart and historical patches. Evidence: {output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / ".switchback/subscription-faults.json")
     parser.add_argument("--output-parent", type=Path, default=ROOT / ".switchback/acceptance")
+    parser.add_argument("--users", action="store_true", help="verify two disposable users across a Backend restart")
     args = parser.parse_args()
     config = json.loads(args.config.read_bytes())
-    if not (ROOT / "web/node_modules/playwright").is_dir():
+    if not args.users and not (ROOT / "web/node_modules/playwright").is_dir():
         parser.error("install the checkout's web dependencies and Playwright Chromium first")
     os.umask(0o077)
     args.output_parent.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="subscription-faults-", dir=args.output_parent.resolve()))
     print(f"Local evidence: {output}", flush=True)
-    run(config, output)
+    if args.users:
+        run_users(config, output)
+    else:
+        run(config, output)
 
 
 if __name__ == "__main__":

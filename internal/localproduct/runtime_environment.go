@@ -104,7 +104,7 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 	}
 	if profile.ID == config.CodexSubscriptionV1 && (!environment.configuration.CodexSubscriptionEnabled ||
 		request.Command.TenantID != environment.configuration.Profile.TenantID ||
-		request.Command.UserID != environment.configuration.Profile.ActorUserID) {
+		!environment.configuration.allowsActor(request.Command.UserID)) {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("personal subscription owner mismatch")
 	}
 	if config.IsYHCAgentProfile(profile.ID) {
@@ -203,6 +203,7 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 	cleanupStorage = false
 	credentialRegistered = false
 	return workerapp.RuntimeProvisionRequest{
+		SubscriptionTenant: request.Command.TenantID, SubscriptionActor: request.Command.UserID,
 		WorkerSessionID: ownership.WorkerSessionID, WorkerRunID: ownership.WorkerRunID,
 		RuntimeInstanceID: ownership.RuntimeInstanceID, Generation: ownership.RuntimeGeneration,
 		ResourceProfile: workerapp.ProfileRef{ID: resource.ID, Revision: resource.Revision, Digest: resource.Digest},
@@ -237,6 +238,9 @@ func (environment *runtimeEnvironment) PrepareReplacementRuntime(
 	})
 	if err != nil {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement AgentProfile is unavailable or stale")
+	}
+	if profile.ID == config.CodexSubscriptionV1 && (!environment.configuration.CodexSubscriptionEnabled || state.TenantID != environment.configuration.Profile.TenantID || !environment.configuration.allowsActor(state.UserID)) {
+		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement subscription owner mismatch")
 	}
 	resource, ok := environment.profiles.RuntimeResource(state.ResourceProfileID)
 	if !ok {
@@ -456,6 +460,7 @@ func replacementProvisionRequest(
 	prepared preparedRuntime,
 ) workerapp.RuntimeProvisionRequest {
 	return workerapp.RuntimeProvisionRequest{
+		SubscriptionTenant: state.TenantID, SubscriptionActor: state.UserID,
 		WorkerSessionID: state.WorkerSessionID, WorkerRunID: state.RuntimeWorkerRunID,
 		RuntimeInstanceID: state.ReplacementRuntimeInstanceID,
 		Generation:        state.ReplacementGeneration,
