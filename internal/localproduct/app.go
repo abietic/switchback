@@ -76,6 +76,15 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	if err := requireSchema(ctx, pool, configuration.Assistant.Enabled); err != nil {
 		return nil, err
 	}
+	if configuration.FirstReportEngineID != "" {
+		var slotsReady bool
+		if err := pool.QueryRow(ctx, `SELECT to_regclass('first_report_engine_slot') IS NOT NULL`).Scan(&slotsReady); err != nil {
+			return nil, fmt.Errorf("inspect Engine capacity schema: %w", err)
+		}
+		if !slotsReady {
+			return nil, fmt.Errorf("Engine capacity needs migration 000031 before Backend startup")
+		}
+	}
 	objects, err := artifactlocal.NewObjectStore(configuration.DataRoot)
 	if err != nil {
 		return nil, err

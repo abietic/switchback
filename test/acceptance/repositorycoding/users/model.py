@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import time
 
 
 class Model(BaseHTTPRequestHandler):
@@ -28,6 +29,26 @@ class Model(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         print(json.dumps({"event": "authorized", "actor": actor, "case": case}), flush=True)
+        if case in self.server.gated:
+            until = time.monotonic() + 120
+            while not (Path("/fixture/gates") / case).exists():
+                if time.monotonic() >= until:
+                    self.send_error(504)
+                    return
+                time.sleep(0.1)
+        if case in self.server.faults:
+            status = self.server.faults[case]
+            error = ({"type": "invalid_request_error", "code": "invalid_api_key", "message": "Fixture login expired"}
+                     if status == 401 else {"type": "usage_limit_reached", "message": "Fixture quota reached",
+                                             "plan_type": "plus", "resets_in_seconds": 300})
+            print(json.dumps({"event": "fault", "case": case, "actor": actor, "status": status}), flush=True)
+            body = json.dumps({"error": error}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if any(item.get("type") == "function_call_output" for item in json.loads(payload)["input"]):
             item = {"type": "message", "id": "msg", "role": "assistant", "content": [
                 {"type": "output_text", "text": "Wrote and checked proof.txt."}]}
@@ -49,6 +70,8 @@ class Model(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     config = json.loads(Path("/fixture/accounts.json").read_bytes())
     with ThreadingHTTPServer(("0.0.0.0", 8081), Model) as server:
+        server.gated = config.get("gated", [])
+        server.faults = config.get("faults", {})
         server.accounts = config["accounts"]
         server.expected = config["expected"]
         server.serve_forever()

@@ -2,6 +2,7 @@
 services:
   switchback-backend:
     environment:
+      SWITCHBACK_SUBSCRIPTION_SLOTS: ${SWITCHBACK_SUBSCRIPTION_SLOTS:-1}
       SWITCHBACK_SUBSCRIPTION_USERS_FILE: /run/subscription-users.json
       SWITCHBACK_SUBSCRIPTION_TLS_CERT: /run/subscription-tls/backend.crt
       SWITCHBACK_SUBSCRIPTION_TLS_KEY: /run/subscription-tls/backend.key

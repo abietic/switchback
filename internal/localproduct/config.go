@@ -44,6 +44,7 @@ type Config struct {
 	FirstReportEngineID      string
 	CodexSubscriptionEnabled bool
 	SubscriptionUsers        *subscription.Users
+	SubscriptionSlots        int
 	SubscriptionTLSCert      string
 	SubscriptionTLSKey       string
 	YHCAgentProfileEnabled   bool
@@ -139,6 +140,14 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	switch value(lookup, "SWITCHBACK_SUBSCRIPTION_SLOTS", "1") {
+	case "1":
+		result.SubscriptionSlots = 1
+	case "2":
+		result.SubscriptionSlots = 2
+	default:
+		return Config{}, fmt.Errorf("subscription slots must be 1 or 2")
+	}
 	if file, present := lookup("SWITCHBACK_SUBSCRIPTION_USERS_FILE"); present {
 		result.SubscriptionUsers, err = subscription.LoadUsers(file, result.Profile.TenantID, result.WorkspaceID)
 		if err != nil {
@@ -193,6 +202,9 @@ func (configuration Config) Validate() error {
 		if err := absolutePath("Argus review config", configuration.ArgusReviewConfig); err != nil {
 			return err
 		}
+	}
+	if configuration.SubscriptionSlots < 0 || configuration.SubscriptionSlots > 2 || (configuration.SubscriptionSlots == 2 && configuration.SubscriptionUsers == nil) {
+		return fmt.Errorf("dual slots require authenticated subscription users")
 	}
 	if configuration.SubscriptionUsers != nil {
 		if !configuration.CodexSubscriptionEnabled || configuration.Assistant.Enabled || configuration.ArgusReviewConfig != "" {

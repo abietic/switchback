@@ -43,6 +43,7 @@ class UsersRun(FaultRun):
         self.tenant = "tenant-" + self.network
         self.actor = "a"
         self.model = self.network + "-model"
+        self.model_mounts = []
 
     def user(self, actor):
         return "user-" + actor + "-" + self.network
@@ -97,7 +98,7 @@ class UsersRun(FaultRun):
     def launch(self, name, *options):
         if name == self.backend:
             super().launch(self.model, "--network-alias", "users-model", "--read-only", "--cap-drop", "ALL",
-                           *bind(HERE / "model.py", "/fixture/model.py"), *bind(self.path / "model.json", "/fixture/accounts.json"),
+                           *self.model_mounts, *bind(HERE / "model.py", "/fixture/model.py"), *bind(self.path / "model.json", "/fixture/accounts.json"),
                            "--user", "0:0", "--entrypoint", "python3", self.worker_image, "-Bu", "/fixture/model.py")
             options = (*bind(self.path / "users.json", "/run/subscription-users.json"), *bind(self.tls/"key", "/run/users.key"),
                        *bind(self.tls/"cert", "/run/users.crt"), *options)
@@ -134,10 +135,14 @@ class UsersRun(FaultRun):
         finally:
             conn.close()
 
-    def verify_task(self, key):
+    def submit(self, key):
+        self.actor = key[0]
+        return self.create_task(key, "Write the case name for SBCASE_" + key + " into proof.txt and check it.")
+
+    def verify_task(self, key, submitted=None, resident=0):
         self.actor = key[0]
         peer = "b" if self.actor == "a" else "a"
-        task, view = self.create_task(key, "Write the case name for SBCASE_" + key + " into proof.txt and check it.")
+        task, view = submitted or self.submit(key)
         data = self.await_state(task, "delivered")
         record = self.settlement(task,key)
         record["native_turn"] = self.native_turn(record,key)
@@ -158,7 +163,7 @@ class UsersRun(FaultRun):
         revision = self.await_state(task,"completed")["revision"]
         row = self.sql(f"SELECT s.session_revision,i.runtime_instance_id,i.container_id FROM worker_sessions s JOIN runtime_instances i ON s.active_runtime_instance_id=i.runtime_instance_id WHERE s.worker_session_id='{session}'")
         rev, runtime, worker = row.split("|")
-        require(self.capacity_counts()=="1|1", "single-slot capacity differs")
+        require(self.capacity_counts() == f"{resident+1}|{resident+1}", "unexpected capacity before close")
         holder, = docker("ps","-q","--filter","label="+h["RUNTIME_ID"]+"="+runtime,"--filter","label=com.switchback.managed=native-account-holder").splitlines()
         held, ran = json.loads(docker("inspect",holder,worker))
         mounts = [m.get("Name") for m in held["Mounts"] if m["Destination"]=="/home/switchback-agent"]
@@ -167,7 +172,7 @@ class UsersRun(FaultRun):
         close=dict(expected_session_revision=int(rev),idempotency_key="close-"+session)
         self.request(f"/api/v1/worker-sessions/{session}/close",close,expected=404,actor=peer)
         self.request(f"/api/v1/worker-sessions/{session}/close",close)
-        require(self.capacity_counts()=="0|0","closed Session still owns the slot")
+        require(self.capacity_counts() == f"{resident}|{resident}", "closed Session still owns the slot")
         self.completed[key]=dict(**record,**artifact,final_revision=revision,actor=self.actor,volume=mounts[0])
 
     def verify_cases(self):
@@ -219,7 +224,7 @@ class UsersRun(FaultRun):
                 (self.path/name).unlink(missing_ok=True)
 
 
-def main():
+def main(run_type=UsersRun):
     parser=argparse.ArgumentParser()
     parser.add_argument("config",type=Path)
     args=parser.parse_args()
@@ -232,7 +237,7 @@ def main():
         require(re.fullmatch("sha256:[0-9a-f]{64}",image),"immutable image ID required")
         setattr(args,role+"_image",image)
     with h["engine_lock"]():
-        run=UsersRun(args)
+        run=run_type(args)
         try:
             run.preflight()
             run.setup_fixture()

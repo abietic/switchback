@@ -35,7 +35,7 @@ class Engine:
             return [*self.ssh, "--", self.host, shlex.join(["sudo", "-n", *args])]
         return ([] if os.geteuid() == 0 else ["sudo", "-n"]) + list(args)
 
-    def stage(self, config, *, users=False):
+    def stage(self, config, *, users=False, dual=False):
         parent = Path(config.get("state_root", "/var/tmp"))
         if not parent.is_absolute():
             raise ValueError("state_root must be absolute on the Engine host")
@@ -50,7 +50,11 @@ class Engine:
                  Path("deploy/local/migrate-postgres.sh"), *sorted(p.relative_to(ROOT) for p in (ROOT / "migrations").glob("*.sql"))]
         if users:
             paths += [SUITE / "users/exercise_users.py", SUITE / "users/model.py", Path("deploy/local/nginx.subscription-users.conf")]
+        if dual:
+            paths.append(SUITE / "users/dual.py")
         receipts = [*paths, Path("scripts/run-subscription-fault-acceptance")]
+        if dual:
+            receipts.append(SUITE / "users/browser.cjs")
         if not users:
             receipts.append(SUITE / "faults/browser.cjs")
         self.inputs = {str(p): hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in receipts}
@@ -65,7 +69,7 @@ class Engine:
             tar.addfile(member, io.BytesIO(raw))
         subprocess.run(self.command("tar", "-xz", "-C", stage), input=data.getvalue(), timeout=60, check=True)
         print(f"Private Engine evidence under {stage}", flush=True)
-        return self.command("python3", "-Bu", str(Path(stage) / "checkout" / SUITE / ("users/exercise_users.py" if users else "faults/exercise.py")),
+        return self.command("python3", "-Bu", str(Path(stage) / "checkout" / SUITE / ("users/dual.py" if dual else "users/exercise_users.py" if users else "faults/exercise.py")),
                             str(Path(stage) / "config.json"))
 
     @contextmanager
@@ -140,14 +144,25 @@ def run(config, output):
     print(f"PASS: 3 faults, 7 settled Tasks, 4 historical patches. Evidence: {output}")
 
 
-def run_users(config, output):
+def run_users(config, output, dual=False):
     engine = Engine(config)
-    command = engine.stage(config, users=True)
+    command = engine.stage(config, users=True, dual=dual)
     summary = None
-    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as child:
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
         for line in child.stdout:
             if line.startswith("{"):
                 msg = json.loads(line)
+                if dual and msg.get("event") == "pages":
+                    mode = msg["mode"]
+                    if mode not in ("expired","quota") or not re.fullmatch(r"worker-session-[a-z0-9]+", msg["session"]):
+                        raise RuntimeError("invalid browser check")
+                    with engine.browser_origin(msg["ip"]) as origin:
+                        subprocess.run(["node", str(ROOT / SUITE / "users/browser.cjs"),
+                                        origin.replace("http://","https://",1), str(output / (mode + ".png"))],
+                                       input=json.dumps(msg), text=True, timeout=60, check=True)
+                    child.stdin.write(msg["session"] + "\n")
+                    child.stdin.flush()
+                    continue
                 if msg.get("event") != "complete" or summary is not None:
                     raise RuntimeError("unexpected account acceptance event")
                 summary = msg
@@ -157,14 +172,17 @@ def run_users(config, output):
             raise RuntimeError("multi-user acceptance incomplete")
     summary["harness_files_sha256"] = engine.inputs
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(f"PASS: independently authenticated users, restart and historical patches. Evidence: {output}")
+    case = "concurrent 401/429 isolation" if dual else "sequential users and Backend restart"
+    print(f"PASS: {case}; historical patches verified. Evidence: {output}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / ".switchback/subscription-faults.json")
     parser.add_argument("--output-parent", type=Path, default=ROOT / ".switchback/acceptance")
-    parser.add_argument("--users", action="store_true", help="verify two disposable users across a Backend restart")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dual", action="store_true", help="verify overlapping subscription Tasks and fault isolation")
+    mode.add_argument("--users", action="store_true", help="verify two disposable users across a Backend restart")
     args = parser.parse_args()
     config = json.loads(args.config.read_bytes())
     if not args.users and not (ROOT / "web/node_modules/playwright").is_dir():
@@ -173,8 +191,8 @@ def main():
     args.output_parent.mkdir(parents=True, exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="subscription-faults-", dir=args.output_parent.resolve()))
     print(f"Local evidence: {output}", flush=True)
-    if args.users:
-        run_users(config, output)
+    if args.users or args.dual:
+        run_users(config, output, dual=args.dual)
     else:
         run(config, output)
 
