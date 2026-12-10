@@ -16,15 +16,7 @@ class DualRun(UsersRun):
     gated = ("a1", "b1", "b3", "a3")
 
     def setup_fixture(self):
-        original, candidate = ("switchback-dual:" + self.network + suffix for suffix in ("-input", "-issuer"))
-        for tag in (original, candidate):
-            require(not docker("image", "ls", "-q", "--filter", "reference="+tag), "fixture tag collision")
-        docker("tag", self.worker_image, original)
-        self.tags.append(original)
-        self.tags.append(candidate)
-        docker("build", "--pull=false", "--network", "none", "--build-arg", "WORKER_IMAGE="+original,
-               "-t", candidate, str(HERE), timeout=180)
-        self.worker_image = docker("image", "inspect", "--format", "{{.Id}}", candidate)
+        self.build_fixture_worker(HERE, "switchback-dual")
         return super().setup_fixture()
 
     def cleanup(self):
@@ -32,7 +24,7 @@ class DualRun(UsersRun):
             super().cleanup()
         finally:
             for tag in reversed(self.tags):
-                docker("image", "rm", tag, check=False)
+                docker("image", "rm", "--no-prune", tag, check=False)
 
     def make_accounts(self):
         super().make_accounts()

@@ -59,20 +59,28 @@ class FaultRun(Run):
         # Allow the replay UID to traverse the bind-mounted fixture. Exported file modes are hashed.
         (self.args.snapshot / "source").chmod(0o755)
 
-    def setup_fixture(self):
-        self.prepare_source()
-        # Build from an already inspected local image. The test-only entrypoint is never installed on it.
-        # tempfile suffixes can end in '_', valid in a tag but not a repository name.
-        source_tag = "switchback-faults:" + self.network + "-input"
-        test_tag = "switchback-faults:" + self.network + "-fixture"
+    def build_fixture_worker(self, directory, prefix):
+        source_tag = prefix + ":" + self.network + "-input"
+        test_tag = prefix + ":" + self.network + "-fixture"
         for tag in (source_tag, test_tag):
             require(not docker("image", "ls", "-q", "--filter", "reference=" + tag), "fixture tag already exists")
-        docker("tag", self.worker_image, source_tag)
-        self.tags.append(source_tag)
+        # Give BuildKit a named snapshot without tagging and later deleting the
+        # operator's only reference to a trusted, possibly untagged input image.
+        source = docker("create", "--pull=never", "--network", "none", "--name", self.network+"-input-snapshot",
+                        self.worker_image)
+        try:
+            docker("commit", source, source_tag)
+            self.tags.append(source_tag)
+        finally:
+            docker("rm", "-v", source)
         self.tags.append(test_tag)
-        docker("build", "--pull=false", "--network", "none", "--build-arg", "WORKER_IMAGE=" + source_tag,
-               "-t", test_tag, str(FIXTURE), timeout=180)
+        docker("build", "--pull=false", "--network", "none", "--build-arg", "WORKER_IMAGE="+source_tag,
+               "-t", test_tag, str(directory), timeout=180)
         self.worker_image = docker("image", "inspect", "--format", "{{.Id}}", test_tag)
+
+    def setup_fixture(self):
+        self.prepare_source()
+        self.build_fixture_worker(FIXTURE, "switchback-faults")
         tenant, actor = "tenant-" + self.network, "user-" + self.network
         scope = hashlib.sha256(json.dumps(["codex", tenant, actor]).encode()).hexdigest()
         volume = "switchback-codex-account-" + scope
@@ -289,7 +297,7 @@ class FaultRun(Run):
                 docker("volume", "rm", self.account)
             for tag in reversed(self.tags):
                 if docker("image", "ls", "-q", "--filter", "reference=" + tag):
-                    docker("image", "rm", tag)
+                    docker("image", "rm", "--no-prune", tag)
 
 
 def main():
