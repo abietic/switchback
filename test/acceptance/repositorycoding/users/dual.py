@@ -52,13 +52,19 @@ class DualRun(UsersRun):
             require(all(row["event"] != "rejected" for row in rows), "model credential mismatch")
             return {fault, healthy}.issubset({e["case"] for e in rows if e["event"] == "authorized"})
         wait_for(arrived, "two authenticated model requests did not overlap", 100)
-        overlap = self.sql(f"""SELECT r.task_id,r.worker_run_id,i.runtime_instance_id,c.slot
+        overlap = self.sql(f"""SELECT r.task_id,r.worker_run_id,i.runtime_instance_id,i.container_id,c.slot
             FROM worker_runs r JOIN worker_sessions s USING(worker_session_id)
             JOIN runtime_instances i ON i.runtime_instance_id=s.active_runtime_instance_id
             JOIN first_report_capacity_reservations c ON c.task_id=r.task_id
             WHERE r.task_id IN ('{bad[0]}','{good[0]}') AND r.status='running' AND i.status='active' ORDER BY c.slot""").splitlines()
         require(len(overlap) == 2 and [x.split("|")[-1] for x in overlap] == ["1", "2"]
                 and self.capacity_counts() == "2|2", "both active Runs must own distinct slots")
+        holder_volumes = {}
+        for row in overlap:
+            task, _, runtime, worker, _ = row.split("|")
+            actor = fault[0] if task == bad[0] else healthy[0]
+            holder_volumes[actor] = self.check_mounts(actor, runtime, worker)
+        require(len(set(holder_volumes.values())) == 2, "overlapping holders share an account volume")
         (self.gates / fault).touch()
         self.actor = fault[0]
         current = self.await_state(bad[0], "waiting_user")
@@ -87,7 +93,7 @@ class DualRun(UsersRun):
         require(self.capacity_counts() == "0|0", "fault Session capacity was not released")
         self.verify_task(recovered)
         require(self.settlement(bad[0],mode) == record, "recovery duplicated the failed settlement")
-        return dict(outcome=record, native_turn=turn, overlap=overlap, healthy=[healthy,next_healthy], recovered=recovered)
+        return dict(outcome=record, native_turn=turn, overlap=overlap, holder_volumes=holder_volumes, healthy=[healthy,next_healthy], recovered=recovered)
 
     def verify_cases(self):
         self.request("/api/v1/tasks/create-options", actor="", expected=401)

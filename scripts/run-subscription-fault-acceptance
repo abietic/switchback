@@ -147,6 +147,7 @@ def run(config, output):
 def run_users(config, output, dual=False):
     engine = Engine(config)
     command = engine.stage(config, users=True, dual=dual)
+    verified_modes = []
     summary = None
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
         for line in child.stdout:
@@ -154,12 +155,13 @@ def run_users(config, output, dual=False):
                 msg = json.loads(line)
                 if dual and msg.get("event") == "pages":
                     mode = msg["mode"]
-                    if mode not in ("expired","quota") or not re.fullmatch(r"worker-session-[a-z0-9]+", msg["session"]):
+                    if mode != {0:"expired",1:"quota"}.get(len(verified_modes)) or not re.fullmatch(r"worker-session-[a-z0-9]+", msg["session"]):
                         raise RuntimeError("invalid browser check")
                     with engine.browser_origin(msg["ip"]) as origin:
                         subprocess.run(["node", str(ROOT / SUITE / "users/browser.cjs"),
                                         origin.replace("http://","https://",1), str(output / (mode + ".png"))],
                                        input=json.dumps(msg), text=True, timeout=60, check=True)
+                    verified_modes.append(mode)
                     child.stdin.write(msg["session"] + "\n")
                     child.stdin.flush()
                     continue
@@ -168,8 +170,10 @@ def run_users(config, output, dual=False):
                 summary = msg
             else:
                 print(line, end="", flush=True)
-        if child.wait() or summary is None:
+        if child.wait() or summary is None or (dual and verified_modes != ["expired", "quota"]):
             raise RuntimeError("multi-user acceptance incomplete")
+    if dual:
+        summary["verified_page_pairs"] = verified_modes
     summary["harness_files_sha256"] = engine.inputs
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     case = "concurrent 401/429 isolation" if dual else "sequential users and Backend restart"

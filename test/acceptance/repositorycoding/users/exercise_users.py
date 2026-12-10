@@ -164,16 +164,20 @@ class UsersRun(FaultRun):
         row = self.sql(f"SELECT s.session_revision,i.runtime_instance_id,i.container_id FROM worker_sessions s JOIN runtime_instances i ON s.active_runtime_instance_id=i.runtime_instance_id WHERE s.worker_session_id='{session}'")
         rev, runtime, worker = row.split("|")
         require(self.capacity_counts() == f"{resident+1}|{resident+1}", "unexpected capacity before close")
-        holder, = docker("ps","-q","--filter","label="+h["RUNTIME_ID"]+"="+runtime,"--filter","label=com.switchback.managed=native-account-holder").splitlines()
-        held, ran = json.loads(docker("inspect",holder,worker))
-        mounts = [m.get("Name") for m in held["Mounts"] if m["Destination"]=="/home/switchback-agent"]
-        require(mounts==[self.accounts[self.actor]] and held["HostConfig"]["NetworkMode"]=="container:"+worker
-                and all(m.get("Name") not in self.accounts.values() for m in ran["Mounts"]), "account holder scope mismatch")
+        volume = self.check_mounts(self.actor, runtime, worker)
         close=dict(expected_session_revision=int(rev),idempotency_key="close-"+session)
         self.request(f"/api/v1/worker-sessions/{session}/close",close,expected=404,actor=peer)
         self.request(f"/api/v1/worker-sessions/{session}/close",close)
         require(self.capacity_counts() == f"{resident}|{resident}", "closed Session still owns the slot")
-        self.completed[key]=dict(**record,**artifact,final_revision=revision,actor=self.actor,volume=mounts[0])
+        self.completed[key]=dict(**record,**artifact,final_revision=revision,actor=self.actor,volume=volume)
+
+    def check_mounts(self, actor, runtime, worker):
+        holder, = docker("ps","-q","--filter","label="+h["RUNTIME_ID"]+"="+runtime,"--filter","label=com.switchback.managed=native-account-holder").splitlines()
+        held, ran = json.loads(docker("inspect",holder,worker))
+        mounts = [m.get("Name") for m in held["Mounts"] if m["Destination"]=="/home/switchback-agent"]
+        require(mounts==[self.accounts[actor]] and held["HostConfig"]["NetworkMode"]=="container:"+worker
+                and all(m.get("Name") not in self.accounts.values() for m in ran["Mounts"]), "account holder scope mismatch")
+        return mounts[0]
 
     def verify_cases(self):
         # Present A's generated bearer for a marker assigned to B, through the same model endpoint.
