@@ -109,6 +109,7 @@ type HandlerOptions struct {
 	Actor          FixedActor
 	Commands       CommandService
 	Assistant      AssistantCommandService
+	SessionClose   SessionCloseOptions
 	DeliveryReview DeliveryReviewOptions
 	CreateOptions  func() TaskCreateOptions
 }
@@ -165,6 +166,7 @@ func newHandler(options HandlerOptions) http.Handler {
 	mux.HandleFunc("POST /api/v1/tasks", handler.createTask)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/{action}", handler.taskCommand)
 	registerDeliveryReview(mux, options.Actor, options.DeliveryReview)
+	options.SessionClose.register(mux, options.Actor)
 	mux.HandleFunc("POST /api/v1/worker-sessions/{worker_session_id}/{action}", handler.sessionCommand)
 	mux.HandleFunc("POST /api/v1/assistant/conversations", handler.createConversation)
 	mux.HandleFunc("POST /api/v1/assistant/conversations/{conversation_id}/open", handler.openConversation)

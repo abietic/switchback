@@ -137,6 +137,16 @@ after Argus review. The browser checks each version's CSV and receipt at both
 viewports after Accept. The fake upstream receives two local requests. Omit
 both `--named-reports` and `--market-fixture` when selecting this scenario.
 
+### WorkerSession close and replay
+
+Append `--close-session` to the browser command to close the idle Session
+after Accept. The browser submits the real close, drops the first successful
+response locally, then reloads the same tab and uses the workbench retry button.
+The runner requires matching request bytes and response bytes, one recorded
+receipt, one close event, one runtime release event, and exactly one slot
+release. Both viewports reopen the two frozen reports and their receipts after
+closure.
+
 ### API smoke
 
 The full acceptance runs a fresh Task through the normal production Backend,

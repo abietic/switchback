@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,6 +15,9 @@ const commands = [];
 const profile = 'deepseek-yhc-first-report-v1';
 const reworkMarker = 'REWORK-RESEARCH-REPORT';
 let taskId;
+let closeReady;
+let closeProof;
+const closeRequests = [];
 let first;
 let second;
 
@@ -41,7 +45,7 @@ const initialMarker = apiMigration ? 'OFFLINE-API-MIGRATION-INITIAL-REPORT' : 'O
 assert.match(listener.guest_evidence, /^\/var\/lib\/switchback-engine\/switchback-first-report-stub-[a-z0-9_]+$/);
 
 async function signal(name) {
-  assert.equal(name, 'browser-completed');
+  assert.ok(['browser-completed', 'browser-close-retried'].includes(name));
   await promisify(execFile)(lima, ['shell', '--workdir', '/', vm, 'sudo', '-n', 'touch',
     listener.guest_evidence + '/control/' + name], { timeout: 15000 });
 }
@@ -66,6 +70,24 @@ const context = await browser.newContext({
   serviceWorkers: 'block',
   recordVideo: { dir: join(out, 'video'), size: { width: 1440, height: 900 } },
 });
+if (listener.close_session) {
+  await context.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const faultKey = 'switchback-test-drop-close-response';
+      const drop = init?.method === 'POST' && typeof input === 'string' && sessionStorage.getItem(faultKey) === input;
+      if (drop) sessionStorage.removeItem(faultKey);
+      const response = await fetch(input, init);
+      // Use the real browser request and credentials, but do not deliver the
+      // first successful response to the workbench.
+      if (drop && response.ok) {
+        sessionStorage.setItem('switchback-test-first-close-response',await response.text());
+        throw new TypeError('Simulated lost close response');
+      }
+      return response;
+    };
+  });
+}
 let blockedOtherPosts = 0;
 let routeFailure;
 await context.route('**/*', async (route) => {
@@ -74,6 +96,16 @@ await context.route('**/*', async (route) => {
     const url = new URL(request.url());
     if (url.origin !== origin) return route.abort();
     if (request.method() === 'GET' || request.method() === 'HEAD') return route.continue();
+    if (closeReady && request.method() === 'POST' && url.pathname === '/api/v1/worker-sessions/' + closeReady.session + '/close') {
+      assert.ok(closeRequests.length < 2, 'expected only the initial close and the explicit retry');
+      const closeRequest = request.postDataJSON();
+      assert.deepEqual(Object.keys(closeRequest).sort(), ['expected_session_revision','idempotency_key']);
+      assert.match(closeRequest.idempotency_key,/^web-/);
+      assert.equal(closeRequest.expected_session_revision,closeReady.revision);
+      closeRequests.push(request.postData());
+      if (closeRequests.length === 2) assert.equal(closeRequests[1],closeRequests[0]);
+      return await route.continue();
+    }
     const action = ['create', 'rework', 'accept'][commands.length];
     const target = action === 'create' ? undefined : action === 'rework' ? first : second;
     const path = action === 'create' ? '/api/v1/tasks' : target && `/api/v1/tasks/${target.task_id}/${action}`;
@@ -383,6 +415,77 @@ try {
   assert.equal(workerSnapshot.data.task_status, 'completed');
   assert.equal(workerSnapshot.data.task_revision, detail.revision);
   assert.ok(workerSnapshot.available_actions.every(({ action }) => !['task.accept', 'task.rework'].includes(action)));
+  if (listener.close_session) {
+    closeReady = await gate('close-ready');
+    assert.equal(closeReady.session,first.worker_session_id);
+    const originalURL = page.url();
+    await page.getByText('运行诊断',{exact:true}).click();
+    await page.getByRole('button',{name:'关闭会话',exact:true}).click();
+    await screenshot('close-confirmation');
+    const closePath = '/api/v1/worker-sessions/'+closeReady.session+'/close';
+    const isCloseReply = r => r.request().method()==='POST' && r.url()===origin+closePath;
+    await page.evaluate(path => sessionStorage.setItem('switchback-test-drop-close-response',path),closePath);
+    const initialReply = page.waitForResponse(isCloseReply);
+    await page.getByRole('button',{name:'确认关闭',exact:true}).click();
+    const initialResponse = await initialReply;
+    assert.equal(initialResponse.status(),200);
+    await page.getByText('关闭结果待确认。重试将使用原请求。',{exact:true}).waitFor();
+    const firstCloseBody = await page.evaluate(() => {
+      const key = 'switchback-test-first-close-response';
+      const raw = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+      return raw;
+    });
+    assert.ok(firstCloseBody);
+    const firstCloseResponse = Buffer.from(firstCloseBody);
+    assert.equal(closeRequests.length,1);
+    assert.ok(firstCloseResponse?.length);
+    const firstClose = await gate('closed');
+    assert.equal(firstClose.key,JSON.parse(closeRequests[0]).idempotency_key);
+    assert.deepEqual(firstClose.receipt,JSON.parse(firstCloseResponse));
+    await mark('关闭已生效，模拟浏览器未收到回执');
+    await screenshot('close-response-lost');
+    await page.reload({waitUntil:'domcontentloaded'});
+    await page.getByText('运行诊断',{exact:true}).click();
+    const retry = page.getByRole('button',{name:'重试关闭',exact:true});
+    await retry.waitFor();
+    await mark('刷新后从页面重试同一关闭请求');
+    await screenshot('close-retry-after-refresh');
+    const reply = page.waitForResponse(isCloseReply);
+    await retry.click();
+    const response = await reply;
+    assert.equal(response.status(),200);
+    const repeatedResponse = await response.body();
+    assert.equal(closeRequests.length,2);
+    assert.deepEqual(repeatedResponse,firstCloseResponse);
+    const closeReceipt = JSON.parse(repeatedResponse);
+    await writeFile(join(out,'close-first-response.json'),firstCloseResponse,{mode:0o600});
+    await writeFile(join(out,'close-retry-response.json'),repeatedResponse,{mode:0o600});
+    await signal('browser-close-retried');
+    closeProof = await gate('close-retried');
+    assert.equal(closeProof.key,firstClose.key);
+    assert.deepEqual(closeProof.receipt,closeReceipt);
+    closeProof.browser_retry = {
+      request_count:closeRequests.length, replay_after_refresh:true,
+      request_sha256:createHash('sha256').update(closeRequests[0]).digest('hex'),
+      response_sha256:createHash('sha256').update(repeatedResponse).digest('hex'),
+      same_request:true, same_response:true,
+    };
+    assert.equal(closeReceipt.worker_session_id,first.worker_session_id);
+    assert.equal(closeReceipt.closed_revision,closeReady.revision+1);
+    await page.goto(originalURL);
+    await page.reload({waitUntil:'domcontentloaded'});
+    const closedView = await context.request.get(origin+workerPath);
+    const detailAfter = (await closedView.json()).data;
+    assert.equal(detailAfter.status,'closed');
+    assert.equal(detailAfter.task_status,'completed');
+    assert.equal(detailAfter.session_revision,Number(closeProof.after[1]));
+    await page.getByText('运行诊断',{exact:true}).click();
+    await page.getByText('会话已关闭',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'关闭会话',exact:true}).count(),0);
+    await screenshot('desktop-session-closed');
+    await page.getByText('运行诊断',{exact:true}).click();
+  }
   for (const turn of workerSnapshot.data.timeline_groups) {
     for (const field of ['started_at', 'terminal_at', 'latest_checkpointed_at']) {
       assert.match(turn[field], /Z$/, 'UTC clock on completed Worker turn: ' + field);
@@ -420,6 +523,12 @@ try {
   await row.getByRole('button', { name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle }).click();
   await page.waitForURL(origin + '/workers/' + first.worker_session_id);
   await page.reload({ waitUntil: 'domcontentloaded' });
+  if (closeProof) {
+    const worker = (await (await context.request.get(origin+workerPath)).json()).data;
+    assert.equal(worker.status,'closed');
+    assert.equal(worker.task_status,'completed');
+    assert.equal(worker.session_revision,Number(closeProof.after[1]));
+  }
   const navigation = page.getByRole('navigation', { name: 'Worker views' });
   await navigation.getByRole('button', { name: '对话与过程' }).click();
   await page.getByLabel('Worker timeline').waitFor();
@@ -457,6 +566,7 @@ try {
     refreshed_status: listed.status, refreshed_revision: detail.revision,
     first_artifact_id: first.artifact_id, second_artifact_id: second.artifact_id,
     reopened_viewports: [1440, 390], mobile_refreshed_status: mobileTask.status,
+    session_close: closeProof, original_worker_url: origin + "/workers/" + first.worker_session_id,
     named_reports: namedReports, api_migration: apiMigration, a1_receipt: siblingReceipt ? compactReceipt(siblingReceipt) : null,
     metric_tables: [sibling, first, second].filter(item => item?.metric_table).map(item => ({
       artifact_id: item.artifact_id, checksum: item.checksum, rows: item.metric_table,

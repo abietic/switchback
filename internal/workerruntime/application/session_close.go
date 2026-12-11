@@ -4,9 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+)
+
+var (
+	ErrCloseTargetUnavailable = errors.New("WorkerSession close target is unavailable")
+	ErrCloseStale             = errors.New("stale WorkerSession revision")
+	ErrCloseBusy              = errors.New("WorkerSession is not idle and unbound")
+	ErrCloseKeyConflict       = errors.New("close idempotency key conflicts with another request")
 )
 
 type CloseSessionCommand struct {
@@ -102,10 +110,10 @@ func (s CloseSessionService) Close(ctx context.Context, c CloseSessionCommand) (
 
 func (t SessionCloseTarget) Check(rev uint64) error {
 	if t.Revision != rev {
-		return fmt.Errorf("stale WorkerSession revision")
+		return ErrCloseStale
 	}
 	if t.Busy || (t.Status != "interactive" && t.Status != "idle") {
-		return fmt.Errorf("WorkerSession is not idle and unbound")
+		return ErrCloseBusy
 	}
 	return nil
 }

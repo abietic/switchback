@@ -22,7 +22,7 @@ func TestAccountControlsFollowAuthenticatedOwner(t *testing.T) {
 	pass := strings.Repeat("x", 32)
 	users := &Users{tenant: "tenant", controlRoot: root, digests: map[string][32]byte{"a": sha256.Sum256([]byte(pass)), "b": sha256.Sum256([]byte(pass + "b"))}}
 	handlers := map[string]http.Handler{"a": http.NotFoundHandler(), "b": http.NotFoundHandler()}
-	mux := users.Handler(handlers, nil)
+	mux := users.Handler(handlers)
 	for _, actor := range []string{"a", "b"} {
 		dir := filepath.Join(root, controlScope("tenant", actor))
 		if err := os.Mkdir(dir, 0700); err != nil {

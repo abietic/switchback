@@ -25,6 +25,7 @@ import {
 } from "react";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 import type { PendingCommand } from "../../state/clientViewReplica";
+import { SessionCloseControl } from "./components/SessionCloseControl";
 import { ApprovalControls } from "./components/ApprovalControls";
 import { WorkerCommandComposer } from "./components/WorkerCommandComposer";
 import {
@@ -200,6 +201,8 @@ export function WorkerDetailPage({
               <div className="studio-diagnostics-drawer">
                 <ExecutionStatus worker={worker} />
                 <dl className="metadata-list"><div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div><div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div><div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div><div><dt>Runtime</dt><dd>{worker.runtime_health} · Generation {worker.runtime_generation}</dd></div></dl>
+                {diagnosticsOpen && <SessionCloseControl key={worker.worker_session_id} session={worker.worker_session_id}
+                  revision={worker.session_revision} status={worker.status} enabled={mutationsEnabled && !historical} refresh={onStale} />}
                 {diagnosticsOpen ? <WorkerDiagnostics sessionId={worker.worker_session_id}
                   runId={round?.worker_run_id ?? worker.active_worker_run_id}
                   turnId={round?.agent_turn_id ?? (worker.active_worker_run_id ? worker.active_agent_turn_id : undefined)} /> : null}
