@@ -169,8 +169,12 @@ class UsersRun(FaultRun):
         require(self.capacity_counts() == f"{resident+1}|{resident+1}", "unexpected capacity before close")
         volume = self.check_mounts(self.actor, runtime, worker)
         close=dict(expected_session_revision=int(rev),idempotency_key="close-"+session)
-        self.request(f"/api/v1/worker-sessions/{session}/close",close,expected=404,actor=peer)
-        self.request(f"/api/v1/worker-sessions/{session}/close",close)
+        path = f"/api/v1/worker-sessions/{session}/close"
+        self.request(path, expected=404, actor=peer)
+        self.request(path, close, expected=404, actor=peer)
+        target = json.loads(self.request(path))
+        require(target == dict(worker_session_id=session, session_revision=int(rev), can_close=True), "incorrect owner close eligibility")
+        self.request(path, close)
         require(self.capacity_counts() == f"{resident}|{resident}", "closed Session still owns the slot")
         self.completed[key]=dict(**record,**artifact,final_revision=revision,actor=self.actor,volume=volume)
 

@@ -18,7 +18,7 @@ func TestSubscriptionSubjectsAreBoundAtHTTPSIngress(t *testing.T) {
 	for _, actor := range []string{"alice", "bob"} {
 		handlers[actor] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, actor) })
 	}
-	api := users.Handler(handlers, func(http.ResponseWriter, *http.Request, string) { t.Fatal("unexpected close") })
+	api := users.Handler(handlers)
 	for _, tc := range []struct {
 		scheme, actor, password, method, path, origin string
 		status                                        int

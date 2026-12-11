@@ -30,6 +30,9 @@ func readCloseTarget(ctx context.Context, q interface {
  WHERE s.tenant_id=$1 AND s.user_id=$2 AND s.workspace_id=$3 AND s.worker_session_id=$4`
 	var t app.SessionCloseTarget
 	err := q.QueryRow(ctx, query, c.TenantID, c.ActorID, c.WorkspaceID, c.SessionID).Scan(&t.Status, &t.Revision, &t.Busy, &t.Runtime.RuntimeInstanceID, &t.Runtime.ExpectedContainerID, &t.Runtime.Generation, &t.PinnedEngine)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, app.ErrCloseTargetUnavailable
+	}
 	return t, err
 }
 
@@ -54,7 +57,7 @@ func (store *RuntimeCleanupStore) CommitSessionClose(ctx context.Context, c app.
 		err = tx.QueryRow(ctx, `SELECT request_digest,response_body FROM idempotency_results WHERE tenant_id=$1 AND actor_user_id=$2 AND operation='close_worker_session' AND idempotency_key=$3`, c.TenantID, c.ActorID, c.IdempotencyKey).Scan(&saved, &result)
 		if err == nil {
 			if saved != digest {
-				return fmt.Errorf("close idempotency key conflicts with another request")
+				return app.ErrCloseKeyConflict
 			}
 			if result.CleanupID != "" {
 				return releaseClosedSessionCapacity(ctx, tx, c.SessionID, result.CleanupID)
@@ -72,7 +75,7 @@ func (store *RuntimeCleanupStore) CommitSessionClose(ctx context.Context, c app.
 			return fmt.Errorf("runtime owner engine mismatch")
 		}
 		if actual.Runtime != target.Runtime || actual.PinnedEngine != target.PinnedEngine {
-			return platform.ErrRevisionConflict
+			return app.ErrCloseStale
 		}
 		result, err = commitCloseSession(ctx, tx, c, actual, digest, engineID)
 		return err

@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -20,6 +21,12 @@ func (capacityCloseEngine) ResolveCloseEngine(_ context.Context, pinned string, 
 }
 func (capacityCloseEngine) Cleanup(context.Context, app.RuntimeCleanupRequest) (app.RuntimeCleanupObservation, error) {
 	return app.RuntimeCleanupObservation{Confirmed: true, ObservedAt: time.Now().UTC()}, nil
+}
+
+type interruptedCleanup struct{ capacityCloseEngine }
+
+func (interruptedCleanup) Cleanup(context.Context, app.RuntimeCleanupRequest) (app.RuntimeCleanupObservation, error) {
+	return app.RuntimeCleanupObservation{}, errors.New("engine unavailable")
 }
 
 func TestCloseReleasesOnlyReusableCapacityAfterConfirmedCleanup(t *testing.T) {
@@ -59,9 +66,27 @@ VALUES ('permit','session','task','task',1,1,1,1,'capacity','revoked','p',now()+
 			const reservation = `INSERT INTO first_report_capacity_reservations VALUES('permit','engine','task',1,'local_standard_v1','digest',1,1,1,now(),now())`
 			exec(reservation)
 			cmd := app.CloseSessionCommand{TenantID: "tenant-local", ActorID: "user-local", WorkspaceID: "workspace-demo", SessionID: "session", ExpectedRevision: 1, IdempotencyKey: "close-once"}
-			closer := app.CloseSessionService{Store: worker.NewRuntimeCleanupStore(pool), Engine: capacityCloseEngine{}}
+			closer := app.CloseSessionService{Store: worker.NewRuntimeCleanupStore(pool), Engine: interruptedCleanup{}}
+			pending, err := closer.Close(ctx, cmd)
+			if err == nil || pending.CleanupID == "" {
+				t.Fatalf("expected committed close with pending cleanup: %+v err=%v", pending, err)
+			}
+			requireReservation(true)
+			verifyRelease := func() {
+				t.Helper()
+				var slots, receipts, closed int
+				if err := pool.QueryRow(ctx, `SELECT reserved_count,
+                    (SELECT count(*) FROM idempotency_results WHERE operation='close_worker_session'),
+                    (SELECT count(*) FROM outbox_events WHERE event_type='WorkerSessionClosed.v1')
+                    FROM worker_session_continuity_quotas`).Scan(&slots, &receipts, &closed); err != nil || slots != 0 || receipts != 1 || closed != 1 {
+					t.Fatalf("slots=%d receipts=%d closed=%d err=%v", slots, receipts, closed, err)
+				}
+			}
+			verifyRelease()
+			closer.Engine = capacityCloseEngine{}
 			result, err := closer.Close(ctx, cmd)
-			if err != nil || result.CleanupID == "" {
+			verifyRelease()
+			if result != pending || err != nil || result.CleanupID == "" {
 				t.Fatalf("close=%+v err=%v", result, err)
 			}
 			requireReservation(tc.receipt == "")

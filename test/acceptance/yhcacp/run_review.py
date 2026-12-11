@@ -306,7 +306,7 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
                    "agent_profile_id": PROFILE, "acceptance_mode": "manual", "user_visible_types": ["report"]}
         if self.args.browser:
             self.browser_gate("listen", web_ip=self.web_ip, guest_evidence=str(self.path),
-                              named_reports=self.args.named_reports, api_migration=self.args.api_migration)
+                              named_reports=self.args.named_reports, api_migration=self.args.api_migration, close_session=self.args.close_session)
             view = self.wait_for_browser_task()
         else:
             view = json.loads(self.request("/api/v1/tasks", command, expected=202))["view_ref"]
@@ -447,13 +447,64 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
                 all((self.path / "permit" / f"v{version}" / "permit.used").is_file() for version in (1, 2)),
                 "expected exactly one fake Responses request per delivery and no other requests")
 
+        close_proof = {}
+        if self.args.close_session:
+            session = first["worker_session_id"]
+            require(re.fullmatch(r"worker-session-[a-z0-9]+", session), "unexpected Session identity")
+            state_sql = f"""SELECT s.status,s.session_revision,q.reserved_count,r.status,r.cleanup_confirmed
+                FROM worker_sessions s JOIN worker_session_continuity_quotas q USING(tenant_id,user_id)
+                JOIN runtime_instances r USING(worker_session_id) WHERE s.worker_session_id='{session}'"""
+            effects_sql = f"""SELECT jsonb_build_object(
+                'quota_revision',q.revision,
+                'receipts',(SELECT count(*) FROM idempotency_results
+                    WHERE operation='close_worker_session' AND resource_id=s.worker_session_id),
+                'close_events',(SELECT count(*) FROM outbox_events
+                    WHERE aggregate_id=s.worker_session_id AND event_type='WorkerSessionClosed.v1'),
+                'release_events',(SELECT count(*) FROM outbox_events
+                    WHERE aggregate_id=s.worker_session_id AND event_type='WorkerSessionRuntimeReleased.v1'))
+                FROM worker_sessions s JOIN worker_session_continuity_quotas q USING(tenant_id,user_id)
+                WHERE s.worker_session_id='{session}'"""
+            before = self.sql(state_sql).split("|")
+            require(before[0] in ("interactive","idle") and before[2:] == ["1","active","f"], "new session is not occupying one slot")
+            before_effects = json.loads(self.sql(effects_sql))
+            require(all(before_effects[key] == 0 for key in ("receipts", "close_events", "release_events")),
+                    "unclosed Session already has close effects")
+            self.browser_gate("close-ready", session=session, revision=int(before[1]))
+            def released():
+                self.require_browser_running()
+                state = self.sql(state_sql).split("|")
+                return state if state[0]=="closed" and state[2:]==["0","terminated","t"] else None
+            after = wait(released, "web close did not release the slot and clean up the Runtime")
+            require(not self.workers(), "closed Worker container still present")
+            records = self.sql(f"""SELECT idempotency_key,response_body::text FROM idempotency_results
+                WHERE operation='close_worker_session' AND resource_id='{session}'""").split("|",1)
+            require(len(records)==2 and records[0].startswith("web-"), "missing browser close receipt")
+            effects = json.loads(self.sql(effects_sql))
+            require(effects == {"quota_revision": before_effects["quota_revision"] + 1,
+                                "receipts": 1, "close_events": 1, "release_events": 1},
+                    "first close must apply exactly one quota release and one set of effects")
+            close_proof = {"session":session,"before":before,"after":after,"key":records[0],"receipt":json.loads(records[1])}
+            self.browser_gate("closed", **close_proof)
+
+            def browser_retried_close():
+                self.require_browser_running()
+                return (self.path / "control" / "browser-close-retried").is_file()
+
+            wait(browser_retried_close, "browser did not retry the committed close after losing its response")
+            after_retry = self.sql(state_sql).split("|")
+            retry_effects = json.loads(self.sql(effects_sql))
+            require(after_retry == after and retry_effects == effects and not self.workers(),
+                    "replaying the same close changed a settled Session, quota or event count")
+            close_proof.update(after_retry=after_retry, before_effects=before_effects, effects=effects, retry_effects=retry_effects)
+            self.verify_unchanged(task, [*frozen, frozen2])
+            self.browser_gate("close-retried", **close_proof)
         if self.args.browser:
             def browser_completed():
                 self.require_browser_running()
                 return (self.path / "control" / "browser-completed").is_file()
             wait(browser_completed, "Browser did not verify completed after refresh")
         return {"schema": schema, "task_id": task, "task_state": "completed", "accepted_revision": after_accept["data"]["revision"],
-                "argus_binary_sha256": self.args.argus_sha256, "argus_profile": self.review_profile,
+                "argus_binary_sha256": self.args.argus_sha256, "argus_profile": self.review_profile, "session_close": close_proof,
                 "duplicate_relay_status": 409, "agent_profile": PROFILE,
                 "yhc_binary_sha256": self.args.yhc_sha256, "same_resident_worker": True, "same_yhc_process": True,
                 "same_acp_session": True, "first_delivery_revision": first["revision"], "second_delivery_revision": second["revision"],
@@ -480,7 +531,10 @@ def main():
     parser.add_argument("--api-migration", action="store_true", help="browser acceptance with synthetic API migration checks")
     for name in ("argus", "yhc"):
         parser.add_argument(f"--{name}-sha256", required=True)
+    parser.add_argument("--close-session", action="store_true", help="close the accepted session from its workbench")
     args = parser.parse_args()
+    if args.close_session and not args.browser:
+        parser.error("--close-session requires --browser")
     if args.named_reports and not args.browser:
         parser.error("--named-reports requires --browser")
     if args.api_migration and (not args.browser or args.named_reports or args.market_fixture):

@@ -14,9 +14,11 @@ playwright=$5
 shift 5
 named_reports=false
 api_migration=false
+close_session=false
 for option in "$@"; do
   case "$option" in
     --named-reports) named_reports=true ;;
+    --close-session) close_session=true ;;
     --api-migration) api_migration=true ;;
   esac
 done
@@ -78,9 +80,21 @@ mkdir "$out/screenshots"
 node "$root/test/acceptance/yhcacp/record-browser.mjs" "$playwright" "$origin" "$out" "$lima" "$vm"
 wait "$runner_pid"
 "$lima" shell --workdir / "$vm" sudo -n cat "$guest_evidence/summary.json" > "$out/summary.json"
-jq -e --argjson named "$named_reports" --argjson migration "$api_migration" --slurpfile summary "$out/summary.json" '
+jq -e --argjson named "$named_reports" --argjson migration "$api_migration" --argjson close "$close_session" --slurpfile summary "$out/summary.json" '
   .task_id == $summary[0].task_id and .refreshed_status == "completed" and
   .refreshed_revision == $summary[0].accepted_revision and .mobile_refreshed_status == "completed" and
+  (if $close then
+    .session_close.before[2] == "1" and .session_close.after[2] == "0" and
+    .session_close.after_retry == .session_close.after and
+    .session_close.effects == .session_close.retry_effects and
+    .session_close.effects.receipts == 1 and .session_close.effects.close_events == 1 and
+    .session_close.effects.release_events == 1 and
+    .session_close.effects.quota_revision == (.session_close.before_effects.quota_revision + 1) and
+    .session_close.receipt == $summary[0].session_close.receipt and
+    .session_close.retry_effects == $summary[0].session_close.retry_effects and
+    .session_close.browser_retry.request_count == 2 and .session_close.browser_retry.replay_after_refresh and
+    .session_close.browser_retry.same_request and .session_close.browser_retry.same_response
+  else true end) and
   .named_reports == $named and .api_migration == $migration and
   (if $migration then
     $summary[0].argus_profile == "api-migration-checks.v1" and (.metric_tables | length) == 2

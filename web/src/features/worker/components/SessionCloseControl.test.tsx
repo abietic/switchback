@@ -1,0 +1,50 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { SessionCloseControl } from "./SessionCloseControl";
+
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
+const props = { session: "session-1", revision: 8, status: "interactive", enabled: true, refresh: async () => {} };
+it.each(["lost response", "pending cleanup", "unknown conflict"])("retries %s with the original key after remount", async (failure) => {
+  let sent = 0;
+  const bodies: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url, init) => {
+    if (init.method !== "POST") return Response.json({ worker_session_id: props.session, session_revision: 8, can_close: true });
+    bodies.push(init.body);
+    if (++sent === 1) {
+      if (failure === "lost response") throw new Error("response lost");
+      return failure === "pending cleanup" ? Response.json({code: "command_service_unavailable"}, {status: 503}) : new Response("incomplete", {status: 409});
+    }
+    return Response.json({ worker_session_id: props.session, closed_revision: 9 });
+  }));
+  const view = render(<SessionCloseControl {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "关闭会话" }));
+  expect(bodies).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "确认关闭" }));
+  await screen.findByText("关闭结果待确认。重试将使用原请求。");
+  view.unmount();
+  render(<SessionCloseControl {...props} status="closed" revision={10} />);
+  fireEvent.click(await screen.findByRole("button", { name: "重试关闭" }));
+  await screen.findByText("会话已关闭");
+  expect(bodies).toHaveLength(2);
+  expect(bodies[0]).toBe(bodies[1]);
+  expect(JSON.parse(bodies[0])).toEqual({ expected_session_revision: 8, idempotency_key: expect.stringMatching(/^web-/) });
+});
+it("withholds close when the server reports a different revision", async () => {
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValue(Response.json({worker_session_id:props.session,session_revision:9,can_close:true})));
+  const { act } = await import("@testing-library/react");
+  await act(async () => { render(<SessionCloseControl {...props} />); });
+  expect(screen.queryByRole("button",{name:"关闭会话"})).toBeNull();
+});
+
+it("discards a definitively stale request and refreshes eligibility", async () => {
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("fetch", vi.fn(async (_url, init) => init.method === "POST"
+    ? Response.json({ code: "stale_target" }, { status: 409 })
+    : Response.json({ worker_session_id: props.session, session_revision: 8, can_close: true })));
+  render(<SessionCloseControl {...props} refresh={refresh} />);
+  fireEvent.click(await screen.findByRole("button", { name: "关闭会话" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认关闭" }));
+  await screen.findByText("会话状态或关闭权限已变化，请核对后再操作。");
+  expect(refresh).toHaveBeenCalled();
+  expect(sessionStorage.getItem("worker-close/session-1")).toBeNull();
+});

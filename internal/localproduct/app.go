@@ -126,6 +126,7 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 		Views: views, ScopedUsers: configuration.SubscriptionUsers != nil, UserID: configuration.Profile.ActorUserID, Now: now,
 	}
 	app := &App{configuration: configuration, pool: pool, telemetry: newTelemetryRunner(configuration)}
+	closeOptions := app.sessionCloseOptions()
 	handlers := make(map[string]http.Handler)
 	for _, actor := range configuration.actorIDs() {
 		userViews := materializer
@@ -133,14 +134,14 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 		if err := userViews.Bootstrap(ctx, configuration.Profile.TenantID); err != nil {
 			return nil, err
 		}
-		handler, err := actorHTTP(configuration, projectionStore, pool, commands, objects, views, transientDisplay, actor)
+		handler, err := actorHTTP(configuration, projectionStore, pool, commands, objects, views, transientDisplay, actor, closeOptions)
 		if err != nil {
 			return nil, err
 		}
 		handlers[actor] = handler
 	}
 	if configuration.SubscriptionUsers != nil {
-		app.handler = configuration.SubscriptionUsers.Handler(handlers, app.closeSubscriptionSession)
+		app.handler = configuration.SubscriptionUsers.Handler(handlers)
 	} else {
 		app.handler = handlers[configuration.Profile.ActorUserID]
 	}
@@ -173,12 +174,13 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	return app, nil
 }
 
-func actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, pool *pgxpool.Pool, commands *gatewaypostgres.CommandService, objects *artifactlocal.ObjectStore, views *projectionapp.ViewContinuityReader, transientDisplay *projectionapp.TransientBroker, actor string) (http.Handler, error) {
+func actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, pool *pgxpool.Pool, commands *gatewaypostgres.CommandService, objects *artifactlocal.ObjectStore, views *projectionapp.ViewContinuityReader, transientDisplay *projectionapp.TransientBroker, actor string, closeOptions gatewayhttp.SessionCloseOptions) (http.Handler, error) {
 	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
 		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: actor},
 		Commands:      commands,
 		Assistant:     commands,
 		CreateOptions: commands.TaskCreateOptions,
+		SessionClose:  closeOptions,
 		DeliveryReview: gatewayhttp.DeliveryReviewOptions{
 			Store: taskpostgres.NewDeliveryStore(pool), WorkspaceID: configuration.WorkspaceID,
 			TokenSHA256: configuration.ReviewTokenSHA256,

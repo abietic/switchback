@@ -1144,6 +1144,10 @@
       "sha256": "bfa9d27148966df601763f27a6e8f71ce9ffb1033a72c5533c48234133327b51"
     },
     {
+      "id": "internal/localproduct/TestSubscriptionWorkbenchCloseIsOwnerScoped",
+      "sha256": "4cb54568119c1e6520e7c5f6fbfec047c197aa8164b07edbca7b518e350208e7"
+    },
+    {
       "id": "internal/localproduct/TestSuccessfulUnownedRuntimeAdoptionStartsOneTurnSupervisor",
       "sha256": "df768c17539317f3cdabce680c8e94923add8e93446927b6248947a632c66c83"
     },
@@ -2521,6 +2525,7 @@
         "internal/localproduct/TestStartupSafetyDrainOpensOverdueFirstHeartbeatRecoveryBeforeRestore",
         "internal/localproduct/TestStartupSafetyPollerDrainsDeadlinesAndFirstHeartbeatWatchdogs",
         "internal/localproduct/TestStartupSettlementDrainsPredecessorBeforeExactTerminalDelivery",
+        "internal/localproduct/TestSubscriptionWorkbenchCloseIsOwnerScoped",
         "internal/localproduct/TestSuccessfulUnownedRuntimeAdoptionStartsOneTurnSupervisor",
         "internal/localproduct/TestTargetedReworkAndHistoricalReceipt",
         "internal/localproduct/TestTelemetryBlockedSourceKeepsSnapshotAndScrapeIndependent",

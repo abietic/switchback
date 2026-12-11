@@ -79,7 +79,7 @@ func (users *Users) Allows(actor string) bool {
 	return ok
 }
 
-func (users *Users) Handler(handlers map[string]http.Handler, closeSession func(http.ResponseWriter, *http.Request, string)) http.Handler {
+func (users *Users) Handler(handlers map[string]http.Handler) http.Handler {
 	allowed := make(map[string]http.Handler)
 	for actor, handler := range handlers {
 		routes := http.NewServeMux()
@@ -87,6 +87,7 @@ func (users *Users) Handler(handlers map[string]http.Handler, closeSession func(
 			"GET /api/v1/tasks/create-options", "POST /api/v1/tasks",
 			"POST /api/v1/tasks/{task}/accept", "POST /api/v1/tasks/{task}/cancel", "POST /api/v1/tasks/{task}/rework",
 			"GET /api/v1/artifacts/{artifact}/content",
+			"GET /api/v1/worker-sessions/{session}/close", "POST /api/v1/worker-sessions/{session}/close",
 		} {
 			routes.Handle(pattern, handler)
 		}
@@ -97,7 +98,6 @@ func (users *Users) Handler(handlers map[string]http.Handler, closeSession func(
 		}
 		// The actor-bound Frontier performs the timeline ownership check.
 		routes.Handle("GET /api/v1/views/worker_detail/{id}/timeline", handler)
-		routes.HandleFunc("POST /api/v1/worker-sessions/{session}/close", func(w http.ResponseWriter, r *http.Request) { closeSession(w, r, actor) })
 		routes.HandleFunc("HEAD /api/v1/subscription", func(w http.ResponseWriter, r *http.Request) {
 			if socket, err := os.Lstat(filepath.Join(users.controlRoot, controlScope(users.tenant, actor), "ctl")); err != nil || socket.Mode()&os.ModeSocket == 0 {
 				http.NotFound(w, r)
