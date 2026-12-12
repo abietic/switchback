@@ -1,5 +1,5 @@
 import { SubscriptionLink } from "../subscription/SubscriptionPage";
-import { ChevronRight, Clock3, GitBranch, HardDrive, MessageSquare, Plus, X } from "lucide-react";
+import { ChevronRight, Clock3, GitBranch, HardDrive, MessageSquare, Plus, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskIndexData, TaskListItem } from "../../api/contracts";
 import { createTask, newTaskIdempotencyKey, readTaskCreateOptions, type CreateTaskRequest, type TaskCreateOptions } from "../../api/taskCommands";
@@ -22,7 +22,14 @@ export function TasksPage({
   const [filter, setFilter] = useState<TaskFilter>("active");
   const [creating, setCreating] = useState(false);
   const createButton = useRef<HTMLButtonElement>(null);
-  const tasks = useMemo(() => data.tasks.filter((task) => matchesFilter(task, filter)), [data.tasks, filter]);
+  const [query, setQuery] = useState("");
+  const tasks = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return data.tasks.filter((task) => matchesFilter(task, filter) && (!term ||
+      [task.title, task.task_id, task.workspace, task.worker_session_id].some(
+        (value) => value?.toLowerCase().includes(term),
+      )));
+  }, [data.tasks, filter, query]);
   const percent = data.capacity.limit > 0
     ? Math.round(data.capacity.used / data.capacity.limit * 100)
     : 0;
@@ -31,11 +38,32 @@ export function TasksPage({
   return (
     <main className="task-layout">
       <section className="task-table-section">
+        <header className="task-heading">
+          <h2>任务列表 <span>{tasks.length}</span></h2>
+          <div className="toolbar-actions">
+            <button className="icon-button" title="发起对话" aria-label="Start Assistant conversation" onClick={() => onNavigate("/assistant")}>
+              <MessageSquare size={18} />
+            </button>
+            <button ref={createButton} className="primary-button" aria-label="Create task" aria-expanded={creating}
+              disabled={!mutationsEnabled || creating} onClick={() => setCreating(true)}>
+              <Plus size={16} aria-hidden="true" /> 创建任务
+            </button>
+          </div>
+        </header>
         <div className="section-toolbar">
           <div className="segmented" aria-label="Task filter">
-            {(["active", "completed", "all"] as const).map((item) => <button key={item} className={filter === item ? "selected" : ""} onClick={() => setFilter(item)}>{titleCase(item)}</button>)}
+            {(["active", "completed", "all"] as const).map((item) => (
+              <button key={item} aria-pressed={filter === item} aria-label={titleCase(item)}
+                className={filter === item ? "selected" : ""} onClick={() => setFilter(item)}>
+                {{ active: "未结束", completed: "已结束", all: "全部" }[item]}
+              </button>
+            ))}
           </div>
-          <div className="toolbar-actions"><button className="icon-button" title="Start Assistant conversation" aria-label="Start Assistant conversation" onClick={() => onNavigate("/assistant")}><MessageSquare size={18} /></button><button ref={createButton} className="primary-button" aria-expanded={creating} disabled={!mutationsEnabled || creating} onClick={() => setCreating(true)}><Plus size={16} aria-hidden="true" /> Create task</button></div>
+          <label className="task-search">
+            <Search size={16} aria-hidden="true" />
+            <input type="search" aria-label="搜索任务" placeholder="搜索任务、工作区或会话" value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)} />
+          </label>
         </div>
         {creating ? <CreateTaskForm enabled={mutationsEnabled} isMutationAuthorized={isMutationAuthorized} onClose={() => {
           setCreating(false);
@@ -58,7 +86,7 @@ export function TasksPage({
                   <td><span className="task-title"><strong>{task.title}</strong><small>{task.task_id}</small></span></td>
                   <td><StatusBadge label={task.status} tone={task.status_tone} /></td>
                   <td><span className="workspace-cell"><GitBranch aria-hidden="true" size={14} /> {task.workspace}</span></td>
-                  <td><span className="muted"><Clock3 aria-hidden="true" size={14} /> {task.updated_at}</span></td>
+                  <td><span className="muted"><Clock3 aria-hidden="true" size={14} /> <time dateTime={task.updated_at} title={task.updated_at}>{formatUpdated(task.updated_at)}</time></span></td>
                   <td className="task-worker-cell">
                     {task.worker_session_id ? (
                       <button
@@ -78,7 +106,7 @@ export function TasksPage({
         </div>
       </section>
       <aside className="capacity-panel">
-        <div className="panel-title"><HardDrive size={17} /><h2>Worker capacity</h2></div>
+        <div className="panel-title"><HardDrive size={17} /><h2 aria-label="Worker capacity">会话容量</h2></div>
         <div className="capacity-value"><strong>{data.capacity.used}</strong><span>of {data.capacity.limit} sessions</span></div>
         <div
           aria-label={`${percent}% capacity used`}
@@ -188,6 +216,13 @@ function CreateTaskForm({
       <button className="primary-button" disabled={!enabled || !optionsReady || submitting}>{submitting ? "Creating…" : unknownRequest ? "Retry creation" : "Create"}</button>
     </footer>
   </form>;
+}
+
+function formatUpdated(timestamp: string) {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.valueOf()) ? timestamp : date.toLocaleString("zh-CN", {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
 }
 
 function matchesFilter(task: TaskListItem, filter: TaskFilter): boolean {

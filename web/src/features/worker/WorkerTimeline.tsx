@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   List,
   Radio,
+  UserRound,
   Terminal,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -60,6 +61,11 @@ export function WorkerTimeline({
   const ordered = useMemo(() => [...page.turns].reverse(), [page.turns]);
   const grouped = new Map<string, WorkerTimelineTurn>();
   for (const turn of ordered) grouped.set(turn.worker_run_id, turn);
+  // Until the oldest page is loaded we cannot assign stable round numbers.
+  const roundNumbers = new Map<string, number>();
+  if (!hasMore) {
+    for (const run of grouped.keys()) roundNumbers.set(run, roundNumbers.size + 1);
+  }
   const focused = focusedRun !== undefined && grouped.has(focusedRun);
   const visible = focused ? ordered.filter((turn) => turn.worker_run_id === focusedRun) : ordered;
   const displayedStreams = new Set(visible.map((turn) => turn.display_stream_id));
@@ -130,7 +136,7 @@ export function WorkerTimeline({
         {[...grouped.values()].map((turn, index) => {
           const label = hasMore ? formatTime(turn.started_at) : `Turn ${index + 1}`;
           return <button key={turn.worker_run_id} type="button" aria-label={`${label} ${humanStatus(turn.status)}`}
-            aria-pressed={turn.worker_run_id === focusedRun} onClick={() => focus(turn)}>
+            title={shortPrompt(turn.prompt) || label} aria-pressed={turn.worker_run_id === focusedRun} onClick={() => focus(turn)}>
             <b>{hasMore ? "·" : `R${index + 1}`}</b>
             <span><strong>{shortPrompt(turn.prompt) || label}</strong><small>{humanStatus(turn.status)}</small></span>
           </button>;
@@ -148,7 +154,7 @@ export function WorkerTimeline({
     {navigationHost ? createPortal(controls, navigationHost) : controls}
     <div aria-label="Durable Worker history">
       {visible.length > 0 ? visible.map((turn) => (
-        <TurnGroup key={turn.agent_turn_id} turn={turn} artifactIndex={artifactIndex} onArtifact={onArtifact} />
+        <TurnGroup key={turn.agent_turn_id} number={roundNumbers.get(turn.worker_run_id)} turn={turn} artifactIndex={artifactIndex} onArtifact={onArtifact} />
       )) : <p className="timeline-warning">No durable Worker activity yet.</p>}
     </div>
     <LiveActivity transient={liveParts} />
@@ -172,7 +178,8 @@ function extendHistory(previous: WorkerTimelinePage, latest: WorkerTimelinePage)
   };
 }
 
-function TurnGroup({ turn, artifactIndex, onArtifact }: {
+function TurnGroup({ turn, number, artifactIndex, onArtifact }: {
+  number?: number;
   turn: WorkerTimelineTurn;
   artifactIndex: ReadonlyMap<string, ArtifactSummary>;
   onArtifact: (artifactId: string) => void;
@@ -189,12 +196,12 @@ function TurnGroup({ turn, artifactIndex, onArtifact }: {
   }
   return <section className="turn-group" aria-label={`Agent turn ${turn.agent_turn_id}`}>
     <header className="turn-group-header">
-      <div><time dateTime={turn.started_at}>{formatTime(turn.started_at)}</time></div>
+      <div>{number && <strong>第 {number} 轮</strong>}<time dateTime={turn.started_at}>{formatTime(turn.started_at)}</time></div>
       <span className={`turn-state turn-${turn.status}`}>{humanStatus(turn.status)}</span>
     </header>
     <article className="timeline-entry timeline-prompt">
-      <span className="timeline-icon timeline-user"><GitBranch size={15} /></span>
-      <div><header><strong>You</strong><time>{formatTime(turn.started_at)}</time></header><p>{turn.prompt}</p></div>
+      <span className="timeline-icon timeline-user"><UserRound size={15} /></span>
+      <div><header><strong>你</strong></header><p>{turn.prompt}</p></div>
     </article>
     {target ? <div className="timeline-entry timeline-rework-target" role="group" aria-label="Rework target">
       <GitBranch size={15} /><div><strong>返工产物</strong>
@@ -207,7 +214,7 @@ function TurnGroup({ turn, artifactIndex, onArtifact }: {
     </div> : null}
     <TurnParts parts={turn.parts} reports={reports} settled={turn.status === "completed" && turn.checkpoint_complete} onArtifact={onArtifact} />
     <details className="turn-execution">
-      <summary><Terminal size={15} /> Execution details <span>{humanStatus(turn.status)}</span></summary>
+      <summary><Terminal size={15} /> 执行详情 <span>{humanStatus(turn.status)}</span></summary>
       <dl>
         <div><dt>Run</dt><dd>{turn.worker_run_id}</dd></div>
         <div><dt>Turn</dt><dd>{turn.agent_turn_id}</dd></div>
@@ -291,7 +298,7 @@ function DisplayPartView({ part, reportLabel, reportKeys, onArtifact }: {
     const artifactID = stringValue(payload.artifact_id);
     return <article className="timeline-entry">
       <span className="timeline-icon timeline-artifact"><FileText size={15} /></span>
-      <div><header><strong>Artifact ready</strong><StatusText status={part.lifecycle_status} /></header>
+      <div><header><strong>产物已生成</strong><StatusText status={part.lifecycle_status} /></header>
         <button className="timeline-artifact-link" onClick={() => onArtifact(artifactID)}>
           {reportLabel || stringValue(payload.label) || humanStatus(stringValue(payload.type))}
         </button>

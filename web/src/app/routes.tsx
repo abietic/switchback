@@ -1,3 +1,4 @@
+import { MessagesSquare } from "lucide-react";
 import { SubscriptionPage } from "../features/subscription/SubscriptionPage";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -204,6 +205,7 @@ function AssistantStartRoute() {
   return (
     <main className="assistant-start">
       <div>
+        <MessagesSquare size={62} aria-hidden="true" />
         <span>Assistant</span>
         <h2>把需求整理成可执行交付</h2>
         <p>打开此页面不会创建会话。由你明确开始后，Switchback 才提交创建命令。</p>

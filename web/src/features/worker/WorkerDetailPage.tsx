@@ -1,3 +1,4 @@
+import { ArtifactHistory } from "./workbench/ArtifactHistory";
 import { SubscriptionLink } from "../subscription/SubscriptionPage";
 import {
   AlertCircle,
@@ -6,6 +7,8 @@ import {
   Activity,
   ChevronLeft,
   MessageSquare,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import type { ActionRef, ArtifactSummary, TransientDisplayDelta, WorkerDetailData, WorkerTimelineTurn } from "../../api/contracts";
 import {
@@ -93,6 +96,15 @@ export function WorkerDetailPage({
     return () => window.removeEventListener("resize", resize);
   }, []);
   const [pane, setPane] = useState<StudioPane>("deliverables");
+  const [reading, setReading] = useState(false);
+  useEffect(() => {
+    if (!reading) return;
+    const exitOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) setReading(false);
+    };
+    window.addEventListener("keydown", exitOnEscape);
+    return () => window.removeEventListener("keydown", exitOnEscape);
+  }, [reading]);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [conversationCollapsed, setConversationCollapsed] = useState(false);
   const [roundHost, setRoundHost] = useState<HTMLDivElement | null>(null);
@@ -177,7 +189,7 @@ export function WorkerDetailPage({
     ));
   };
   return (
-    <main className="worker-grid worker-studio" data-layout="worker-focused" data-pane={pane}
+    <main className="worker-grid worker-studio" data-layout="worker-focused" data-reading={reading} data-pane={pane}
       data-rail-collapsed={railCollapsed} data-conversation-collapsed={conversationCollapsed}
       style={{ "--workbench-width": `${workbenchWidth}px` } as CSSProperties}>
       <nav className="studio-mobile-nav" aria-label="Worker views">
@@ -190,6 +202,8 @@ export function WorkerDetailPage({
           <button className="icon-button studio-rail-toggle" type="button" aria-label={railCollapsed ? "展开轮次栏" : "收起轮次栏"} aria-expanded={!railCollapsed} onClick={() => setRailCollapsed(!railCollapsed)}><ChevronLeft size={15} /></button>
         </div>
         <div className="studio-round-host" ref={setRoundHost} />
+        <ArtifactHistory artifacts={worker.artifacts} runID={focusedRunId} selectedID={viewed?.artifact_id}
+          onOpen={openArtifact} />
       </aside>
       <section className="studio-stage">
         <header className="studio-task-header">
@@ -208,7 +222,13 @@ export function WorkerDetailPage({
                   turnId={round?.agent_turn_id ?? (worker.active_worker_run_id ? worker.active_agent_turn_id : undefined)} /> : null}
               </div>
             </details>
-            {conversationCollapsed ? <button className="secondary-button studio-show-conversation" type="button" onClick={() => setConversationCollapsed(false)}><MessageSquare size={15} /> 对话</button> : null}
+            <button type="button" className="icon-button studio-focus" aria-pressed={reading}
+              aria-label="专注阅读" title={reading ? "退出专注阅读 (Esc)" : "专注阅读"}
+              onClick={() => setReading(!reading)}>
+              {reading ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              {reading && <span>退出阅读</span>}
+            </button>
+            {conversationCollapsed && !reading ? <button className="secondary-button studio-show-conversation" type="button" onClick={() => setConversationCollapsed(false)}><MessageSquare size={15} /> 对话</button> : null}
           </div>
         </header>
         <RuntimeRecoveryStatus worker={worker} />
@@ -326,9 +346,11 @@ function StudioTaskTitle({ worker }: { worker: WorkerDetailData }) {
   const firstArtifact = worker.artifacts.find((artifact) => taskId && artifact.task_id === taskId);
   const prompt = firstTurn && (!firstArtifact || firstTurn.worker_run_id === firstArtifact.worker_run_id) ? firstTurn.prompt : undefined;
   return <div className="studio-task-title">
-    <small>{worker.workspace}</small>
-    <h1>{title ?? (taskId ? "交付工作台" : "Worker 会话")}</h1>
-    {prompt ? <p title={prompt}>{prompt}</p> : null}
+    <div className="studio-context">
+      <small>{worker.workspace}</small>
+      {prompt ? <details><summary>任务要求</summary><p>{prompt}</p></details> : null}
+    </div>
+    <h1 title={title}>{title ?? (taskId ? "交付工作台" : "Worker 会话")}</h1>
   </div>;
 }
 
@@ -431,14 +453,14 @@ function ReviewActions({
   return <div className="review-command">
     {canRework ? <>
       {reworkArtifact ? <div className="rework-target">
-        <span>Rework target <code>{reworkArtifact.artifact_id}</code></span>
-        <button type="button" disabled={Boolean(attempt)} onClick={onClearTarget}>Clear</button>
+        <span>返工目标 <strong>{reworkArtifact.label}</strong> · <code>{reworkArtifact.artifact_id}</code></span>
+        <button type="button" disabled={Boolean(attempt)} onClick={onClearTarget} aria-label="Clear">取消指定</button>
       </div> : null}
-      <textarea ref={reworkEditor} aria-label="Request changes message" placeholder="Describe the requested change" value={message} disabled={Boolean(attempt)} onChange={(event) => setMessage(event.target.value)} />
+      <textarea ref={reworkEditor} aria-label="Request changes message" placeholder={reworkArtifact ? "描述这份产物需要修改的地方…" : "填写返工要求…"} value={message} disabled={Boolean(attempt)} onChange={(event) => setMessage(event.target.value)} />
     </> : null}
     <div className="review-actions">
-      {canRework ? <button className="secondary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("rework") || !message.trim()} onClick={() => begin("rework")}>Request changes</button> : null}
-      {canAccept ? <button className="primary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("accept")} onClick={() => begin("accept")}><Check size={16} /> Accept</button> : null}
+      {canRework ? <button className="secondary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("rework") || !message.trim()} aria-label="Request changes" onClick={() => begin("rework")}>要求返工</button> : null}
+      {canAccept ? <button className="primary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("accept")} aria-label="Accept" onClick={() => begin("accept")}><Check size={16} /> 验收</button> : null}
     </div>
     {feedback ? <p className="review-feedback" role={stale ? "alert" : "status"}>{feedback}
       {stale ? <button type="button" className="secondary-button" onClick={() => {
