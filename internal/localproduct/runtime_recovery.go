@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/abietic/switchback/internal/platform/config"
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
@@ -37,6 +38,9 @@ func (effects localRuntimeRecoveryEffects) FenceFailedRuntime(
 ) (workerapp.RuntimeRecoveryFenceEvidence, error) {
 	if effects.runner == nil {
 		return workerapp.RuntimeRecoveryFenceEvidence{}, fmt.Errorf("Runtime recovery runner is unavailable")
+	}
+	if err := effects.checkRelayOwner(ctx, state); err != nil {
+		return workerapp.RuntimeRecoveryFenceEvidence{}, err
 	}
 	if _, err := effects.runner.environment.fenceFailedRuntime(state); err != nil {
 		return workerapp.RuntimeRecoveryFenceEvidence{}, err
@@ -66,6 +70,9 @@ func (effects localRuntimeRecoveryEffects) FenceReplacementRuntime(
 ) error {
 	if effects.runner == nil {
 		return nil
+	}
+	if err := effects.checkRelayOwner(ctx, state); err != nil {
+		return err
 	}
 	target := state
 	runtimeRevision := state.FailedRuntimeRevision
@@ -132,10 +139,69 @@ func (effects localRuntimeRecoveryEffects) FenceLateProvisionedRuntime(
 	return errors.Join(fenceErr, cleanupErr)
 }
 
+// The reservation belongs to the Session's original dispatch, even after Rework.
+// Check the physical Engine before cleanup and again before replacement after a restart.
+func (effects localRuntimeRecoveryEffects) checkRelayOwner(ctx context.Context, state workerapp.RuntimeRecoveryState) error {
+	runner := effects.runner
+	if runner.configuration.RelayTokenFile == "" && !config.UsesIsolatedRelay(state.AgentProfileID) {
+		return nil
+	}
+	if runner.configuration.RelayTokenFile == "" || state.AgentProfileID != config.DeepSeekYHCFirstReportV1 ||
+		!runner.configuration.YHCAgentProfileEnabled ||
+		state.TenantID != runner.configuration.Profile.TenantID || !runner.configuration.allowsActor(state.UserID) {
+		return fmt.Errorf("YHC recovery owner mismatch")
+	}
+	sample, err := runner.provisioner.SampleFirstReportCapacity(ctx, runner.configuration.FirstReportEngineID)
+	if err != nil {
+		return err
+	}
+	var held bool
+	if err := runner.pool.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM first_report_capacity_reservations r
+  JOIN session_dispatch_permits p USING (permit_id)
+  JOIN worker_runs original ON original.worker_run_id=p.consumed_by_worker_run_id
+  JOIN worker_runs w ON w.worker_run_id=$3 AND w.worker_session_id=p.worker_session_id
+  WHERE r.engine_id=$1 AND p.worker_session_id=$2 AND p.status='consumed'
+    AND p.target_kind='task' AND p.target_id=r.task_id AND w.task_id=r.task_id
+    AND original.task_id=r.task_id AND original.worker_session_id=p.worker_session_id
+    AND original.agent_profile_id=w.agent_profile_id AND w.agent_profile_id=$4
+)`, sample.EngineID, state.WorkerSessionID, state.RuntimeWorkerRunID, state.AgentProfileID).Scan(&held); err != nil {
+		return err
+	}
+	if !held {
+		return fmt.Errorf("YHC recovery requires the original Engine reservation")
+	}
+	return nil
+}
+
 func (effects localRuntimeRecoveryEffects) PrepareReplacementRuntime(
 	ctx context.Context,
 	state workerapp.RuntimeRecoveryState,
 ) (workerapp.RuntimeProvisionRequest, error) {
+	if err := effects.checkRelayOwner(ctx, state); err != nil {
+		return workerapp.RuntimeProvisionRequest{}, err
+	}
+	if state.AgentProfileID == config.DeepSeekYHCFirstReportV1 {
+		// Resume settled history only. Never reissue an uncertain relay request.
+		if state.AgentTurnID != "" || state.WorkerRunID != "" {
+			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("YHC recovery requires a settled Turn")
+		}
+		var settled bool
+		if err := effects.runner.pool.QueryRow(ctx, `
+SELECT EXISTS (
+  SELECT 1 FROM worker_turn_settlements s
+  JOIN agent_turns t USING(agent_turn_id,worker_session_id,worker_run_id,agent_session_id)
+  JOIN worker_runs w USING(worker_session_id,worker_run_id)
+  WHERE s.tenant_id=$1 AND s.worker_session_id=$2 AND s.worker_run_id=$3 AND s.agent_session_id=$4
+    AND s.phase='completed' AND t.status='completed' AND w.status='completed'
+)`, state.TenantID, state.WorkerSessionID, state.RuntimeWorkerRunID, state.AgentSessionID).Scan(&settled); err != nil {
+			return workerapp.RuntimeProvisionRequest{}, err
+		}
+		if !settled {
+			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("YHC recovery lacks a completed settlement for this AgentSession")
+		}
+	}
 	return effects.runner.environment.PrepareReplacementRuntime(ctx, state)
 }
 

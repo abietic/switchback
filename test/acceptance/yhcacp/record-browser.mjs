@@ -25,6 +25,7 @@ async function gate(stage, timeout = 120000) {
   const end = performance.now() + timeout;
   while (performance.now() < end) {
     const log = await readFile(join(out, 'lima-run.log'), 'utf8').catch(() => '');
+    if (log.includes('acceptance aborted by runner')) throw new Error('Lima runner failed at ' + stage);
     for (const line of log.split('\n')) {
       if (!line.startsWith('browser-gate ')) continue;
       try {
@@ -290,7 +291,7 @@ try {
   assert.equal(created.status, 'accepted');
   assert.match(created.view_ref, /^\/api\/v1\/views\/task_summary\/task-[a-z0-9]+$/);
   taskId = created.view_ref.split('/').at(-1);
-  first = await gate('first');
+  first = await gate('first', listener.recover_worker ? 240000 : 120000);
   const sibling = first.sibling;
   assert.equal(Boolean(sibling), namedReports);
   if (sibling) {

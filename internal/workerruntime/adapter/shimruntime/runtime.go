@@ -114,7 +114,7 @@ func Run(ctx context.Context, stdout, stderr io.Writer) error {
 		})
 		if err != nil || profile.LiteLLMModel != inputs.Bootstrap.LiteLLMModel ||
 			profile.APIBase != inputs.Bootstrap.UpstreamAPIBase || profile.UpstreamProtocol != inputs.Bootstrap.UpstreamProtocol ||
-			inputs.Bootstrap.LoadExistingSession {
+			!validYHCSessionBootstrap(inputs.Bootstrap) {
 			return fmt.Errorf("invalid YHC bootstrap")
 		}
 		agentState = yhcacp.AgentHome
@@ -195,6 +195,14 @@ func Run(ctx context.Context, stdout, stderr io.Writer) error {
 			drainTimeout:      controlDrainTimeout,
 		},
 	)
+}
+
+func validYHCSessionBootstrap(b runtimesecret.Bootstrap) bool {
+	if !b.LoadExistingSession {
+		return b.RuntimeGeneration == 1 && b.AgentSessionID == ""
+	}
+	return b.AgentProfileID == config.DeepSeekYHCFirstReportV1 && b.RuntimeGeneration > 1 &&
+		b.ChannelEpoch > 1 && b.AgentSessionID != ""
 }
 
 func newAgent(bootstrap runtimesecret.Bootstrap, trace io.Writer) (application.AgentAdapter, error) {

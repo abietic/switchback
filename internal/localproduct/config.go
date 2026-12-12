@@ -227,8 +227,11 @@ func (configuration Config) Validate() error {
 		return fmt.Errorf("YHC AgentProfile requires the isolated first-report relay")
 	}
 	if configuration.RelayTokenFile != "" {
-		if !configuration.ExecutionEnabled || configuration.Assistant.Enabled || configuration.RuntimeRecoveryEnabled {
-			return fmt.Errorf("first-report relay requires Worker delivery, with Assistant and Runtime recovery disabled")
+		if !configuration.ExecutionEnabled || configuration.Assistant.Enabled {
+			return fmt.Errorf("first-report relay requires Worker delivery with Assistant disabled")
+		}
+		if configuration.RuntimeRecoveryEnabled && (!configuration.YHCAgentProfileEnabled || configuration.YHCCodingEnabled) {
+			return fmt.Errorf("first-report relay requires the dedicated YHC report profile for Runtime recovery")
 		}
 		if configuration.KimiCredentialFile != "" || configuration.DeepSeekCredentialFile != "" {
 			return fmt.Errorf("first-report relay requires direct provider credentials to be absent")

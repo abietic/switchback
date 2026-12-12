@@ -42,6 +42,7 @@ type CommandServiceOptions struct {
 	CodexSubscriptionEnabled bool
 	FirstReportMode          bool
 	YHCAgentProfileEnabled   bool
+	YHCReportRecoveryOnly    bool
 	YHCCodingEnabled         bool
 }
 
@@ -218,6 +219,7 @@ func (service *CommandService) directTaskProfile(id string) (config.AgentProfile
 		return config.AgentProfile{}, false
 	}
 	if config.UsesIsolatedRelay(id) != service.options.FirstReportMode ||
+		(service.options.YHCReportRecoveryOnly && id != config.DeepSeekYHCFirstReportV1) ||
 		(id == config.DeepSeekYHCFirstReportV1 && !service.options.YHCAgentProfileEnabled) ||
 		(id == config.DeepSeekYHCCodingV1 && !service.options.YHCCodingEnabled) {
 		return config.AgentProfile{}, false
