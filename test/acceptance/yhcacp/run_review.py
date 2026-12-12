@@ -80,6 +80,9 @@ class YHCReviewAcceptance(harness["Acceptance"]):
         require(sha256(argus).hexdigest() == self.args.argus_sha256, "Argus executable digest mismatch")
         self.argus.write_bytes(argus)
         self.argus.chmod(0o500)
+        if self.args.recover_worker:
+            self.postgres_ready_seconds = 240
+            self.extra_backend_env["SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED"] = "1"
         return super().setup()
 
     def launch(self, name, *options):
@@ -278,6 +281,114 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
         self.save(f"worker-v{version}.json", state)
         return state
 
+    def arm_settlement_fault(self):
+        # Only the disposable PostgreSQL created by this fixture is reachable via self.sql.
+        # A sequence survives the rollback and proves the exact statement was reached.
+        self.sql("""
+CREATE SEQUENCE fixture_refusals;
+CREATE FUNCTION fixture_refuse_interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM nextval('fixture_refusals');
+    RAISE EXCEPTION 'offline settlement interruption' USING ERRCODE='42501';
+END $$;
+CREATE TRIGGER fixture_interrupt BEFORE UPDATE ON worker_user_commands
+    FOR EACH STATEMENT EXECUTE FUNCTION fixture_refuse_interrupt()""")
+
+    def verify_resume(self, session):
+        require(re.fullmatch(r"worker-session-[a-z0-9]+", session), "invalid recovery Session")
+        spool = self.path / "data" / "sessions" / session / "trace-spool" / "acp.raw.jsonl"
+        require(spool.resolve(strict=True) == spool, "unexpected ACP trace location")
+        calls = []
+        with spool.open() as trace:
+            for line in trace:
+                event = json.loads(line)
+                if event.get("direction") != "client_to_agent" or event.get("type") != "acp.raw_frame":
+                    continue
+                frame = json.loads(event["frame"])
+                method = frame.get("method")
+                if method in ("session/new", "session/resume", "session/load", "session/prompt"):
+                    calls.append((method, frame.get("params", {}).get("sessionId")))
+        agent = self.sql("SELECT agent_session_id FROM worker_turn_settlements WHERE phase='completed'")
+        require(agent and calls == [("session/new", None), ("session/prompt", agent), ("session/resume", agent)],
+                "expected one original prompt and an exact ACP resume without prompt replay")
+        return [method for method, _ in calls]
+
+    def recover_worker(self, worker, task):
+        def interrupted():
+            self.require_browser_running()
+            return self.sql("""SELECT is_called AND
+                (SELECT phase='accepted' FROM worker_turn_settlements)
+                FROM fixture_refusals""") == "t"
+
+        wait(interrupted, "Worker did not reach the interrupted settlement", 60)
+        require(self.workers() == [worker], "unexpected Worker before interruption")
+        before = self.verify_worker(worker, 1)
+        require(before["generation"] == 1 and before["channel_status"] == "connected",
+                "expected the original connected Worker")
+        self.require_consumed_permit()
+        # Stop the Backend first, preserving the accepted terminal event and its owner.
+        docker("kill", "--signal=KILL", self.backend)
+        docker("kill", "--signal=KILL", worker)
+        for name in (self.backend, worker):
+            require(docker("inspect", "--format", "{{.State.ExitCode}}", name) == "137", "SIGKILL not observed")
+        snapshot = self.sql("""SELECT t.status,t.revision,s.phase,c.status,q.reserved_count,
+            (SELECT count(*) FROM artifact_refs WHERE artifact_type='report')
+            FROM tasks t CROSS JOIN worker_turn_settlements s CROSS JOIN runtime_control_channels c
+            CROSS JOIN worker_session_continuity_quotas q""")
+        require(snapshot == "running|3|accepted|connected|1|0", "wrong interruption boundary: " + snapshot)
+        permit = self.sql("SELECT permit_id FROM first_report_capacity_reservations")
+        require(permit, "missing first-report reservation")
+        require(self.sql("SELECT task_id FROM tasks") == task, "interrupted a different Task")
+        print("checkpoint: Backend and Worker killed at accepted settlement", flush=True)
+        self.sql("""DROP TRIGGER fixture_interrupt ON worker_user_commands;
+                    DROP FUNCTION fixture_refuse_interrupt(); DROP SEQUENCE fixture_refusals""")
+        docker("start", self.backend)
+
+        def recovery():
+            self.require_browser_running()
+            self.service_ready(self.backend)
+            row = self.sql("""SELECT jsonb_build_object('phase',phase,'attempts',attempt_count,
+                'continuity',continuity_status,'fence',fence_status,'outcome',outcome,'reason',outcome_reason,
+                'previous',failed_runtime_instance_id,'replacement',replacement_runtime_instance_id)
+                FROM runtime_recovery_incidents""")
+            if row:
+                incident = json.loads(row)
+                self.save("recovery.json", incident)
+                require(incident["phase"] != "exhausted", "recovery exhausted: " + str(incident))
+                if incident["phase"] == "recovered":
+                    return incident
+
+        incident = wait(recovery, "Runtime recovery did not complete", 100)
+        replacement, = self.workers()
+        resumed = self.verify_worker(replacement, "recovered")
+        require(incident["attempts"] == 1 and incident["fence"] == "confirmed" and
+                incident["continuity"] == "proven" and incident["previous"] == before["runtime"] and
+                incident["replacement"] == resumed["runtime"], "missing single fenced replacement")
+        require(replacement != worker and resumed["generation"] == 2 and resumed["epoch"] > before["epoch"]
+                and resumed["session_id"] == before["session_id"] and resumed["heartbeat_at"]
+                and resumed["channel_status"] == "connected" and resumed["status"] == "active"
+                and resumed["current_runtime_run"] == before["current_runtime_run"],
+                "replacement did not preserve the settled WorkerRun")
+        require(not docker("ps", "-aq", "--no-trunc", "--filter", f"id={worker}") and
+                not docker("volume", "ls", "-q", "--filter", f"label={harness['RUNTIME_ID']}={before['runtime']}",
+                           "--filter", "label=com.switchback.managed=runtime-secret-volume"),
+                "original Worker or its secret volume still exists")
+        calls = self.verify_resume(before["session_id"])
+        proof = self.sql("""SELECT t.status,t.revision,q.reserved_count,r.status,r.cleanup_confirmed,
+            c.status,c.credential_digest<>n.credential_digest,(SELECT count(*) FROM worker_runs),
+            (SELECT count(*) FROM agent_turns),(SELECT phase FROM worker_turn_settlements)
+            FROM tasks t CROSS JOIN worker_session_continuity_quotas q
+            CROSS JOIN runtime_instances r JOIN runtime_control_channels c USING(runtime_instance_id)
+            CROSS JOIN runtime_control_channels n WHERE r.generation=1 AND n.runtime_instance_id<>r.runtime_instance_id""")
+        require(proof == "delivered|4|1|lost|t|fenced|t|1|1|completed", "wrong replay outcome: " + proof)
+        require(self.sql("SELECT permit_id FROM first_report_capacity_reservations") == permit,
+                "Engine reservation changed during recovery")
+        require([line for line in harness["container_log"](self.relay).splitlines()
+                 if line.startswith("fixture-upstream-request")] == ["fixture-upstream-request v1 /responses"],
+                "recovery repeated a model request")
+        print("checkpoint: one recovered Worker, one settled Turn, one fake request", flush=True)
+        return replacement, resumed, dict(incident, interruption=snapshot, replay=proof, generations=[1, 2], acp=calls)
+
     def browser_gate(self, stage, **fields):
         print("browser-gate " + json.dumps({"stage": stage, **fields}, separators=(",", ":")), flush=True)
 
@@ -304,8 +415,10 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
                    "constraints": ["Offline fixture. Return report text only."],
                    "acceptance_criteria": ["Review the report against frozen experiment evidence."],
                    "agent_profile_id": PROFILE, "acceptance_mode": "manual", "user_visible_types": ["report"]}
+        if self.args.recover_worker:
+            self.arm_settlement_fault()
         if self.args.browser:
-            self.browser_gate("listen", web_ip=self.web_ip, guest_evidence=str(self.path),
+            self.browser_gate("listen", recover_worker=self.args.recover_worker, web_ip=self.web_ip, guest_evidence=str(self.path),
                               named_reports=self.args.named_reports, api_migration=self.args.api_migration, close_session=self.args.close_session)
             view = self.wait_for_browser_task()
         else:
@@ -319,8 +432,12 @@ FROM agent_turns t WHERE t.agent_turn_id='{evidence['turn']}' AND t.worker_run_i
         worker, = wait(self.workers, "Backend did not create the authorized Worker", 40)
         wait(lambda: self.service_ready(worker) and f"worker runtime ready profile={PROFILE}" in harness["container_log"](worker),
              "YHC Worker did not become ready", 75)
+        recovery = None
+        if self.args.recover_worker:
+            worker, before, recovery = self.recover_worker(worker, task)
         first = self.delivered(view)
-        before = self.verify_worker(worker, 1)
+        if not recovery:
+            before = self.verify_worker(worker, 1)
         *siblings, v1 = self.current_reports(task, sorted(self.first_bodies))
         frozen1 = self.verify_report(task, first["revision"], v1, self.first_bodies[v1["key"]], "v1", "rework_required")
         body, _, receipt1 = frozen1
@@ -432,7 +549,7 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
                           "(SELECT count(*) FROM argus_report_review_jobs WHERE status='recorded'),"
                           "(SELECT count(*) FROM artifact_refs WHERE artifact_type='report')")
         report_count = len(frozen) + 1
-        require(counts == f"1|2|1|{report_count}|{report_count}|{report_count}",
+        require(counts == f"1|2|{2 if recovery else 1}|{report_count}|{report_count}|{report_count}",
                 "unexpected Task, WorkerRun, Runtime, report or Argus job counts")
         named_proof = {}
         if self.args.named_reports:
@@ -453,7 +570,7 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
             require(re.fullmatch(r"worker-session-[a-z0-9]+", session), "unexpected Session identity")
             state_sql = f"""SELECT s.status,s.session_revision,q.reserved_count,r.status,r.cleanup_confirmed
                 FROM worker_sessions s JOIN worker_session_continuity_quotas q USING(tenant_id,user_id)
-                JOIN runtime_instances r USING(worker_session_id) WHERE s.worker_session_id='{session}'"""
+                JOIN runtime_instances r USING(worker_session_id) WHERE s.worker_session_id='{session}' AND r.generation=s.runtime_generation"""
             effects_sql = f"""SELECT jsonb_build_object(
                 'quota_revision',q.revision,
                 'receipts',(SELECT count(*) FROM idempotency_results
@@ -506,7 +623,8 @@ WHERE agent_turn_id='{v2["turn"]}' AND worker_run_id='{v2["run"]}'"""))
         return {"schema": schema, "task_id": task, "task_state": "completed", "accepted_revision": after_accept["data"]["revision"],
                 "argus_binary_sha256": self.args.argus_sha256, "argus_profile": self.review_profile, "session_close": close_proof,
                 "duplicate_relay_status": 409, "agent_profile": PROFILE,
-                "yhc_binary_sha256": self.args.yhc_sha256, "same_resident_worker": True, "same_yhc_process": True,
+                "yhc_binary_sha256": self.args.yhc_sha256, "same_resident_worker": not recovery,
+                "same_yhc_process": not recovery, "recovery": recovery,
                 "same_acp_session": True, "first_delivery_revision": first["revision"], "second_delivery_revision": second["revision"],
                 "first_verdict": receipt1["verdict"], "first_findings": len(summaries),
                 "second_verdict": receipt2["verdict"], "second_findings": len(receipt2["findings"]),
@@ -525,6 +643,7 @@ def main():
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--output-parent", type=Path, required=True)
     parser.add_argument("--argus-binary", type=Path, required=True)
+    parser.add_argument("--recover-worker", action="store_true", help="kill Backend and Worker at accepted settlement")
     parser.add_argument("--browser", action="store_true", help="require all Task writes from the companion browser")
     parser.add_argument("--named-reports", action="store_true", help="browser acceptance for A1 and B1, reworking only B")
     parser.add_argument("--market-fixture", type=Path, help="frozen market-profile input and two reports")
@@ -533,6 +652,8 @@ def main():
         parser.add_argument(f"--{name}-sha256", required=True)
     parser.add_argument("--close-session", action="store_true", help="close the accepted session from its workbench")
     args = parser.parse_args()
+    if args.recover_worker and not (args.api_migration and args.close_session):
+        parser.error("--recover-worker requires --api-migration --close-session")
     if args.close_session and not args.browser:
         parser.error("--close-session requires --browser")
     if args.named_reports and not args.browser:
@@ -548,10 +669,14 @@ def main():
         try:
             runner.preflight()
             result = runner.check_loop(runner.setup())
+        except BaseException:
+            print("acceptance aborted by runner", flush=True)
+            raise
         finally:
             runner.cleanup()
         runner.save("summary.json", result)
-        print(f"PASS: one completed Task, resident YHC, Argus findings {result['first_findings']} -> 0, "
+        mode = "recovered YHC" if args.recover_worker else "resident YHC"
+        print(f"PASS: one completed Task, {mode}, Argus findings {result['first_findings']} -> 0, "
               "duplicate 409, fake=2 real=0", flush=True)
 
 

@@ -147,6 +147,36 @@ receipt, one close event, one runtime release event, and exactly one slot
 release. Both viewports reopen the two frozen reports and their receipts after
 closure.
 
+### Recover a YHC report Worker after an interrupted settlement
+
+Append `--api-migration --close-session --recover-worker` to the browser
+command above. Use the candidate Backend **and** Worker Shim. This destructive
+fault belongs only in the dedicated, offline fixture. It creates its own
+PostgreSQL database, internal network and loopback fake Responses upstream.
+
+1. Submit a new Task from the workbench. A fixture trigger raises SQLSTATE
+   `42501` during interrupt acknowledgement. A nontransactional sequence
+   proves that the statement ran even though the transaction rolled back.
+2. Once the first terminal event is durable at `accepted`, SIGKILL the
+   Backend and then its Worker. Check that the first permit is consumed,
+   the Task still has revision 3 and there is no published report.
+3. Remove the fixture trigger and restart only the Backend. Require a single
+   completed settlement, a fenced generation 1, a healthy generation 2 with
+   a rotated credential, one held reservation and one fake request. The
+   replacement must open the recorded AgentSession. It cannot send a prompt
+   to reconstruct history.
+4. Verify the first Argus receipt, then allow one new fixture request for
+   targeted Rework. Require the previous assistant response in the ACP
+   history, two distinct frozen reports and the same AgentSession. Complete
+   Accept, close replay and history checks at both viewport sizes.
+
+The runner opts into `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=1` together
+with `SWITCHBACK_YHC_AGENT_PROFILE_ENABLED=1`. In this relay configuration,
+only the YHC first-report profile is available. YHC coding is excluded.
+The default stays off. An active or unproven Turn cannot be retried by
+this path. Releasing a continuity slot does not retire the first-report
+Engine reservation. The disposable database is removed during teardown.
+
 ### API smoke
 
 The full acceptance runs a fresh Task through the normal production Backend,
@@ -211,7 +241,8 @@ sudo ./scripts/run-yhc-report-review-acceptance \
 The runner enables `SWITCHBACK_YHC_AGENT_PROFILE_ENABLED=1` on the isolated
 Backend and selects `deepseek-yhc-first-report-v1` through the direct Task API.
 The profile requires the existing first-report relay, the qualified Engine and
-Worker delivery with Assistant and Runtime replacement disabled. It uses
+Worker delivery with Assistant disabled. The default smoke keeps Runtime
+replacement disabled. It uses
 the same capacity admission and 10 GiB hard limit as the Codex first-report
 profile. YHC's launcher and local proxy endpoint are fixed by the server.
 The mounted private `.yhc` directory keeps transcripts out of frozen

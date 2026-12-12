@@ -48,7 +48,15 @@ func TestFirstReportRelayConfigurationUsesOnlyItsProtectedToken(t *testing.T) {
 	input["SWITCHBACK_FIRST_REPORT_ENGINE_ID"] = "qualified-engine-1"
 	input["SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED"] = "1"
 	if _, err := localproduct.LoadConfig(lookup); err == nil || !strings.Contains(err.Error(), "first-report relay requires") {
-		t.Fatalf("expected first-report configuration to reject Runtime recovery, got %v", err)
+		t.Fatalf("expected Codex relay to reject Runtime recovery, got %v", err)
+	}
+	input["SWITCHBACK_YHC_AGENT_PROFILE_ENABLED"] = "1"
+	if c, err := localproduct.LoadConfig(lookup); err != nil || !c.RuntimeRecoveryEnabled || !c.YHCAgentProfileEnabled {
+		t.Fatalf("dedicated YHC recovery rejected: %v", err)
+	}
+	input["SWITCHBACK_DEEPSEEK_CREDENTIAL_FILE"] = filepath.Join(root, "direct-key")
+	if _, err := localproduct.LoadConfig(lookup); err == nil {
+		t.Fatal("recovery must not admit direct credentials")
 	}
 }
 

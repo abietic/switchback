@@ -105,6 +105,7 @@ class Acceptance:
     external_network = False
     subscription = False
     relay_ready_line = "stub-relay-ready"
+    postgres_ready_seconds = 60
     run_prefix = "switchback-first-report-stub-"
     def __init__(self, args):
         self.args = args
@@ -224,7 +225,8 @@ class Acceptance:
                     *bind(self.path / "migrations", "/opt/switchback/migrations"), self.postgres_image)
         wait_for(lambda: self.service_ready(self.postgres) and docker(
             "exec", self.postgres, "pg_isready", "-h", "127.0.0.1", "-U", "switchback",
-            "-d", "switchback", check=False).endswith("accepting connections"), "PostgreSQL TCP readiness timed out")
+            "-d", "switchback", check=False).endswith("accepting connections"), "PostgreSQL TCP readiness timed out",
+                 self.postgres_ready_seconds)
         schema = self.sql("SELECT max(version) FROM switchback_schema_migrations")
         require(schema == expected_schema, f"isolated PostgreSQL schema is {schema}, expected {expected_schema}")
         hardened = ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]

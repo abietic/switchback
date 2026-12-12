@@ -562,6 +562,9 @@ func (environment *runtimeEnvironment) discard(identity controlgrpc.RuntimeIdent
 
 func (environment *runtimeEnvironment) credentialFile(profileID string) string {
 	if environment.configuration.RelayTokenFile != "" {
+		if environment.configuration.RuntimeRecoveryEnabled && profileID != config.DeepSeekYHCFirstReportV1 {
+			return ""
+		}
 		if config.UsesIsolatedRelay(profileID) &&
 			(profileID != config.DeepSeekYHCCodingV1 || environment.configuration.YHCCodingEnabled) &&
 			(profileID != config.DeepSeekYHCFirstReportV1 || environment.configuration.YHCAgentProfileEnabled) {

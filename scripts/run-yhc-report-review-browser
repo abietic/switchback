@@ -15,9 +15,11 @@ shift 5
 named_reports=false
 api_migration=false
 close_session=false
+recover_worker=false
 for option in "$@"; do
   case "$option" in
     --named-reports) named_reports=true ;;
+    --recover-worker) recover_worker=true ;;
     --close-session) close_session=true ;;
     --api-migration) api_migration=true ;;
   esac
@@ -45,7 +47,9 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-for ((i=0; i<600; i++)); do
+listen_attempts=600
+if "$recover_worker"; then listen_attempts=1440; fi
+for ((i=0; i<listen_attempts; i++)); do
   if rg -q '^browser-gate .*"stage":"listen"' "$log"; then break; fi
   kill -0 "$runner_pid" 2>/dev/null || { cat "$log" >&2; exit 1; }
   sleep 0.25
@@ -116,7 +120,11 @@ jq -e --argjson named "$named_reports" --argjson migration "$api_migration" --ar
   [.reopened_delivery.frozen_reports[].artifact_id] == [.first_artifact_id, .second_artifact_id] and
   [.reopened_delivery.frozen_reports[].checksum] == [$summary[0].artifact_v1, $summary[0].artifact_v2]
 ' "$out/browser-proof.json" > /dev/null
-jq -e '.real_model_requests == 0 and .fake_model_requests == 2 and
-  .same_resident_worker and .same_acp_session and .v1_immutable_after_rework' "$out/summary.json" >/dev/null
+jq -e --argjson recover "$recover_worker" '.real_model_requests == 0 and .fake_model_requests == 2 and
+  (if $recover then
+    .recovery.phase == "recovered" and .recovery.attempts == 1 and .recovery.generations == [1,2] and
+    .recovery.acp == ["session/new","session/prompt","session/resume"] and
+    .same_resident_worker == false and .same_yhc_process == false
+  else .same_resident_worker and .same_yhc_process end) and .same_acp_session and .v1_immutable_after_rework' "$out/summary.json" >/dev/null
 test -s "$out/Switchback-lets-quant-browser.webm"
 printf 'Browser acceptance passed. Private evidence: %s\n' "$out"

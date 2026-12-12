@@ -244,3 +244,29 @@ func (*recordingControlStream) ReceiveCommand() (application.WorkerControlComman
 }
 
 func (*recordingControlStream) CloseSend() error { return nil }
+
+func TestYHCSessionBootstrapRequiresExplicitReportResume(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		profile           string
+		generation, epoch uint64
+		session           string
+		resume, valid     bool
+	}{
+		{"fresh", config.DeepSeekYHCFirstReportV1, 1, 1, "", false, true},
+		{"resume", config.DeepSeekYHCFirstReportV1, 2, 2, "agent-session", true, true},
+		{"fresh replacement", config.DeepSeekYHCFirstReportV1, 2, 2, "", false, false},
+		{"first generation", config.DeepSeekYHCFirstReportV1, 1, 2, "agent-session", true, false},
+		{"stale epoch", config.DeepSeekYHCFirstReportV1, 2, 1, "agent-session", true, false},
+		{"missing session", config.DeepSeekYHCFirstReportV1, 2, 2, "", true, false},
+		{"implicit resume", config.DeepSeekYHCFirstReportV1, 1, 1, "agent-session", false, false},
+		{"coding", config.DeepSeekYHCCodingV1, 2, 2, "agent-session", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := runtimesecret.Bootstrap{AgentProfileID: tc.profile, RuntimeGeneration: tc.generation, ChannelEpoch: tc.epoch, AgentSessionID: tc.session, LoadExistingSession: tc.resume}
+			if validYHCSessionBootstrap(b) != tc.valid {
+				t.Fatalf("valid=%v expected", tc.valid)
+			}
+		})
+	}
+}
