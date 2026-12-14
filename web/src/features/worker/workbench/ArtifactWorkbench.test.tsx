@@ -536,7 +536,7 @@ function mockArtifact(detail: ArtifactDetailData) {
 
 function mockArtifacts(details: Record<string, ArtifactDetailData>, receipts: Record<string, unknown> = {}) {
   vi.stubGlobal("fetch", vi.fn().mockImplementation((input: RequestInfo | URL) => {
-    const review = String(input).match(/^\/api\/v1\/tasks\/([^/]+)\/artifacts\/([^/]+)\/delivery-review$/);
+    const review = String(input).match(/^\/api\/v1\/tasks\/([^/]+)\/artifacts\/([^/]+)\/(?:delivery|patch)-review$/);
     if (review) {
       const id = decodeURIComponent(review[2]);
       const receipt = details[id]?.task_id === decodeURIComponent(review[1]) ? receipts[id] : undefined;

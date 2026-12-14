@@ -15,12 +15,13 @@ import (
 
 type DeliveryReviewOptions struct {
 	Store       taskapp.DeliveryReviewStore
+	Patches     taskapp.PatchReviewReader
 	WorkspaceID string
 	TokenSHA256 string
 }
 
 func (options DeliveryReviewOptions) validate() error {
-	if options.Store == nil && options.TokenSHA256 == "" {
+	if options.Store == nil && options.Patches == nil && options.TokenSHA256 == "" {
 		return nil
 	}
 	if options.Store == nil || !canonical(options.WorkspaceID) {
@@ -80,6 +81,25 @@ func registerDeliveryReview(mux *http.ServeMux, actor FixedActor, options Delive
 			Code         string                          `json:"code"`
 			ReviewStatus *taskapp.ArtifactReviewProgress `json:"review_status,omitempty"`
 		}{Code: "target_unavailable", ReviewStatus: result.Progress})
+	})
+	mux.HandleFunc("GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}/patch-review", func(response http.ResponseWriter, request *http.Request) {
+		response.Header().Set("Cache-Control", "private, no-store")
+		scope := scopeFor(request)
+		id := request.PathValue("artifact_id")
+		if !canonical(scope.TaskID) || contractsv1.ValidateArtifactID(id) != nil {
+			writeCommandError(response, http.StatusBadRequest, "invalid_request", "")
+			return
+		}
+		if options.Patches == nil {
+			writeDeliveryReviewError(response, taskapp.ErrDeliveryReviewUnavailable)
+			return
+		}
+		result, err := options.Patches.ReadPatchReview(request.Context(), scope, id)
+		if err != nil {
+			writeDeliveryReviewError(response, err)
+			return
+		}
+		writeJSON(response, http.StatusOK, result)
 	})
 	if options.TokenSHA256 == "" {
 		return

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Stage one trusted offline patch observation for a read-only Backend mount."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def read(path, limit=4 * 1024 * 1024):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError("expected a bounded regular file")
+        data = stream.read(limit + 1)
+    if len(data) > limit or len(data) != info.st_size:
+        raise ValueError("oversized input")
+    return data
+
+
+def stage(args):
+    raw = read(args.result)
+    if hashlib.sha256(raw).hexdigest() != args.result_sha256:
+        raise ValueError("unexpected result bytes")
+    host = json.loads(read(args.delivery / "review.json"), object_pairs_hook=unique)
+    manifest = json.loads(read(args.delivery / "manifest.json"), object_pairs_hook=unique)
+    if raw.count(b"\n") != 1 or not raw.endswith(b"\n") or b"\r" in raw:
+        raise ValueError("expected a single Argus CLI output line with LF")
+    result = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    req = result["request"]
+    patch_sha = hashlib.sha256(read(args.delivery / "delivery.patch", 16 << 20)).hexdigest()
+    if not (result["schema_version"] == "argus.patch_review_result.v1alpha1"
+            and req["schema_version"] == "argus.patch_review_request.v1alpha1"
+            and result["policy_sha256"] == args.policy_sha256
+            and re.fullmatch("[0-9a-f]{64}", args.policy_sha256)
+            and host["state"] == "delivered" and host["task"] == req["task_id"]
+            and type(host["task_revision"]) is int and type(req["task_revision"]) is int
+            and 0 < host["task_revision"] == req["task_revision"]
+            and host["worker_run"] == req["worker_run_id"] and host["artifact"] == req["artifact_id"]
+            and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}", host["artifact"])
+            and manifest["schema"] == "switchback.repository-replay.v1"
+            and manifest["commit"] == req["base_commit"] and host["base"] == "git-" + manifest["commit"]
+            and host["patch_sha256"] == manifest["patch_sha256"] == "sha256:" + patch_sha
+            and req["artifact_sha256"] == patch_sha and req["base_source_sha256"] == manifest["source_sha256"]
+            and req["source_sha256"] == host["post_apply_sha256"]
+            and re.fullmatch("[0-9a-f]{64}", host["post_apply_sha256"])):
+        raise ValueError("receipt does not match the frozen host delivery and replay")
+    envelope = dict(result_sha256=args.result_sha256, policy_sha256=args.policy_sha256,
+                    post_apply_sha256=host["post_apply_sha256"], result=raw.decode("utf-8"))
+    payload = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
+    if len(payload) > 4 * 1024 * 1024:
+        raise ValueError("oversized envelope")
+    if not args.directory.is_absolute() or args.directory.is_symlink() or not args.directory.is_dir():
+        raise ValueError("expected an absolute private directory")
+    target = args.directory / (host["artifact"] + ".json")
+    with tempfile.NamedTemporaryFile(dir=args.directory) as tmp:
+        tmp.write(payload)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        try:
+            os.link(tmp.name, target)
+        except FileExistsError:
+            if target.is_symlink() or not target.is_file() or read(target) != payload:
+                raise ValueError("conflicting observation for this artifact") from None
+    print(args.result_sha256)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("delivery", "result", "directory"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--result-sha256", required=True)
+    parser.add_argument("--policy-sha256", required=True)
+    try:
+        stage(parser.parse_args())
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        parser.exit(1, f"cannot stage patch review: {exc}\n")
