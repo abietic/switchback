@@ -46,6 +46,27 @@ afterEach(() => {
 });
 
 describe("ArtifactWorkbench", () => {
+  it("compares the preceding version of the same report even with interleaved tasks and other reports", async () => {
+    const first = { ...artifact, task_id: "task", report_key: "B" };
+    const other = { ...first, artifact_id: "a", report_key: "A" };
+    const foreign = { ...first, artifact_id: "foreign", task_id: "other-task" };
+    const last = { ...first, artifact_id: "b2", worker_run_id: "run-2", agent_turn_id: "turn-2",
+      generated_at: "2026-07-26T00:00:00Z" };
+    const artifacts = [last, other, foreign, first];
+    mockArtifacts(Object.fromEntries(artifacts.map((item) => [item.artifact_id, {
+      ...item, availability: "online", review_manifest: manifest("online", true, true), content: "# " + item.artifact_id,
+    }])));
+    renderWorkbench({ artifacts, onRequestedArtifactHandled: vi.fn() });
+    expect(screen.getByLabelText("Delivery version")).toHaveValue(last.artifact_id);
+    fireEvent.click(screen.getByRole("button", { name: "对照上一版" }));
+    expect(screen.getByLabelText("Compare with")).toHaveValue(first.artifact_id);
+    expect(await screen.findByRole("heading", { name: first.artifact_id })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "退出对照" }));
+    expect(screen.getByLabelText("Delivery version")).toHaveValue(last.artifact_id);
+    fireEvent.change(screen.getByLabelText("Delivery version"), { target: { value: first.artifact_id } });
+    expect(screen.queryByRole("button", { name: "对照上一版" })).toBeNull();
+  });
+
   it("binds the two read-only comparison receipts to their own frozen versions", async () => {
     const base = { ...artifact, task_id: "task-completed" };
     const next = { ...base, artifact_id: "report-2", worker_run_id: "run-2", agent_turn_id: "turn-2",

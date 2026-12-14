@@ -652,8 +652,9 @@ def main():
         parser.add_argument(f"--{name}-sha256", required=True)
     parser.add_argument("--close-session", action="store_true", help="close the accepted session from its workbench")
     args = parser.parse_args()
-    if args.recover_worker and not (args.api_migration and args.close_session):
-        parser.error("--recover-worker requires --api-migration --close-session")
+    recovery_fixture = args.api_migration or (args.named_reports and not args.market_fixture)
+    if args.recover_worker and not (recovery_fixture and args.close_session):
+        parser.error("--recover-worker requires --close-session with --api-migration or synthetic --named-reports")
     if args.close_session and not args.browser:
         parser.error("--close-session requires --browser")
     if args.named_reports and not args.browser:

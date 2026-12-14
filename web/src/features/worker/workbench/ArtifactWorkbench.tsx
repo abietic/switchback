@@ -9,6 +9,7 @@ import {
   FolderTree,
   GitCompareArrows,
   LoaderCircle,
+  MessageSquareDiff,
   WrapText,
 } from "lucide-react";
 import { FileDiff } from "@pierre/diffs/react";
@@ -25,6 +26,7 @@ import { loadArtifactPreview, type ArtifactPreview } from "../../../projections/
 import { productionViews } from "../../../projections/productionViewRegistry";
 import { useTheme, type ResolvedTheme } from "../../../providers/ThemeProvider";
 import { DeliveryReviewFeedback } from "../DeliveryReviewFeedback";
+import { chronological, seriesKey } from "./artifactSeries";
 import { createArtifactTree } from "./ArtifactTreeAdapter";
 import { parsePatchReview, type PatchReviewModel } from "./PatchReviewAdapter";
 
@@ -51,7 +53,8 @@ export function ArtifactWorkbench({
 }) {
   const { resolvedTheme } = useTheme();
   const [selectedArtifactIDs, setSelectedArtifactIDs] = useState<Partial<Record<ArtifactSummary["type"], string>>>({});
-  const inRound = focusedRunId ? artifacts.filter((item) => item.worker_run_id === focusedRunId) : artifacts;
+  const ordered = useMemo(() => chronological(artifacts), [artifacts]);
+  const inRound = focusedRunId ? ordered.filter((item) => item.worker_run_id === focusedRunId) : ordered;
   const matchingReports = preferredReportSeries
     ? inRound.filter((item) => item.task_id === preferredReportSeries.taskID && item.report_key === preferredReportSeries.reportKey)
     : [];
@@ -65,14 +68,16 @@ export function ArtifactWorkbench({
   const [comparisonLayout, setComparisonLayout] = useState<"auto" | "split" | "inline">("auto");
   const artifact = tab === "report" ? report : patch;
   const reportSeries = new Map<string, ArtifactSummary>();
-  for (const item of artifacts) {
+  for (const item of ordered) {
     if (report?.task_id && item.task_id === report.task_id && item.type === "report") {
       reportSeries.set(item.report_key ?? "", item);
     }
   }
   const versions = artifact?.task_id
-    ? artifacts.filter((candidate) => candidate.task_id === artifact.task_id && candidate.type === artifact.type && candidate.report_key === artifact.report_key)
+    ? ordered.filter((candidate) => seriesKey(candidate) === seriesKey(artifact))
     : [];
+  const position = artifact ? versions.indexOf(artifact) : -1;
+  const previous = position > 0 ? versions[position - 1] : undefined;
   const comparison = versions.find((version) => version.artifact_id === comparisonID && version.artifact_id !== artifact?.artifact_id);
   const view = useArtifactSnapshot(artifact);
   const baseView = useArtifactSnapshot(comparison);
@@ -110,46 +115,52 @@ export function ArtifactWorkbench({
   const canCompareChanges = canDiff(before) && canDiff(after);
   return <section className="artifact-workbench" aria-label="Artifact workbench">
     <header className="workbench-header">
-      <div><strong>Deliverables</strong>{artifact ? <span title={artifact.label}>{artifact.label}</span> : null}</div>
+      <strong>Deliverables</strong>
+      <nav className="workbench-tabs" aria-label="Artifact views">
+        <Tab selected={tab === "report"} disabled={!report} onClick={() => changeTab("report")} icon={<FileText size={15} />} label="Report" />
+        <Tab selected={tab === "diff"} disabled={!patch} onClick={() => changeTab("diff")} icon={<Code2 size={15} />} label="Diff" />
+        <Tab selected={tab === "files"} disabled={!patch} onClick={() => changeTab("files")} icon={<FolderTree size={15} />} label="Files" />
+      </nav>
+      {artifact ? <span className="workbench-name" title={artifact.label}>{artifact.label}</span> : null}
       {downloadURL ?
-        <a className="icon-button" href={downloadURL} download title="Download artifact" aria-label="Download artifact">
+        <a className="icon-button" href={downloadURL} download title="下载产物" aria-label="Download artifact">
           <Download size={16} />
         </a> : null}
     </header>
-    <nav className="workbench-tabs" aria-label="Artifact views">
-      <Tab selected={tab === "report"} disabled={!report} onClick={() => changeTab("report")} icon={<FileText size={15} />} label="Report" />
-      <Tab selected={tab === "diff"} disabled={!patch} onClick={() => changeTab("diff")} icon={<Code2 size={15} />} label="Diff" />
-      <Tab selected={tab === "files"} disabled={!patch} onClick={() => changeTab("files")} icon={<FolderTree size={15} />} label="Files" />
-    </nav>
     {artifact && versions.length > 0 ? <div className="artifact-version-bar">
-      {tab === "report" && (reportSeries.size > 1 || report?.report_key) ? <label>Report series
-        <select value={artifact.report_key ?? ""} onChange={(event) => {
+      {tab === "report" && (reportSeries.size > 1 || report?.report_key) ? <label className="series-picker">报告
+        <select aria-label="Report series" value={artifact.report_key ?? ""} onChange={(event) => {
           const selected = reportSeries.get(event.target.value);
           if (selected) selectArtifact(selected);
         }}>
           {Array.from(reportSeries, ([key, item]) => <option key={key} value={key}>{item.label}</option>)}
         </select>
       </label> : null}
-      <label>Delivery version
-        <select value={artifact.artifact_id} onChange={(event) => {
+      <label className="version-picker">版本
+        <select aria-label="Delivery version" value={artifact.artifact_id} onChange={(event) => {
           const selected = versions.find((version) => version.artifact_id === event.target.value);
           if (selected) selectArtifact(selected);
         }}>
           {versions.map((version, index) => <option key={version.artifact_id} value={version.artifact_id}>
-            Version {index + 1}{version.generated_at ? ` · ${new Date(version.generated_at).toLocaleTimeString()}` : ""}
+            第 {index + 1} 版{version.generated_at ? " · " + new Date(version.generated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }) : ""}
           </option>)}
         </select>
       </label>
-      {versions.length > 1 ? <label><span><GitCompareArrows size={14} /> Compare with</span>
-        <select value={comparison?.artifact_id ?? ""} onChange={(event) => setComparisonID(event.target.value || undefined)}>
-          <option value="">Single preview</option>
+      {versions.length > 1 ? <label className="comparison-picker"><span><GitCompareArrows size={15} /> 对照</span>
+        <select aria-label="Compare with" value={comparison?.artifact_id ?? ""} onChange={(event) => setComparisonID(event.target.value || undefined)}>
+          <option value="">不对照</option>
           {versions.map((version, index) => version.artifact_id !== artifact.artifact_id ?
-            <option key={version.artifact_id} value={version.artifact_id}>Version {index + 1}</option> : null)}
+            <option key={version.artifact_id} value={version.artifact_id}>第 {index + 1} 版</option> : null)}
         </select>
       </label> : null}
-    </div> : null}
-    {artifact && canTarget ? <div className="artifact-target-bar">
-      <button type="button" className="secondary-button" onClick={() => onTargetRework?.(artifact)}>Request changes for this artifact</button>
+      {previous || comparison ? <button className="compare-previous" type="button"
+        onClick={() => setComparisonID(comparison ? undefined : previous?.artifact_id)}>
+        {comparison ? "退出对照" : "对照上一版"}
+      </button> : null}
+      {canTarget ? <button type="button" className="target-version" aria-label="Request changes for this artifact"
+        onClick={() => onTargetRework?.(artifact)}>
+        <MessageSquareDiff aria-hidden="true" size={15} /> 定向返工
+      </button> : null}
     </div> : null}
     <div className="workbench-body">
       {!artifact ? <WorkbenchMessage title="No artifact" message="This stage has not published this artifact type." /> :
@@ -255,13 +266,7 @@ function artifactForType(
   artifacts: ArtifactSummary[],
   type: ArtifactSummary["type"],
 ): ArtifactSummary | undefined {
-  return artifacts.reduce<ArtifactSummary | undefined>((latest, artifact) => {
-    if (artifact.type !== type) return latest;
-    if (!latest) return artifact;
-    const latestAt = latest.generated_at ? Date.parse(latest.generated_at) : 0;
-    const artifactAt = artifact.generated_at ? Date.parse(artifact.generated_at) : 0;
-    return artifactAt >= latestAt ? artifact : latest;
-  }, undefined);
+  return artifacts.filter((artifact) => artifact.type === type).at(-1);
 }
 
 function ArtifactSurface({
@@ -444,5 +449,5 @@ function WorkbenchLoading() {
 }
 
 function Tab({ selected, disabled, onClick, icon, label }: { selected: boolean; disabled: boolean; onClick: () => void; icon: React.ReactNode; label: string }) {
-  return <button className={selected ? "selected" : ""} disabled={disabled} onClick={onClick}>{icon}<span>{label}</span></button>;
+  return <button aria-pressed={selected} className={selected ? "selected" : ""} disabled={disabled} onClick={onClick}>{icon}<span>{label}</span></button>;
 }

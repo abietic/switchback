@@ -208,3 +208,49 @@ test("retries the original frozen target after losing the rework response", asyn
   expect(attempts[0]).toMatchObject({ target_artifact_id: "artifact-studio-2", message });
   expect(attempts[1]).toEqual(attempts[0]);
 });
+
+test("keeps history read-only and restores the same comparison after focused reading", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installStudio(page);
+  const history = page.getByRole("navigation", { name: "产物记录" });
+  await history.getByRole("button", { name: /报告 · V1/ }).click();
+  await expect(page.getByText("说明数据覆盖范围。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
+  await history.getByRole("button", { name: /报告 · V2/ }).click();
+  await expect(page.getByText("Argus review passed.")).toBeVisible();
+  await page.getByRole("button", { name: "对照上一版" }).click();
+  await page.getByRole("button", { name: "专注阅读" }).click();
+  await expect(history).toBeHidden();
+  await expect(page.getByLabel("Worker timeline")).toBeHidden();
+  await expect(page.getByRole("region", { name: "Comparison version" })).toContainText("说明数据覆盖范围。");
+  await expect(page.getByRole("region", { name: "Selected version" })).toContainText("Argus review passed.");
+  await page.keyboard.press("Escape");
+  await expect(history).toBeVisible();
+  await expect(page.getByLabel("Worker timeline")).toBeVisible();
+  await expect(page.getByLabel("Compare with")).toHaveValue("artifact-studio-1");
+  await page.getByRole("button", { name: "Turn 2 Completed" }).click();
+  await expect(history.getByRole("button", { name: /报告 · V2/ })).toBeVisible();
+  await expect(history.getByRole("button", { name: /报告 · V1/ })).toHaveCount(0);
+});
+
+test("fits the report and task search in the phone viewport", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installStudio(page);
+  await expect(page.getByRole("heading", { name: title })).toBeInViewport();
+  const focus = page.getByRole("button", { name: "专注阅读" });
+  await focus.click();
+  await expect(page.getByRole("button", { name: "Accept", exact: true })).toBeHidden();
+  await expect(page.getByText("Argus review passed.")).toBeInViewport();
+  await expect(page.getByRole("heading", { name: title })).toBeInViewport();
+  await focus.click();
+  await expect(page.getByRole("button", { name: "Accept", exact: true })).toBeInViewport();
+  await page.getByRole("button", { name: "任务与轮次" }).click();
+  await page.getByRole("button", { name: /报告 · V1/ }).click();
+  await expect(page.getByText("历史交付 · 只读")).toBeVisible();
+  await page.goto("/tasks");
+  await page.getByRole("searchbox", { name: "搜索任务" }).fill("counter");
+  await expect(page.getByRole("button", { name: /Open Worker session-local-01/ })).toBeInViewport();
+  const cell = page.getByRole("cell", { name: "Repair counter boundary behavior task-switchback-counter", exact: true });
+  expect((await cell.boundingBox())!.width).toBeGreaterThan(200);
+  await expectNoHorizontalOverflow(page);
+});

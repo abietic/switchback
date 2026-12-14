@@ -89,8 +89,8 @@ function ConversationStatus({ run, pendingCount, submittingCount }: { run?: Assi
 function MessageComposer({ editorDisabled, submitDisabled, submitting, pending, onSend }: { editorDisabled: boolean; submitDisabled: boolean; submitting: boolean; pending: boolean; onSend: (content: string) => Promise<boolean> }) {
   const [content, setContent] = useState("");
   return <form className="assistant-composer" onSubmit={(event) => { event.preventDefault(); const submittedContent = content; const message = submittedContent.trim(); if (!message || editorDisabled || submitDisabled) return; void onSend(message).then((accepted) => { if (accepted) setContent((current) => current === submittedContent ? "" : current); }); }}>
-    <textarea aria-label="Message the Assistant" value={content} onChange={(event) => setContent(event.target.value)} disabled={editorDisabled} placeholder={editorDisabled ? "Wait for the current question or state update." : "Describe what you want to deliver"} />
-    <footer><span>{pending ? "Waiting for the durable projection" : submitting ? "Submitting command" : "Assistant drafts work; you confirm before delivery starts."}</span><button className="primary-button send-button" aria-label="Send message" disabled={editorDisabled || submitDisabled || !content.trim()}><Send size={16} /> Send</button></footer>
+    <textarea aria-label="Message the Assistant" value={content} onChange={(event) => setContent(event.target.value)} disabled={editorDisabled} placeholder={editorDisabled ? "等待当前问题或状态更新…" : "描述目标、交付物和验收要求…"} />
+    <footer><span>{pending ? "Waiting for the durable projection" : submitting ? "Submitting command" : "先整理任务草稿，确认后再开始交付。"}</span><button className="primary-button send-button" aria-label="Send message" disabled={editorDisabled || submitDisabled || !content.trim()}><Send size={16} /> 发送</button></footer>
   </form>;
 }
 

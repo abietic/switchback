@@ -89,7 +89,7 @@ export function ArtifactDetailPage({
           </>
         ) : (
           <article className="report-view">
-            <SafeMarkdown frozenTables>{artifact.content}</SafeMarkdown>
+            <SafeMarkdown className="report-markdown" frozenTables>{artifact.content}</SafeMarkdown>
           </article>
         )}
       </section>

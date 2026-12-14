@@ -65,6 +65,25 @@ async function openCreateForm() {
 }
 
 describe("TasksPage", () => {
+  it("searches only loaded tasks and preserves the selected lifecycle filter", () => {
+    const navigate = vi.fn();
+    render(<TasksPage data={data} onNavigate={navigate} />);
+    const search = screen.getByRole("searchbox", { name: "搜索任务" });
+    fireEvent.change(search, { target: { value: " SESSION-Exact " } });
+    expect(screen.getByText("Running delivery")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Completed" }));
+    expect(screen.getByText("No tasks match this view.")).toBeVisible();
+    fireEvent.change(search, { target: { value: "workspace-b" } });
+    expect(screen.getByText("Failed delivery")).toBeVisible();
+    expect(screen.queryByText("Completed delivery")).toBeNull();
+    fireEvent.change(search, { target: { value: "task-completed" } });
+    expect(screen.getByText("Completed delivery")).toBeVisible();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByText("Failed delivery")).toBeVisible();
+    expect(screen.queryByText("Running delivery")).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("filters active, completed, and all Tasks while preserving server status", () => {
     render(<TasksPage data={data} onNavigate={vi.fn()} />);
 

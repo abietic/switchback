@@ -91,7 +91,11 @@ duplicate HTTP 409, two fake requests and zero real requests. After Accept, the
 browser reopens the Worker from the refreshed Completed list. It verifies both
 turns and the exact frozen previews, plus the absence of Task decision controls.
 The host joins browser and guest results by Task, final revision and both report
-checksums, then keeps the WebM and both JSON receipts in the private directory.
+checksums. Keep both JSON receipts and recordings in the private directory.
+`Switchback-lets-quant-browser.webm` records the desktop flow at 1440×900.
+`Switchback-lets-quant-mobile.webm` records history at 390×844 in a fresh
+context that permits only same-origin reads. It reopens the same Task without
+inheriting the desktop storage or submitting another command.
 Set `LIMA_HOME` for a non-default
 Lima installation. Supply `--market-fixture /absolute/guest/path` with the frozen
 facts, three evidence CSVs and two fixture reports to use the market review
@@ -122,7 +126,7 @@ input fixture, alongside its own version’s Argus receipt. Market fixture repor
 can include a `Frozen review metrics` heading and a tilde-fenced CSV block to
 exercise the same assertions.
 
-The host output directory contains the browser proof and recording. The
+The host output directory contains the browser proof and both recordings. The
 guest evidence directory keeps the original report bytes and Argus results.
 Keep these outputs local. The command without `--named-reports` still runs
 the single-report scenario.
@@ -149,10 +153,18 @@ closure.
 
 ### Recover a YHC report Worker after an interrupted settlement
 
-Append `--api-migration --close-session --recover-worker` to the browser
-command above. Use the candidate Backend **and** Worker Shim. This destructive
-fault belongs only in the dedicated, offline fixture. It creates its own
-PostgreSQL database, internal network and loopback fake Responses upstream.
+Append one of the following option sets to the browser command above.
+Use migrations through `000031`, the candidate Backend **and** Worker Shim.
+
+- `--api-migration --close-session --recover-worker` runs the API migration fixture.
+- `--named-reports --close-session --recover-worker` runs the synthetic A/B
+  fixture with no `--market-fixture`. The recovered first Turn freezes A1 and B1.
+  Target B1 for Rework, verify B2 passes, and confirm A1, B1 and their original
+  receipts remain unchanged through Accept, close replay and both history views.
+
+Run this destructive fault only in the dedicated offline fixture. The runner
+creates its own PostgreSQL database, internal network and loopback fake
+Responses upstream.
 
 1. Submit a new Task from the workbench. A fixture trigger raises SQLSTATE
    `42501` during interrupt acknowledgement. A nontransactional sequence
@@ -165,9 +177,9 @@ PostgreSQL database, internal network and loopback fake Responses upstream.
    a rotated credential, one held reservation and one fake request. The
    replacement must open the recorded AgentSession. It cannot send a prompt
    to reconstruct history.
-4. Verify the first Argus receipt, then allow one new fixture request for
+4. Verify the initial Argus receipts, then allow one new fixture request for
    targeted Rework. Require the previous assistant response in the ACP
-   history, two distinct frozen reports and the same AgentSession. Complete
+   history, distinct frozen versions and the same AgentSession. Complete
    Accept, close replay and history checks at both viewport sizes.
 
 The runner opts into `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=1` together

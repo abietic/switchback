@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BadgeCheck, ShieldAlert, ShieldCheck } from "lucide-react";
+import { RefreshCw, BadgeCheck, ShieldAlert, ShieldCheck } from "lucide-react";
 import { requireArray, requireRecord, type ArtifactSummary } from "../../api/contracts";
 import { isCanonicalIdentity, isPositiveSafeInteger } from "../../api/contractPrimitives";
 
@@ -108,10 +108,10 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum }: {
     <header><div>
       {receipt?.verdict === "rework_required" || review === "failed" ? <ShieldAlert size={18} /> : receipt ? <BadgeCheck size={18} /> : <ShieldCheck size={18} />}
       <strong>Argus 独立审核</strong>
-    </div><button className="secondary-button" type="button" aria-label="Check Argus review" disabled={review === "loading"} onClick={() => {
+    </div><button className="secondary-button" type="button" title="刷新审核状态" aria-label="Check Argus review" disabled={review === "loading"} onClick={() => {
       setReview("loading");
       setAttempt((value) => value + 1);
-    }}>刷新状态</button></header>
+    }}><RefreshCw size={14} /></button></header>
     {review === "loading" ? <p role="status">Checking Argus review…</p> : null}
     {review === "empty" ? <p role="status">No Argus review recorded for this artifact.</p> : null}
     {review === "error" ? <p role="alert">Unable to read the Argus review.</p> : null}

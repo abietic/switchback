@@ -142,7 +142,7 @@ export function WorkerCommandComposer({
       const request = createRequest(selectedMode, content);
       if (request) void submit({ type: "worker", request, draftSnapshot: message });
     }}>
-      <textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Continue with this worker" aria-label="Continue with this worker" disabled={!enabled} />
+      <textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder="继续和 Worker 对话…" aria-label="Continue with this worker" disabled={!enabled} />
       <div className="composer-toolbar">
         <div className="composer-modes" aria-label="Message delivery mode">
           {modes.map((action) => <button type="button" className={selectedMode === action ? "selected" : ""} key={action} onClick={() => setMode(action)} title={canContinueTask ? "Continue the delivered Task" : modeTitle(action)} aria-label={canContinueTask ? "Continue the delivered Task" : modeTitle(action)}>{modeIcon(action)}<span>{modeLabel(action)}</span></button>)}

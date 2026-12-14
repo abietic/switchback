@@ -65,12 +65,15 @@ const browser = await chromium.launch({
   args: ['--no-proxy-server', '--disable-background-networking', '--disable-component-update', '--disable-sync',
     '--no-first-run', '--disable-default-apps'],
 });
-const context = await browser.newContext({
-  viewport: { width: 1440, height: 900 },
-  locale: 'zh-CN', timezoneId: 'Asia/Shanghai',
-  serviceWorkers: 'block',
-  recordVideo: { dir: join(out, 'video'), size: { width: 1440, height: 900 } },
-});
+function recordingContext(width, height) {
+  return browser.newContext({
+    viewport: { width, height },
+    locale: 'zh-CN', timezoneId: 'Asia/Shanghai',
+    serviceWorkers: 'block',
+    recordVideo: { dir: join(out, 'video'), size: { width, height } },
+  });
+}
+let context = await recordingContext(1440, 900);
 if (listener.close_session) {
   await context.addInitScript(() => {
     const fetch = window.fetch.bind(window);
@@ -137,12 +140,20 @@ await context.route('**/*', async (route) => {
   }
 });
 const started = performance.now();
-const page = await context.newPage();
+let page = await context.newPage();
 page.setDefaultTimeout(25000);
-const workbench = page.getByRole('region', { name: 'Artifact workbench' });
-const conversations = page.getByRole('navigation', { name: 'Conversation turns' });
-const version = workbench.getByLabel('Delivery version');
-const requestForArtifact = workbench.getByRole('button', { name: 'Request changes for this artifact', exact: true });
+function controls(view) {
+  const workbench = view.getByRole('region', { name: 'Artifact workbench' });
+  return {
+    workbench,
+    conversations: view.getByRole('navigation', { name: 'Conversation turns' }),
+    version: workbench.getByLabel('Delivery version'),
+    series: workbench.getByLabel('Report series'),
+    requestForArtifact: workbench.getByRole('button', { name: 'Request changes for this artifact', exact: true }),
+    row: view.getByRole('row').filter({ hasText: taskTitle }),
+  };
+}
+let { workbench, conversations, version, series, requestForArtifact, row } = controls(page);
 
 async function showExecution(round, label) {
   await conversations.getByRole('button', { name: label }).click();
@@ -219,7 +230,6 @@ async function clickReview(target, scope = workbench) {
   assert.equal("sha256:" + receipt.artifact_sha256, target.checksum);
   return receipt;
 }
-const series = workbench.getByLabel('Report series');
 const versionIDs = () => version.locator('option').evaluateAll(options => options.map(option => option.value));
 
 async function selectTargetSeries(...artifacts) {
@@ -302,7 +312,6 @@ try {
   assert.equal(first.task_id, taskId);
   assert.match(first.task_id, /^task-[a-z0-9]+$/);
   assert.match(first.worker_session_id, /^worker-session-[a-z0-9]+$/);
-  const row = page.getByRole('row').filter({ hasText: taskTitle });
   if (!await row.waitFor({ timeout: 10000 }).then(() => true, () => false)) {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await row.waitFor();
@@ -373,8 +382,14 @@ try {
   const beforeAcceptComparison = await compareFrozenReports();
   await conversations.scrollIntoViewIfNeeded();
   await beforeAcceptComparison.comparison.locator('h3').first().scrollIntoViewIfNeeded();
+  const focus = page.getByRole('button', { name: '专注阅读', exact: true });
+  await focus.click();
+  assert.equal(await focus.getAttribute('aria-pressed'), 'true');
   await mark('双栏对照两份冻结报告', 3300);
   await screenshot('03b-report-comparison');
+  await page.keyboard.press('Escape');
+  assert.equal(await focus.getAttribute('aria-pressed'), 'false');
+  assert.equal(await workbench.getByLabel('Compare with').inputValue(), first.artifact_id);
   await workbench.getByLabel('Compare with').selectOption('');
 
   const checked = await clickReview(second);
@@ -518,8 +533,25 @@ try {
   await conversations.scrollIntoViewIfNeeded();
   await mark('重新打开已验收任务，核对两轮与冻结报告', 2800);
   await screenshot('06-completed-worker-history');
-  await page.setViewportSize({ width: 390, height: 844 });
+  await context.close();
+  await video.saveAs(join(out, 'Switchback-lets-quant-browser.webm'));
+
+  // A fresh context cannot inherit desktop state. Only read the original Task.
+  context = await recordingContext(390, 844);
+  await context.route('**/*', route => {
+    const request = route.request();
+    if (new URL(request.url()).origin === origin && ['GET', 'HEAD'].includes(request.method())) {
+      return route.continue();
+    }
+    blockedOtherPosts++;
+    return route.abort();
+  });
+  page = await context.newPage();
+  page.setDefaultTimeout(25000);
+  const mobileVideo = page.video();
+  ({ workbench, conversations, version, series, requestForArtifact, row } = controls(page));
   const mobileTask = await reopenCompletedTask(row, first.task_id);
+  await mark('390 宽度重新打开并刷新已验收任务', 1400);
   await screenshot('07a-mobile-completed-after-refresh');
   await row.getByRole('button', { name: 'Open Worker ' + first.worker_session_id + ' for ' + taskTitle }).click();
   await page.waitForURL(origin + '/workers/' + first.worker_session_id);
@@ -533,9 +565,11 @@ try {
   const navigation = page.getByRole('navigation', { name: 'Worker views' });
   await navigation.getByRole('button', { name: '对话与过程' }).click();
   await page.getByLabel('Worker timeline').waitFor();
+  await mark('回看对话与执行过程', 1500);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await navigation.getByRole('button', { name: '任务与轮次' }).click();
   await conversations.waitFor();
+  await mark('回看轮次与产物记录', 1500);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await navigation.getByRole('button', { name: '交付产物' }).click();
   if (sibling) {
@@ -554,14 +588,19 @@ try {
   if (second.metric_table) {
     const table = mobileComparison.comparison.getByRole('table', {name:'冻结数据表'}).last();
     await table.scrollIntoViewIfNeeded();
+    await mark('原报告和修订版的冻结数据表', 1800);
     await screenshot('07c-mobile-frozen-tables');
   }
   await workbench.getByRole('button', {name:'行内差异', exact:true}).click();
-  await reopenedComparison.comparison.locator('.studio-compare-inline').waitFor();
+  await mobileComparison.comparison.locator('.studio-compare-inline').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Accept', exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  await reopenedComparison.comparison.locator('.studio-compare-inline').scrollIntoViewIfNeeded();
+  await mobileComparison.comparison.locator('.studio-compare-inline').scrollIntoViewIfNeeded();
+  await mark('回看两版差异和独立审核状态', 1800);
   await screenshot('07-mobile-reopened-archived-versions');
+  assert.equal(blockedOtherPosts, 0);
+  assert.equal(await requestForArtifact.count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Request changes', exact: true }).count(), 0);
   await writeFile(join(out, 'browser-proof.json'), JSON.stringify({
     task_id: first.task_id, worker_session_id: first.worker_session_id, commands,
     refreshed_status: listed.status, refreshed_revision: detail.revision,
@@ -582,7 +621,7 @@ try {
     }, marks
   }, null, 2) + '\n', {mode:0o600});
   await context.close();
-  await video.saveAs(join(out, 'Switchback-lets-quant-browser.webm'));
+  await mobileVideo.saveAs(join(out, 'Switchback-lets-quant-mobile.webm'));
   await signal('browser-completed');
 } catch (error) {
   if (!page.isClosed()) await screenshot('error').catch(() => {});

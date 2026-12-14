@@ -1,3 +1,4 @@
+import { Monitor, Moon, Sun } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 
 export type ThemePreference = "dark" | "light" | "system";
@@ -90,35 +91,24 @@ export function ThemeControls() {
   const { preference, setPreference } = useTheme();
 
   return (
-    <fieldset>
+    <fieldset className="theme-picker">
       <legend>主题</legend>
-      <label>
-        <input
-          checked={preference === "light"}
-          name="theme"
-          onChange={() => setPreference("light")}
-          type="radio"
-        />
-        浅色主题
-      </label>
-      <label>
-        <input
-          checked={preference === "dark"}
-          name="theme"
-          onChange={() => setPreference("dark")}
-          type="radio"
-        />
-        深色主题
-      </label>
-      <label>
-        <input
-          checked={preference === "system"}
-          name="theme"
-          onChange={() => setPreference("system")}
-          type="radio"
-        />
-        跟随系统主题
-      </label>
+      {([
+        ["light", "浅色主题", Sun],
+        ["dark", "深色主题", Moon],
+        ["system", "跟随系统主题", Monitor],
+      ] as const).map(([value, label, Icon]) => (
+        <label key={value} title={label}>
+          <input
+            aria-label={label}
+            checked={preference === value}
+            name="theme"
+            onChange={() => setPreference(value)}
+            type="radio"
+          />
+          <Icon aria-hidden="true" size={16} />
+        </label>
+      ))}
     </fieldset>
   );
 }
