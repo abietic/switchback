@@ -117,3 +117,46 @@ func (store *deliveryReviewTestStore) RecordDeliveryReview(_ context.Context, sc
 	store.writes++
 	return taskapp.DeliveryReviewReceipt{DeliveryReview: review, Reviewer: "argus"}, nil
 }
+
+type patchReader struct {
+	scope taskapp.DeliveryReviewScope
+	id    string
+}
+
+func (reader *patchReader) ReadPatchReview(_ context.Context, scope taskapp.DeliveryReviewScope, id string) (taskapp.PatchReview, error) {
+	reader.scope, reader.id = scope, id
+	return taskapp.PatchReview{TaskID: scope.TaskID, ArtifactID: id, Assessment: "inconclusive"}, nil
+}
+
+func TestPatchReviewRouteIsReadOnlyAndUsesServerActor(t *testing.T) {
+	reader := &patchReader{}
+	options := HandlerOptions{
+		Actor: FixedActor{TenantID: "tenant", UserID: "actor"}, Commands: unavailableCommands{},
+		DeliveryReview: DeliveryReviewOptions{Store: &deliveryReviewTestStore{}, WorkspaceID: "workspace"},
+	}
+	const path = "/api/v1/tasks/task-1/artifacts/patch-1/patch-review?user_id=other"
+	for _, tc := range []struct {
+		enabled bool
+		method  string
+		status  int
+	}{{false, "GET", 404}, {true, "POST", 404}, {true, "GET", 200}} {
+		if tc.enabled {
+			options.DeliveryReview.Patches = reader
+		}
+		handler, err := NewHandlerWithOptions(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, path, nil))
+		if w.Code != tc.status || (tc.method == "GET" && w.Header().Get("Cache-Control") != "private, no-store") {
+			t.Fatalf("%s: %d %s", tc.method, w.Code, w.Body)
+		}
+		if tc.status != 200 && reader.id != "" {
+			t.Fatal("unexpected reader call")
+		}
+	}
+	if reader.scope != (taskapp.DeliveryReviewScope{Actor: taskapp.Actor{TenantID: "tenant", UserID: "actor"}, WorkspaceID: "workspace", TaskID: "task-1"}) || reader.id != "patch-1" {
+		t.Fatal("scope drift")
+	}
+}

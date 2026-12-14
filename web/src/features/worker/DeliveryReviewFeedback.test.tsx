@@ -110,3 +110,42 @@ it("does not render a running job belonging to another frozen report", async () 
   render(<DeliveryReviewFeedback artifact={report} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Unable to read the Argus review.");
 });
+
+const patch = { ...report, type: "patch" as const, artifact_id: "patch-1" };
+const observation = {
+  schema_version: "gateway.patch_review.v1", reviewer: "argus", task_id: patch.task_id, task_revision: 4,
+  artifact_id: patch.artifact_id, worker_run_id: patch.worker_run_id, artifact_sha256: patch.checksum.slice(7),
+  base_commit: "1".repeat(40), source_sha256: "2".repeat(64), result_sha256: "3".repeat(64), policy_sha256: "4".repeat(64),
+  review_id: "patch-" + "5".repeat(64), previous_review_id: "", assessment: "inconclusive", coverage: "partial",
+  profile: "patch-pi.v1", dimensions: ["correctness"], findings: [],
+};
+
+it("keeps an advisory review separate from a report and clears it on version change", async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json(observation))
+    .mockResolvedValueOnce(Response.json({ code: "target_unavailable" }, { status: 404 }));
+  vi.stubGlobal("fetch", request);
+  const { rerender } = render(<DeliveryReviewFeedback artifact={patch} />);
+  expect(await screen.findByText("部分覆盖，结论未定")).toBeVisible();
+  expect(request).toHaveBeenCalledWith("/api/v1/tasks/task-1/artifacts/patch-1/patch-review", expect.objectContaining({ cache: "no-store" }));
+  expect(screen.queryByText("Argus review passed.")).toBeNull();
+  rerender(<DeliveryReviewFeedback artifact={{ ...patch, artifact_id: "patch-2" }} />);
+  expect(screen.queryByText("部分覆盖，结论未定")).toBeNull();
+  expect(await screen.findByText("这版补丁暂无可读回执。")).toBeVisible();
+});
+
+it.each([
+  { task_id: "other" }, { worker_run_id: "other" }, { artifact_id: "other" },
+  { artifact_sha256: "b".repeat(64) }, { task_revision: 0 }, { previous_review_id: observation.review_id },
+  { assessment: "no_findings" }, { coverage: "complete" }, { findings: [{ path: "x.go", side: "new", line: 0 }] },
+])("rejects inconsistent patch evidence %o", async (changes) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...observation, ...changes })));
+  render(<DeliveryReviewFeedback artifact={patch} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法核验");
+});
+
+it("reports full coverage with no findings as an observation only", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ...observation, coverage: "complete", assessment: "no_findings" })));
+  render(<DeliveryReviewFeedback artifact={patch} />);
+  expect(await screen.findByText("评审范围内未发现问题")).toBeVisible();
+  expect(screen.queryByText("Argus review passed.")).toBeNull();
+});

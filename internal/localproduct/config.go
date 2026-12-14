@@ -41,6 +41,7 @@ type Config struct {
 	RelayTokenFile           string
 	ReviewTokenSHA256        string
 	ArgusReviewConfig        string
+	ArgusPatchReviewDir      string
 	FirstReportEngineID      string
 	CodexSubscriptionEnabled bool
 	SubscriptionUsers        *subscription.Users
@@ -98,6 +99,7 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 		DeepSeekCredentialFile:  value(lookup, "SWITCHBACK_DEEPSEEK_CREDENTIAL_FILE", ""),
 		RelayTokenFile:          value(lookup, "SWITCHBACK_FIRST_REPORT_RELAY_TOKEN_FILE", ""),
 		ReviewTokenSHA256:       value(lookup, "SWITCHBACK_DELIVERY_REVIEW_TOKEN_SHA256", ""),
+		ArgusPatchReviewDir:     value(lookup, "SWITCHBACK_ARGUS_PATCH_REVIEW_DIR", ""),
 		ArgusReviewConfig:       value(lookup, "SWITCHBACK_ARGUS_REPORT_REVIEW_CONFIG", ""),
 		FirstReportEngineID:     value(lookup, "SWITCHBACK_FIRST_REPORT_ENGINE_ID", ""),
 		LangfuseBaseURL:         value(lookup, "LANGFUSE_BASE_URL", ""),
@@ -197,6 +199,11 @@ func (configuration Config) Validate() error {
 	}
 	if err := absolutePath("data root", configuration.DataRoot); err != nil {
 		return err
+	}
+	if configuration.ArgusPatchReviewDir != "" {
+		if err := absolutePath("Argus patch review directory", configuration.ArgusPatchReviewDir); err != nil {
+			return err
+		}
 	}
 	if configuration.ArgusReviewConfig != "" {
 		if err := absolutePath("Argus review config", configuration.ArgusReviewConfig); err != nil {

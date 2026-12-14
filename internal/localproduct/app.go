@@ -24,6 +24,7 @@ import (
 	gatewayhttp "github.com/abietic/switchback/internal/gateway/http"
 	"github.com/abietic/switchback/internal/platform/config"
 	platformpostgres "github.com/abietic/switchback/internal/platform/postgres"
+	"github.com/abietic/switchback/internal/taskorchestration/adapter/arguspatch"
 	taskpostgres "github.com/abietic/switchback/internal/taskorchestration/adapter/postgres"
 	taskapp "github.com/abietic/switchback/internal/taskorchestration/application"
 )
@@ -176,6 +177,11 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 }
 
 func actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, pool *pgxpool.Pool, commands *gatewaypostgres.CommandService, objects *artifactlocal.ObjectStore, views *projectionapp.ViewContinuityReader, transientDisplay *projectionapp.TransientBroker, actor string, closeOptions gatewayhttp.SessionCloseOptions) (http.Handler, error) {
+	delivery := taskpostgres.NewDeliveryStore(pool)
+	var patches taskapp.PatchReviewReader
+	if configuration.ArgusPatchReviewDir != "" {
+		patches = arguspatch.Reader{Directory: configuration.ArgusPatchReviewDir, Targets: delivery}
+	}
 	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
 		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: actor},
 		Commands:      commands,
@@ -183,7 +189,7 @@ func actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, 
 		CreateOptions: commands.TaskCreateOptions,
 		SessionClose:  closeOptions,
 		DeliveryReview: gatewayhttp.DeliveryReviewOptions{
-			Store: taskpostgres.NewDeliveryStore(pool), WorkspaceID: configuration.WorkspaceID,
+			Store: delivery, Patches: patches, WorkspaceID: configuration.WorkspaceID,
 			TokenSHA256: configuration.ReviewTokenSHA256,
 		},
 	})

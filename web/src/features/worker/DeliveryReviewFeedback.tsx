@@ -1,9 +1,10 @@
+import { PatchReviewDetails, readPatchReview, type PatchReview } from "./PatchReview";
 import { useEffect, useState } from "react";
-import { RefreshCw, BadgeCheck, ShieldAlert, ShieldCheck } from "lucide-react";
+import { RefreshCw, ScanSearch, BadgeCheck, ShieldAlert, ShieldCheck } from "lucide-react";
 import { requireArray, requireRecord, type ArtifactSummary } from "../../api/contracts";
 import { isCanonicalIdentity, isPositiveSafeInteger } from "../../api/contractPrimitives";
 
-type FrozenArtifact = Pick<ArtifactSummary, "artifact_id" | "task_id" | "worker_run_id" | "checksum">;
+type FrozenArtifact = Pick<ArtifactSummary, "artifact_id" | "task_id" | "worker_run_id" | "checksum"> & { type?: ArtifactSummary["type"] };
 
 type ReviewProgress = "queued" | "running" | "retrying" | "failed" | "superseded";
 
@@ -61,21 +62,23 @@ function readProgress(value: unknown, artifactId: string, runId: string, checksu
 export function DeliveryReviewFeedback({ artifact }: { artifact?: FrozenArtifact }) {
   if (!artifact?.task_id) return null;
   const { task_id: taskId, artifact_id: artifactId, worker_run_id: runId, checksum } = artifact;
-  return <FrozenReceipt key={JSON.stringify([taskId, artifactId, runId, checksum])}
+  const patch = artifact.type === "patch";
+  return <FrozenReceipt patch={patch} key={JSON.stringify([taskId, artifactId, runId, checksum, patch])}
     taskId={taskId} artifactId={artifactId} runId={runId} checksum={checksum} />;
 }
 
-function FrozenReceipt({ taskId, artifactId, runId, checksum }: {
+function FrozenReceipt({ taskId, artifactId, runId, checksum, patch }: {
+  patch: boolean;
   taskId: string; artifactId: string; runId: string; checksum: string;
 }) {
   const [attempt, setAttempt] = useState(0);
-  const [review, setReview] = useState<Receipt | ReviewProgress | "loading" | "empty" | "error">("loading");
+  const [review, setReview] = useState<Receipt | PatchReview | ReviewProgress | "loading" | "empty" | "error">("loading");
   useEffect(() => {
     const controller = new AbortController();
     let refresh: number | undefined;
     void (async () => {
       try {
-        const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/delivery-review`, {
+        const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/${patch ? "patch-review" : "delivery-review"}`, {
           signal: controller.signal,
           cache: "no-store",
         });
@@ -83,7 +86,7 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum }: {
           const error = requireRecord(await response.json(), "Argus response");
           if (error.code !== "target_unavailable") throw new Error("Unexpected Argus response");
           if (controller.signal.aborted) return;
-          const progress = error.review_status === undefined ? "empty" : readProgress(error.review_status, artifactId, runId, checksum);
+          const progress = patch || error.review_status === undefined ? "empty" : readProgress(error.review_status, artifactId, runId, checksum);
           setReview(progress);
           if (progress === "queued" || progress === "running" || progress === "retrying") {
             refresh = window.setTimeout(() => setAttempt((value) => value + 1), 3000);
@@ -91,7 +94,8 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum }: {
           return;
         }
         if (!response.ok) throw new Error("Unable to read review");
-        const receipt = readReceipt(await response.json(), artifactId, runId, checksum);
+        const data: unknown = await response.json();
+        const receipt = patch ? readPatchReview(data, taskId, artifactId, runId, checksum) : readReceipt(data, artifactId, runId, checksum);
         if (!controller.signal.aborted) setReview(receipt);
       } catch {
         if (!controller.signal.aborted) setReview("error");
@@ -101,22 +105,24 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum }: {
       controller.abort();
       window.clearTimeout(refresh);
     };
-  }, [attempt, taskId, artifactId, runId, checksum]);
+  }, [attempt, taskId, artifactId, runId, checksum, patch]);
 
-  const receipt = typeof review === "object" ? review : undefined;
-  return <section className="studio-review" data-verdict={typeof review === "string" ? review : review.verdict} aria-label="Argus 审核">
+  const receipt = typeof review === "object" && "verdict" in review ? review : undefined;
+  const observation = typeof review === "object" && "assessment" in review ? review : undefined;
+  return <section className="studio-review" data-verdict={typeof review === "string" ? review : receipt?.verdict ?? observation?.assessment} aria-label="Argus 审核">
     <header><div>
-      {receipt?.verdict === "rework_required" || review === "failed" ? <ShieldAlert size={18} /> : receipt ? <BadgeCheck size={18} /> : <ShieldCheck size={18} />}
-      <strong>Argus 独立审核</strong>
+      {patch ? <ScanSearch size={18} /> : receipt?.verdict === "rework_required" || review === "failed" ? <ShieldAlert size={18} /> : receipt ? <BadgeCheck size={18} /> : <ShieldCheck size={18} />}
+      <strong>{patch ? "Argus 代码评审" : "Argus 独立审核"}</strong>
     </div><button className="secondary-button" type="button" title="刷新审核状态" aria-label="Check Argus review" disabled={review === "loading"} onClick={() => {
       setReview("loading");
       setAttempt((value) => value + 1);
     }}><RefreshCw size={14} /></button></header>
-    {review === "loading" ? <p role="status">Checking Argus review…</p> : null}
-    {review === "empty" ? <p role="status">No Argus review recorded for this artifact.</p> : null}
-    {review === "error" ? <p role="alert">Unable to read the Argus review.</p> : null}
+    {review === "loading" ? <p role="status">{patch ? "读取评审中…" : "Checking Argus review…"}</p> : null}
+    {review === "empty" ? <p role="status">{patch ? "这版补丁暂无可读回执。" : "No Argus review recorded for this artifact."}</p> : null}
+    {review === "error" ? <p role="alert">{patch ? "无法核验这版补丁的评审回执。" : "Unable to read the Argus review."}</p> : null}
     {isReviewProgress(review) ?
       <p role={review === "failed" ? "alert" : "status"}>{progressText[review]}</p> : null}
+    {observation ? <PatchReviewDetails review={observation} /> : null}
     {receipt ? <>
       <p role="status">{receipt.verdict === "passed" ? "Argus review passed." : "Argus requested rework."}</p>
       {receipt.findings.length ? <ul>

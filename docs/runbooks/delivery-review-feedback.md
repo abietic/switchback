@@ -135,3 +135,69 @@ Delayed execution difference (bp),33.69
 A block up to 64 Ki UTF-16 code units, 200 data rows and 32 columns can render
 as a table. Invalid or larger blocks display their source. The block uses the
 existing report Artifact ID, checksum, access checks and Argus receipt.
+
+## Read independent Argus patch observations
+
+The **Diff** and **Files** tabs read one observation per frozen patch, including
+both sides of a version comparison. The feature is off by default. It runs no
+reviewer and has no Task command or report receipt write path. A user may
+accept a patch even when its assessment remains `inconclusive`.
+
+Use a private directory outside the checkout, Backend data root and Worker
+mounts. Only the operator may write it. Give the Backend UID read access to
+the directory and its files. Mount the directory read-only in the Backend
+and set `SWITCHBACK_ARGUS_PATCH_REVIEW_DIR` to its absolute container path.
+A Compose override can use the following settings.
+
+```yaml
+services:
+  switchback-backend:
+    environment:
+      SWITCHBACK_ARGUS_PATCH_REVIEW_DIR: /opt/switchback/patch-reviews
+    volumes:
+      - ${PATCH_REVIEW_DIRECTORY:?}:/opt/switchback/patch-reviews:ro
+```
+
+For each delivery, retain the host's frozen `delivery.patch`, `review.json`
+and `manifest.json` in one private directory. Capture `task`, `task_revision`,
+`worker_run`, `artifact`, `base` (`git-<commit>`), `patch_sha256` (`sha256:<hex>`)
+and `state` (`delivered`) from that delivery. Add `post_apply_sha256` from
+independent replay on the pinned repository. The `switchback.repository-replay.v1`
+manifest's `source_sha256` covers the clean tree. The two source digests serve
+different purposes. Use bare lowercase hex for both.
+
+Obtain the approved policy digest and exact CLI result digest independently
+from the reviewer handoff. The operator authenticates the handoff and approves
+the finding text for display. Digests check integrity, not reviewer identity.
+Keep the original single-line `argus.patch_review_result.v1alpha1` Go CLI
+output including its final LF. Stage the first review before the re-review.
+
+```sh
+python3 scripts/stage-patch-review --delivery "$FROZEN_DELIVERY" \
+  --result "$ARGUS_RESULT" --result-sha256 "$APPROVED_RESULT_SHA256" \
+  --policy-sha256 "$APPROVED_POLICY_SHA256" --directory "$PATCH_REVIEW_DIRECTORY"
+```
+
+Staging atomically creates a private file named for the artifact. Repeating
+identical input succeeds. Conflicting content never replaces a staged file.
+The Backend checks the CLI encoding, policy, request and review ID on each
+read. It verifies the authenticated tenant, initiator, Workspace, delivered
+revision, WorkerRun, artifact, base and checkpoint against PostgreSQL. A
+targeted rework must link the previous run, patch, digest and review ID with
+the same profile, policy and dimensions. This version supports initial
+repository deliveries and subsequent targeted patch rework. Untargeted
+continuations and report-targeted rework do not provide this patch lineage.
+
+Use the refresh icon after staging. The Backend reads
+`GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}/patch-review` through
+the existing actor-scoped gateway. Missing or inaccessible evidence returns
+404. An invalid staged observation returns a generic error without exposing
+the private input. The public fields include assessment, coverage, findings,
+delivery revision and digests. `partial` always means `inconclusive`, even with
+zero confirmed findings. `no_findings` only describes the covered scope.
+Removing the Backend configuration disables this reader without changing
+Task history or the original Argus evidence.
+
+Use this setup on the single-user deployment, including single-user
+subscription mode. The separate multi-user HTTPS route allowlist does
+not expose the patch review endpoint. Do not bypass that ingress.

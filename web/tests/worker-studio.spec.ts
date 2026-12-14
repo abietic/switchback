@@ -57,6 +57,17 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
   } }));
   for (const { summary, content } of reports) {
     const older = summary.artifact_id === reports[0].summary.artifact_id;
+    if (type === "patch") {
+      await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/patch-review`, (route) => route.fulfill({ json: {
+        schema_version: "gateway.patch_review.v1", reviewer: "argus", task_id: task, task_revision: older ? 4 : 6,
+        artifact_id: summary.artifact_id, artifact_sha256: summary.checksum.slice(7), worker_run_id: summary.worker_run_id,
+        review_id: "patch-" + (older ? "a" : "b").repeat(64), previous_review_id: older ? "" : "patch-" + "a".repeat(64),
+        policy_sha256: "c".repeat(64), result_sha256: (older ? "d" : "e").repeat(64), source_sha256: "f".repeat(64),
+        profile: "patch-pi.v1", dimensions: ["correctness"], base_commit: "1".repeat(40),
+        coverage: older ? "complete" : "partial", assessment: older ? "findings" : "inconclusive",
+        findings: older ? [{ path: changedFiles[0], side: "new", line: 1, severity: "medium", summary: "检查返回值。" }] : [],
+      } }));
+    }
     await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/delivery-review`, (route) => {
       if (type === "patch") return route.fulfill({ status: 404, json: { code: "target_unavailable" } });
       const state = older ? undefined : currentReviewState?.();
@@ -253,4 +264,27 @@ test("fits the report and task search in the phone viewport", async ({ page }) =
   const cell = page.getByRole("cell", { name: "Repair counter boundary behavior task-switchback-counter", exact: true });
   expect((await cell.boundingBox())!.width).toBeGreaterThan(200);
   await expectNoHorizontalOverflow(page);
+});
+
+test("shows distinct advisory patch reviews on desktop and mobile without turning partial coverage into a pass", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await installStudio(page, "patch");
+  await page.getByLabel("Compare with").selectOption("artifact-studio-1");
+  const first = page.getByRole("region", { name: "Comparison version" });
+  const next = page.getByRole("region", { name: "Selected version" });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(first.getByText("交付 r4")).toBeVisible();
+    await expect(first.getByText("检查返回值。")).toBeVisible();
+    await expect(first.getByText(changedFiles[0] + ":1 · 新行")).toBeVisible();
+    await expect(next.getByText("交付 r6")).toBeVisible();
+    await expect(next.getByText("部分覆盖，结论未定")).toBeVisible();
+    await expect(next.getByText("检查返回值。")).toHaveCount(0);
+    await expect(page.getByText("Argus review passed.")).toHaveCount(0);
+    await next.getByText(/复审回执/).click();
+    await expect(next.getByText("e".repeat(64), { exact: true })).toBeVisible();
+    await expect(next.getByText("patch-" + "a".repeat(64), { exact: true })).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await next.getByText(/复审回执/).click();
+  }
 });
