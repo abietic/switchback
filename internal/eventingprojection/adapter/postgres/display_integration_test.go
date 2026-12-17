@@ -59,6 +59,44 @@ SELECT event_type FROM projection_deltas WHERE view_type='worker_detail' AND vie
 	assertProjectionCount(t, pool, "projection_deltas", 2)
 }
 
+func TestDisplayCheckpointPublishesFrozenDetailsBeforeOutbox(t *testing.T) {
+	ctx := t.Context()
+	pool := postgrestest.Open(t)
+	now := time.Date(2026, time.July, 23, 18, 0, 0, 0, time.UTC)
+	c := checkpointFixture(now.Add(3 * time.Minute))
+	c.WorkspaceID, c.WorkerSessionID = "workspace-home", "worker-artifact"
+	c.WorkerRunID, c.AgentTurnID = "run-artifact", "turn-artifact"
+	seedHomeDashboardRows(t, pool, c.TenantID, c.UserID, now)
+	seedHomeArtifact(t, pool, c.TenantID, c.UserID, now)
+	if _, err := pool.Exec(ctx, `
+UPDATE artifact_refs SET artifact_id='artifact-patch',tenant_id=$1,user_id=$2
+WHERE artifact_id='artifact-other-scope'`, c.TenantID, c.UserID); err != nil {
+		t.Fatal(err)
+	}
+	store := projectionpostgres.NewStore(pool)
+	m := projectionpostgres.Materializer{Pool: pool, UserID: c.UserID, Now: time.Now,
+		Projector: projectionapp.Projector{Store: store}}
+	for range 2 {
+		if err := m.PublishDisplayCheckpoint(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A browser can open either link immediately after this Worker delta.
+	// No Task or WorkerSession outbox event has been applied yet.
+	var count, details int
+	if err := pool.QueryRow(ctx, `
+SELECT count(*),count(*) FILTER (WHERE item->>'view_type'='artifact_detail'
+ AND item->>'view_id' IN ('artifact-home','artifact-patch'))
+FROM projection_event_receipts, jsonb_array_elements(projection_result) item
+WHERE source_event_id='display-checkpoint-display-1-1'`).Scan(&count, &details); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 || details != 2 {
+		t.Fatalf("checkpoint has %d views and %d details, want Worker and both owned artifacts", count, details)
+	}
+	assertProjectionCount(t, pool, "projection_deltas", 3)
+}
+
 func seedDisplayTurn(
 	t *testing.T,
 	ctx context.Context,

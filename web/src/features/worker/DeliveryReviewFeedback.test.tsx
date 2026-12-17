@@ -149,3 +149,94 @@ it("reports full coverage with no findings as an observation only", async () => 
   expect(await screen.findByText("评审范围内未发现问题")).toBeVisible();
   expect(screen.queryByText("Argus review passed.")).toBeNull();
 });
+
+it("polls a pending patch until the independently verified observation arrives", async () => {
+  vi.useFakeTimers();
+  try {
+    const request = vi.fn()
+      .mockResolvedValueOnce(progress("queued", patch))
+      .mockResolvedValueOnce(progress("running", patch))
+      .mockResolvedValueOnce(progress("retrying", patch))
+      .mockResolvedValueOnce(Response.json(observation));
+    vi.stubGlobal("fetch", request);
+    render(<DeliveryReviewFeedback artifact={patch} />);
+    await act(async () => {});
+    expect(screen.getByRole("status")).toHaveTextContent("这版补丁已排队");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(screen.getByRole("status")).toHaveTextContent("正在评审这版补丁");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(screen.getByRole("status")).toHaveTextContent("将重试这版补丁");
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(screen.getByText("部分覆盖，结论未定")).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(12000));
+    expect(request).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["failed", "这版补丁评审失败"],
+  ["superseded", "这版补丁的评审已结束"],
+  ["unavailable", "这版补丁暂无可读回执"],
+  ["wrong", "无法核验"],
+  ["unknown", "无法核验"],
+])("stops polling for %s patch progress", async (state, text) => {
+  vi.useFakeTimers();
+  try {
+    const response = state === "unavailable"
+      ? Response.json({ code: "target_unavailable" }, { status: 404 })
+      : state === "wrong" ? progress("running", { ...patch, worker_run_id: "other" }) : progress(state, patch);
+    const request = vi.fn().mockResolvedValueOnce(response);
+    vi.stubGlobal("fetch", request);
+    render(<DeliveryReviewFeedback artifact={patch} />);
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(30000));
+    expect(screen.getByText(text, { exact: false })).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("aborts an in-flight poll and never replaces a newer patch with late progress", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (response: Response) => void;
+    const request = vi.fn()
+      .mockResolvedValueOnce(progress("running", patch))
+      .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ...observation, artifact_id: "patch-2" }));
+    vi.stubGlobal("fetch", request);
+    const { rerender } = render(<DeliveryReviewFeedback artifact={patch} />);
+    await act(async () => {});
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    rerender(<DeliveryReviewFeedback artifact={{ ...patch, artifact_id: "patch-2" }} />);
+    expect(request.mock.calls[1][1].signal.aborted).toBe(true);
+    await act(() => finish(progress("retrying", patch)));
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText("部分覆盖，结论未定")).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("recovers transient read failures without interpreting them as review failures", async () => {
+  vi.useFakeTimers();
+  try {
+    const request = vi.fn()
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(new Response(null, {status: 503}))
+      .mockResolvedValueOnce(Response.json(observation));
+    vi.stubGlobal("fetch", request);
+    render(<DeliveryReviewFeedback artifact={patch} />);
+    await act(async () => {});
+    expect(screen.getByRole("status")).toHaveTextContent("正在重试读取评审状态");
+    await act(() => vi.advanceTimersByTimeAsync(9000));
+    expect(screen.getByText("部分覆盖，结论未定")).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});

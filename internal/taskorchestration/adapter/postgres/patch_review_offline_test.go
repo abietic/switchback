@@ -170,7 +170,13 @@ func TestOfflinePatchReviewRecovery(t *testing.T) {
 		return value(`SELECT EXISTS(SELECT FROM pg_locks l JOIN pg_locks h ON h.objid=(hashtext(current_schema())::bigint & 4294967295)::oid AND h.granted
  WHERE h.locktype='advisory' AND NOT l.granted AND l.locktype=h.locktype AND l.objid=h.objid)::text`) == "true"
 	})
-	get(first, 404)
+	var pending struct {
+		Status app.ArtifactReviewProgress `json:"review_status"`
+	}
+	check(json.Unmarshal(get(first, 404), &pending))
+	if pending.Status.State != "running" || pending.Status.ArtifactID != first || pending.Status.WorkerRunID != "run-1" {
+		t.Fatalf("interrupted receipt should still show an active job: %+v", pending.Status)
+	}
 	paths, err := filepath.Glob(filepath.Join(root, "argus-patch-review", "*", "store", "artifacts", "sha256", "*", "*"))
 	check(err)
 	var original []byte

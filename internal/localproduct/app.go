@@ -129,6 +129,15 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 		Views: views, ScopedUsers: configuration.SubscriptionUsers != nil, UserID: configuration.Profile.ActorUserID, Now: now,
 	}
 	app := &App{configuration: configuration, pool: pool, telemetry: newTelemetryRunner(configuration)}
+	if configuration.ArgusPatchReviewConfig != "" {
+		if _, err := pool.Exec(ctx, "SELECT receipt FROM argus_patch_review_jobs LIMIT 0"); err != nil {
+			return nil, fmt.Errorf("automatic patch review requires migration 000032: %w", err)
+		}
+		app.patchReview, err = newPatchReviewRunner(configuration, pool, objects)
+		if err != nil {
+			return nil, fmt.Errorf("compose Argus patch review: %w", err)
+		}
+	}
 	closeOptions := app.sessionCloseOptions()
 	handlers := make(map[string]http.Handler)
 	for _, actor := range configuration.actorIDs() {
@@ -137,7 +146,7 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 		if err := userViews.Bootstrap(ctx, configuration.Profile.TenantID); err != nil {
 			return nil, err
 		}
-		handler, err := actorHTTP(configuration, projectionStore, pool, commands, objects, views, transientDisplay, actor, closeOptions)
+		handler, err := app.actorHTTP(configuration, projectionStore, pool, commands, objects, views, transientDisplay, actor, closeOptions)
 		if err != nil {
 			return nil, err
 		}
@@ -165,15 +174,6 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 			return nil, fmt.Errorf("compose Argus report review: %w", err)
 		}
 	}
-	if configuration.ArgusPatchReviewConfig != "" {
-		if _, err := pool.Exec(ctx, "SELECT receipt FROM argus_patch_review_jobs LIMIT 0"); err != nil {
-			return nil, fmt.Errorf("automatic patch review requires migration 000032: %w", err)
-		}
-		app.patchReview, err = newPatchReviewRunner(configuration, pool, objects)
-		if err != nil {
-			return nil, fmt.Errorf("compose Argus patch review: %w", err)
-		}
-	}
 	app.observability = activateObservability(ctx, newObservabilityRunner(configuration, pool, objects))
 	if configuration.ExecutionEnabled {
 		app.runtime, err = newRuntimeRunner(configuration, pool, objects, materializer, transientDisplay)
@@ -186,13 +186,15 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	return app, nil
 }
 
-func actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, pool *pgxpool.Pool, commands *gatewaypostgres.CommandService, objects *artifactlocal.ObjectStore, views *projectionapp.ViewContinuityReader, transientDisplay *projectionapp.TransientBroker, actor string, closeOptions gatewayhttp.SessionCloseOptions) (http.Handler, error) {
+func (app *App) actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, pool *pgxpool.Pool, commands *gatewaypostgres.CommandService, objects *artifactlocal.ObjectStore, views *projectionapp.ViewContinuityReader, transientDisplay *projectionapp.TransientBroker, actor string, closeOptions gatewayhttp.SessionCloseOptions) (http.Handler, error) {
 	delivery := taskpostgres.NewDeliveryStore(pool)
 	var patches taskapp.PatchReviewReader
 	if configuration.ArgusPatchReviewDir != "" {
 		patches = arguspatch.Reader{Directory: configuration.ArgusPatchReviewDir, Targets: delivery}
-	} else if configuration.ArgusPatchReviewConfig != "" {
-		patches = arguspatch.Reader{Receipts: delivery, Targets: delivery}
+	} else if runner := app.patchReview; runner != nil {
+		patches = arguspatch.Reader{Targets: delivery, Receipts: taskpostgres.PatchReviewSource{
+			Store: delivery, Profile: runner.profile, Base: runner.base, Clean: runner.clean,
+		}}
 	}
 	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
 		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: actor},

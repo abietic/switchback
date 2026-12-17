@@ -77,10 +77,7 @@ func registerDeliveryReview(mux *http.ServeMux, actor FixedActor, options Delive
 			writeJSON(response, http.StatusOK, result.Receipt)
 			return
 		}
-		writeJSON(response, http.StatusNotFound, struct {
-			Code         string                          `json:"code"`
-			ReviewStatus *taskapp.ArtifactReviewProgress `json:"review_status,omitempty"`
-		}{Code: "target_unavailable", ReviewStatus: result.Progress})
+		writeReviewProgress(response, result.Progress)
 	})
 	mux.HandleFunc("GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}/patch-review", func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Cache-Control", "private, no-store")
@@ -99,7 +96,11 @@ func registerDeliveryReview(mux *http.ServeMux, actor FixedActor, options Delive
 			writeDeliveryReviewError(response, err)
 			return
 		}
-		writeJSON(response, http.StatusOK, result)
+		if result.Receipt == nil {
+			writeReviewProgress(response, result.Progress)
+			return
+		}
+		writeJSON(response, http.StatusOK, result.Receipt)
 	})
 	if options.TokenSHA256 == "" {
 		return
@@ -129,6 +130,13 @@ func registerDeliveryReview(mux *http.ServeMux, actor FixedActor, options Delive
 		}
 		writeJSON(response, http.StatusOK, receipt)
 	})
+}
+
+func writeReviewProgress(response http.ResponseWriter, progress *taskapp.ArtifactReviewProgress) {
+	writeJSON(response, http.StatusNotFound, struct {
+		Code         string                          `json:"code"`
+		ReviewStatus *taskapp.ArtifactReviewProgress `json:"review_status,omitempty"`
+	}{Code: "target_unavailable", ReviewStatus: progress})
 }
 
 func writeDeliveryReviewError(response http.ResponseWriter, err error) {

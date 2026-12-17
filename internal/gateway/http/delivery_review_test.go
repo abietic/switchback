@@ -119,13 +119,34 @@ func (store *deliveryReviewTestStore) RecordDeliveryReview(_ context.Context, sc
 }
 
 type patchReader struct {
-	scope taskapp.DeliveryReviewScope
-	id    string
+	scope    taskapp.DeliveryReviewScope
+	id       string
+	progress *taskapp.ArtifactReviewProgress
 }
 
-func (reader *patchReader) ReadPatchReview(_ context.Context, scope taskapp.DeliveryReviewScope, id string) (taskapp.PatchReview, error) {
+func (reader *patchReader) ReadPatchReview(_ context.Context, scope taskapp.DeliveryReviewScope, id string) (taskapp.ArtifactPatchReview, error) {
 	reader.scope, reader.id = scope, id
-	return taskapp.PatchReview{TaskID: scope.TaskID, ArtifactID: id, Assessment: "inconclusive"}, nil
+	if reader.progress != nil {
+		return taskapp.ArtifactPatchReview{Progress: reader.progress}, nil
+	}
+	return taskapp.ArtifactPatchReview{Receipt: &taskapp.PatchReview{TaskID: scope.TaskID, ArtifactID: id, Assessment: "inconclusive"}}, nil
+}
+
+func TestPatchReviewProgressIsUncachedAndSeparateFromReceipt(t *testing.T) {
+	progress := taskapp.ArtifactReviewProgress{ArtifactID: "patch-1", WorkerRunID: "run-1", ArtifactSHA256: strings.Repeat("f", 64), State: "running"}
+	mux := http.NewServeMux()
+	registerDeliveryReview(mux, FixedActor{TenantID: "tenant", UserID: "actor"}, DeliveryReviewOptions{
+		WorkspaceID: "workspace", Store: &deliveryReviewTestStore{}, Patches: &patchReader{progress: &progress},
+	})
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/tasks/task-1/artifacts/patch-1/patch-review", nil))
+	var got struct {
+		Code     string                         `json:"code"`
+		Progress taskapp.ArtifactReviewProgress `json:"review_status"`
+	}
+	if w.Code != 404 || w.Header().Get("Cache-Control") != "private, no-store" || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Code != "target_unavailable" || got.Progress != progress {
+		t.Fatal(w.Code, w.Body.String())
+	}
 }
 
 func TestPatchReviewRouteIsReadOnlyAndUsesServerActor(t *testing.T) {

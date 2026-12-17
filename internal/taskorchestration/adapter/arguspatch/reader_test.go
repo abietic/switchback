@@ -99,7 +99,10 @@ func TestFrozenPatchHistory(t *testing.T) {
 	dir := t.TempDir()
 	reader := Reader{Targets: targets{"a": a, "b": b}, Directory: dir}
 	scope := app.DeliveryReviewScope{TaskID: "task"}
-	read := func(key string) (app.PatchReview, error) { return reader.ReadPatchReview(t.Context(), scope, key) }
+	read := func(key string) (*app.PatchReview, error) {
+		result, err := reader.ReadPatchReview(t.Context(), scope, key)
+		return result.Receipt, err
+	}
 	if _, err := read("a"); !errors.Is(err, app.ErrDeliveryReviewUnavailable) {
 		t.Fatal(err)
 	}

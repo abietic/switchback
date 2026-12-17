@@ -58,6 +58,25 @@ func TestPatchJobFencesLateReceipt(t *testing.T) {
 	}
 	exec("UPDATE tasks SET revision=3,status='delivered',result_refs=(SELECT jsonb_agg(artifact_ref) FROM artifact_refs)")
 	profile := strings.Repeat("d", 64)
+	source := taskpg.PatchReviewSource{Store: store, Profile: profile, Base: strings.Repeat("a", 40), Clean: strings.Repeat("c", 64)}
+	frozen, err := store.PatchReviewTarget(ctx, scope, "patch-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkProgress := func(want string) {
+		t.Helper()
+		got, err := source.PatchReceipt(ctx, scope, frozen)
+		if want == "" {
+			if !errors.Is(err, app.ErrDeliveryReviewUnavailable) || got.Progress != nil {
+				t.Fatal(got, err)
+			}
+			return
+		}
+		if err != nil || len(got.Envelope) != 0 || got.Progress == nil || got.Progress.State != want ||
+			got.Progress.ArtifactID != frozen.ArtifactID || got.Progress.WorkerRunID != frozen.WorkerRunID || got.Progress.ArtifactSHA256 != frozen.ArtifactSHA256 {
+			t.Fatalf("want %s, got %+v err=%v", want, got.Progress, err)
+		}
+	}
 	enqueue := func() {
 		t.Helper()
 		if err := store.QueuePatchReviews(ctx, scope, profile, strings.Repeat("a", 40), strings.Repeat("c", 64)); err != nil {
@@ -74,9 +93,45 @@ func TestPatchJobFencesLateReceipt(t *testing.T) {
 	}
 	enqueue()
 	claim(false)
+	checkProgress("")
 	seedPriorDeliveryEvent(t, ctx, pool, time.Now().UTC())
+	checkProgress("queued")
+	wrongBase := source
+	wrongBase.Base = strings.Repeat("e", 40)
+	if _, err := wrongBase.PatchReceipt(ctx, scope, frozen); !errors.Is(err, app.ErrDeliveryReviewUnavailable) {
+		t.Fatalf("unrelated deployment: %v", err)
+	}
+	claim(false)
 	enqueue()
+	checkProgress("queued")
 	first := claim(true)
+	checkProgress("running")
+	for _, field := range []string{"task", "tenant", "user", "workspace", "artifact", "run", "digest", "revision", "profile"} {
+		reader, other, key := source, scope, frozen
+		switch field {
+		case "task":
+			other.TaskID = "other"
+		case "tenant":
+			other.TenantID = "other"
+		case "user":
+			other.UserID = "other"
+		case "workspace":
+			other.WorkspaceID = "other"
+		case "artifact":
+			key.ArtifactID = "other"
+		case "run":
+			key.WorkerRunID = "other"
+		case "digest":
+			key.ArtifactSHA256 = strings.Repeat("0", 64)
+		case "revision":
+			key.TaskRevision++
+		case "profile":
+			reader.Profile = strings.Repeat("0", 64)
+		}
+		if _, err := reader.PatchReceipt(ctx, other, key); !errors.Is(err, app.ErrDeliveryReviewUnavailable) {
+			t.Fatalf("leaked progress for %s: %v", field, err)
+		}
+	}
 	enqueue()
 	claim(false)
 	input, err := store.PatchInput(ctx, first)
@@ -86,6 +141,7 @@ func TestPatchJobFencesLateReceipt(t *testing.T) {
 	target := input.Target
 	receipt := app.VerifiedPatchReview{Review: app.PatchReview{TaskID: target.TaskID, TaskRevision: target.TaskRevision, WorkerRunID: target.WorkerRunID, ArtifactID: target.ArtifactID, ArtifactSHA256: target.ArtifactSHA256, BaseCommit: target.BaseCommit, Profile: "patch-static.v1", ReviewID: "patch-fixture"}, Envelope: []byte("uncommitted")}
 	exec("UPDATE argus_patch_review_jobs SET lease_until=clock_timestamp()-interval '1 second'")
+	checkProgress("retrying")
 	second := claim(true)
 	if second.Attempt != 2 {
 		t.Fatal("missing lease takeover")
@@ -104,15 +160,14 @@ func TestPatchJobFencesLateReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkProgress("superseded")
 	if err := store.FinishPatchReview(ctx, second, input, receipt); !errors.Is(err, app.ErrDeliveryReviewStale) {
 		t.Fatalf("late after rework: %v", err)
 	}
 	if err := store.ReleasePatchReview(ctx, second, "stale_target", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PatchReceipt(ctx, scope, target); !errors.Is(err, app.ErrDeliveryReviewUnavailable) {
-		t.Fatalf("late review became visible: %v", err)
-	}
+	checkProgress("superseded")
 	var count int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM argus_patch_review_jobs WHERE status='superseded' AND receipt IS NULL AND review_id IS NULL").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("superseded=%d err=%v", count, err)

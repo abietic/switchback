@@ -245,8 +245,21 @@ Argus result. Preserve `$SWITCHBACK_DATA_ROOT/argus-patch-review/`, including
 the store identity. A different binary, policy, scope or replacement store
 cannot take over existing jobs. Restore the original inputs to resume them.
 Transient failures back off and stop on the fifth failed attempt. Integrity
-failures stop immediately. Stale deliveries become `superseded`. Only
-`recorded` entries appear in the API, including prior reviewed revisions.
+failures stop immediately. Stale deliveries become `superseded`.
+
+With automatic patch review enabled, open **Diff** and leave the workbench
+open. The patch-review endpoint returns HTTP 404 with `target_unavailable`
+and an optional `review_status` bound to the selected patch, run and digest.
+An eligible delivery can show `queued` before the reconciler inserts its job.
+While the status is `queued`, `running` or `retrying`, the workbench checks
+again every three seconds. A 404 without progress, `failed` or `superseded`
+stops polling. A network error or HTTP 5xx gets up to three retries after
+3, 6 and 12 seconds. Switching patches cancels the previous check.
+
+Only a verified, committed receipt returns HTTP 200 and ends polling.
+Prior reviewed revisions remain readable. Review findings inform the
+initiator's decision. Even `no_findings` leaves acceptance manual.
+
 Before rolling back, unset the flag, restart and archive the table and store.
 The down migration drops the jobs and receipts.
 

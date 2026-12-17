@@ -15,10 +15,15 @@ type PatchReviewTargets interface {
 	PatchReviewTarget(context.Context, DeliveryReviewScope, string) (PatchReviewTarget, error)
 }
 
-// PatchReviewReceipts only exposes committed observations. A subprocess
+// Progress and a committed envelope are mutually exclusive. A subprocess
 // result in the private Argus store has no visibility on this read path.
+type PatchReviewRecord struct {
+	Envelope []byte
+	Progress *ArtifactReviewProgress
+}
+
 type PatchReviewReceipts interface {
-	PatchReceipt(context.Context, DeliveryReviewScope, PatchReviewTarget) ([]byte, error)
+	PatchReceipt(context.Context, DeliveryReviewScope, PatchReviewTarget) (PatchReviewRecord, error)
 }
 
 type PatchReviewInput struct {
@@ -31,8 +36,13 @@ type VerifiedPatchReview struct {
 	Envelope []byte
 }
 
+type ArtifactPatchReview struct {
+	Receipt  *PatchReview
+	Progress *ArtifactReviewProgress
+}
+
 type PatchReviewReader interface {
-	ReadPatchReview(context.Context, DeliveryReviewScope, string) (PatchReview, error)
+	ReadPatchReview(context.Context, DeliveryReviewScope, string) (ArtifactPatchReview, error)
 }
 
 // PatchReview is advisory. It deliberately has no report verdict, command

@@ -86,16 +86,17 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func (reader Reader) ReadPatchReview(ctx context.Context, scope app.DeliveryReviewScope, artifactID string) (app.PatchReview, error) {
-	var empty app.PatchReview
+func (reader Reader) ReadPatchReview(ctx context.Context, scope app.DeliveryReviewScope, artifactID string) (app.ArtifactPatchReview, error) {
+	var empty app.ArtifactPatchReview
 	target, err := reader.Targets.PatchReviewTarget(ctx, scope, artifactID)
 	if err != nil {
 		return empty, err
 	}
-	review, err := reader.read(ctx, scope, target)
-	if err != nil {
-		return empty, err
+	result, err := reader.read(ctx, scope, target)
+	if err != nil || result.Progress != nil {
+		return result, err
 	}
+	review := result.Receipt
 	if target.PreviousRunID != "" {
 		previous, err := reader.Targets.PatchReviewTarget(ctx, scope, target.TargetArtifactID)
 		if err != nil {
@@ -106,32 +107,49 @@ func (reader Reader) ReadPatchReview(ctx context.Context, scope app.DeliveryRevi
 			previous.BaseSourceSHA256 != target.BaseSourceSHA256 {
 			return empty, invalid
 		}
-		prior, err := reader.read(ctx, scope, previous)
+		predecessor, err := reader.read(ctx, scope, previous)
 		if err != nil {
 			return empty, err
 		}
-		if prior.ReviewID != review.PreviousReviewID || prior.PolicySHA256 != review.PolicySHA256 ||
+		prior := predecessor.Receipt
+		if prior == nil || prior.ReviewID != review.PreviousReviewID || prior.PolicySHA256 != review.PolicySHA256 ||
 			prior.Profile != review.Profile || !slices.Equal(prior.Dimensions, review.Dimensions) {
 			return empty, invalid
 		}
 	}
-	return review, nil
+	return result, nil
 }
 
-func (reader Reader) read(ctx context.Context, scope app.DeliveryReviewScope, target app.PatchReviewTarget) (app.PatchReview, error) {
+func (reader Reader) read(ctx context.Context, scope app.DeliveryReviewScope, target app.PatchReviewTarget) (app.ArtifactPatchReview, error) {
+	var result app.ArtifactPatchReview
+	var review app.PatchReview
+	var err error
 	if reader.Receipts != nil {
-		raw, err := reader.Receipts.PatchReceipt(ctx, scope, target)
-		if err != nil {
-			return app.PatchReview{}, err
+		record, readErr := reader.Receipts.PatchReceipt(ctx, scope, target)
+		if readErr != nil {
+			return result, readErr
 		}
-		return decodeReceipt(raw, target)
+		if progress := record.Progress; progress != nil {
+			if len(record.Envelope) != 0 || progress.ArtifactID != target.ArtifactID ||
+				progress.WorkerRunID != target.WorkerRunID || progress.ArtifactSHA256 != target.ArtifactSHA256 {
+				return result, invalid
+			}
+			result.Progress = progress
+			return result, nil
+		}
+		review, err = decodeReceipt(record.Envelope, target)
+	} else {
+		root, openErr := os.OpenRoot(reader.Directory)
+		if openErr != nil {
+			return result, openErr
+		}
+		defer root.Close()
+		review, err = load(root, target)
 	}
-	root, err := os.OpenRoot(reader.Directory)
-	if err != nil {
-		return app.PatchReview{}, err
+	if err == nil {
+		result.Receipt = &review
 	}
-	defer root.Close()
-	return load(root, target)
+	return result, err
 }
 
 func load(root *os.Root, target app.PatchReviewTarget) (app.PatchReview, error) {
