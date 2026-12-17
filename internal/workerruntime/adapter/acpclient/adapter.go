@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/abietic/switchback/internal/workerruntime/application"
 	sdk "github.com/coder/acp-go-sdk"
@@ -51,6 +52,8 @@ type Adapter struct {
 	lastTerminalTurnID string
 	activeUpdates      chan application.AgentUpdate
 	textBatch          *textBatch
+	pendingCommands    map[sdk.ToolCallId]struct{}
+	commandDrain       chan struct{}
 	cancelRequested    bool
 	systemError        bool
 	extensionFailure   bool
@@ -276,6 +279,23 @@ func (a *Adapter) runPrompt(ctx context.Context, connection *sdk.ClientSideConne
 	})
 	a.mu.Lock()
 	a.flushTextLocked()
+	// codex-acp can send the last execute result after the prompt response.
+	// Only finish commands that were already observed on this exact prompt.
+	if err == nil && response.StopReason == sdk.StopReasonEndTurn && len(a.pendingCommands) > 0 &&
+		!a.cancelRequested && !a.systemError && !a.extensionFailure && a.state == stateSessionOpen {
+		done := make(chan struct{})
+		a.commandDrain = done
+		a.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		case <-connection.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+		a.mu.Lock()
+	}
+	a.pendingCommands = nil
+	a.commandDrain = nil
 	// Fence late notifications before publishing the terminal update.
 	a.activeUpdates = nil
 	systemError := a.systemError
@@ -368,6 +388,9 @@ func (a *Adapter) observeSessionUpdate(notification sdk.SessionNotification) {
 		a.systemError = true
 		return
 	}
+	if a.options.DrainCommandResults && !a.acceptCommandUpdateLocked(notification.Update) {
+		return
+	}
 	if a.options.IsSystemError != nil && a.options.IsSystemError(notification) {
 		a.systemError = true
 	}
@@ -378,6 +401,33 @@ func (a *Adapter) observeSessionUpdate(notification sdk.SessionNotification) {
 		a.flushTextLocked()
 	}
 	a.enqueueUpdateLocked(application.AgentUpdate{Kind: kind, Payload: payload})
+}
+
+// While draining, ignore text, new calls and unrelated or duplicate results.
+// The caller enqueues the accepted result before releasing the prompt lock.
+func (a *Adapter) acceptCommandUpdateLocked(update sdk.SessionUpdate) bool {
+	if change := update.ToolCallUpdate; change != nil && change.Status != nil &&
+		(*change.Status == sdk.ToolCallStatusCompleted || *change.Status == sdk.ToolCallStatusFailed) {
+		_, pending := a.pendingCommands[change.ToolCallId]
+		if pending {
+			delete(a.pendingCommands, change.ToolCallId)
+			if a.commandDrain != nil && len(a.pendingCommands) == 0 {
+				close(a.commandDrain)
+			}
+		}
+		return pending || a.commandDrain == nil
+	}
+	if a.commandDrain != nil {
+		return false
+	}
+	if call := update.ToolCall; call != nil && call.Kind == sdk.ToolKindExecute &&
+		(call.Status == sdk.ToolCallStatusInProgress || call.Status == sdk.ToolCallStatusPending) && call.ToolCallId != "" {
+		if a.pendingCommands == nil {
+			a.pendingCommands = make(map[sdk.ToolCallId]struct{})
+		}
+		a.pendingCommands[call.ToolCallId] = struct{}{}
+	}
+	return true
 }
 
 func (a *Adapter) enqueueUpdateLocked(update application.AgentUpdate) {

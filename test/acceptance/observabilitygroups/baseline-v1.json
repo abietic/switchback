@@ -884,6 +884,10 @@
       "sha256": "7f02bdfd514a0d68752025bfb0e79e9c3697f6c760f6eaeff0d75f47a4c0d7b8"
     },
     {
+      "id": "internal/localproduct/TestRepositoryDeliverySkipsAutomaticReportReview",
+      "sha256": "cea015c23f1ff1cc32c671cab704ccbcc54c3b7f7918e0f6a619586281626252"
+    },
+    {
       "id": "internal/localproduct/TestRepositorySnapshotToolAndBackend",
       "sha256": "477bf383f561ff467f4924b802c247e4bcde7a7f89d0d4df00c28eef2459e35a"
     },
@@ -1274,6 +1278,10 @@
     {
       "id": "internal/localproduct/TestWorkerDiagnosticsExactAuthority",
       "sha256": "1e3ffc4cfc92c2ad74128ca70a558961ab7277ddc4dcf5e43635a3e2d94e5141"
+    },
+    {
+      "id": "internal/localproduct/TestWorkerExecutionRequiresProjectionAccess",
+      "sha256": "35cc2739ece9fc52f92f1403a97d80953edc5f1810fb016a33b40001a2b66207"
     },
     {
       "id": "internal/localproduct/TestWorkspacePatchAppliesFromProjectRoot",
@@ -2465,6 +2473,7 @@
         "internal/localproduct/TestProductCompositionProcessesAssistantRunThroughLiteLLMAndFrontier",
         "internal/localproduct/TestProductCompositionServesGatewayAndLiveFrontierViews",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
+        "internal/localproduct/TestRepositoryDeliverySkipsAutomaticReportReview",
         "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestRequireSchemaRequiresDurableWorkerTurnSettlement",
         "internal/localproduct/TestResidentTargetsForTerminalIncludesAgentFailure",
@@ -2562,6 +2571,7 @@
         "internal/localproduct/TestUnownedRuntimeAdoptionContextIsCancelledWithRunner",
         "internal/localproduct/TestWaitWorkerEventFailsClosedWithoutApplyingUnexpectedBusinessEvent",
         "internal/localproduct/TestWorkerDiagnosticsExactAuthority",
+        "internal/localproduct/TestWorkerExecutionRequiresProjectionAccess",
         "internal/localproduct/TestWorkspacePatchAppliesFromProjectRoot",
         "internal/localproduct/TestWorkspacePatchRejectsMissingRoot",
         "test/acceptance/observability/TestAcceptanceQueriesAgainstMigratedPostgres",

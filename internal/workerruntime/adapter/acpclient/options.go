@@ -22,12 +22,14 @@ type Authentication struct {
 type Options struct {
 	// BatchTextChunks limits the rate of normalized plain-text delivery. The raw ACP trace remains per frame.
 	BatchTextChunks bool
-	Command         func() *exec.Cmd
-	ProcessName     string
-	WorkspaceRoot   string
-	Trace           io.Writer
-	Authentication  Authentication
-	IsSystemError   func(sdk.SessionNotification) bool
+	// DrainCommandResults allows an agent that replies before its final command notifications to finish those calls.
+	DrainCommandResults bool
+	Command             func() *exec.Cmd
+	ProcessName         string
+	WorkspaceRoot       string
+	Trace               io.Writer
+	Authentication      Authentication
+	IsSystemError       func(sdk.SessionNotification) bool
 	// ExtensionFailureSession returns the exact session named by a trusted
 	// agent's terminal failure notification, or an empty string for other input.
 	ExtensionFailureSession func(method string, params json.RawMessage) string

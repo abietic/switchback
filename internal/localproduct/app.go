@@ -78,6 +78,11 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	if err := requireSchema(ctx, pool, configuration.Assistant.Enabled); err != nil {
 		return nil, err
 	}
+	if configuration.ExecutionEnabled {
+		if err := requireWorkerProjectionAccess(ctx, pool); err != nil {
+			return nil, err
+		}
+	}
 	if configuration.FirstReportEngineID != "" {
 		var slotsReady bool
 		if err := pool.QueryRow(ctx, `SELECT to_regclass('first_report_engine_slot') IS NOT NULL`).Scan(&slotsReady); err != nil {
@@ -304,6 +309,29 @@ func (app *App) runOutbox(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// The first Display checkpoint also prunes both replay windows, even when
+// empty. A denied DELETE would otherwise disable capture for the entire turn.
+// Task projection also resolves assistant bindings for direct Task commands.
+func requireWorkerProjectionAccess(ctx context.Context, pool *pgxpool.Pool) error {
+	var missing string
+	err := pool.QueryRow(ctx, `
+SELECT coalesce(string_agg(permission, ', ' ORDER BY permission), '')
+FROM (VALUES
+ ('DELETE projection_deltas', has_table_privilege(to_regclass('projection_deltas'), 'DELETE')),
+ ('DELETE projection_command_receipts', has_table_privilege(to_regclass('projection_command_receipts'), 'DELETE')),
+ ('SELECT assistant_creation_intent_bindings.intent_id', has_column_privilege(to_regclass('assistant_creation_intent_bindings'), 'intent_id', 'SELECT')),
+ ('SELECT assistant_creation_intent_bindings.conversation_id', has_column_privilege(to_regclass('assistant_creation_intent_bindings'), 'conversation_id', 'SELECT'))
+) required(permission, allowed)
+WHERE allowed IS NOT TRUE`).Scan(&missing)
+	if err != nil {
+		return fmt.Errorf("inspect Worker projection access: %w", err)
+	}
+	if missing != "" {
+		return fmt.Errorf("Worker projection access missing: %s", missing)
+	}
+	return nil
 }
 
 func requireSchema(ctx context.Context, pool *pgxpool.Pool, assistantEnabled bool) error {

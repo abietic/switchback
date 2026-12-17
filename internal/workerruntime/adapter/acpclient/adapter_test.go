@@ -25,11 +25,14 @@ func newPeerWithAuth(t *testing.T, root, scenario string, trace io.Writer, build
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)
-	a, err := acpclient.New(acpclient.Options{BatchTextChunks: scenario == "text-burst", Command: func() *exec.Cmd {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestCorePeerProcess$")
-		cmd.Env = append(os.Environ(), "SWITCHBACK_CORE_PEER=1", "SWITCHBACK_CORE_SCENARIO="+scenario, "SWITCHBACK_CORE_ROOT="+root)
-		return cmd
-	}, ProcessName: "fixture-acp", WorkspaceRoot: root, Trace: trace, Authentication: acpclient.Authentication{MethodID: "fixture-auth", Request: builder}})
+	a, err := acpclient.New(acpclient.Options{
+		BatchTextChunks:     scenario == "text-burst",
+		DrainCommandResults: scenario == "late-command" || scenario == "missing-command",
+		Command: func() *exec.Cmd {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestCorePeerProcess$")
+			cmd.Env = append(os.Environ(), "SWITCHBACK_CORE_PEER=1", "SWITCHBACK_CORE_SCENARIO="+scenario, "SWITCHBACK_CORE_ROOT="+root)
+			return cmd
+		}, ProcessName: "fixture-acp", WorkspaceRoot: root, Trace: trace, Authentication: acpclient.Authentication{MethodID: "fixture-auth", Request: builder}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,5 +199,32 @@ func TestCoreNilClassifierDoesNotImposeCodexPolicy(t *testing.T) {
 	u := promptPeer(t, a, ctx)
 	if len(u) != 2 || u[0].Kind != "session_info_update" || !strings.Contains(string(u[0].Payload), `"threadStatus":{"type":"systemError"}`) || u[1].Kind != "terminal" || string(u[1].Payload) != `{"stop_reason":"end_turn"}` {
 		t.Fatalf("updates: %+v", u)
+	}
+}
+
+func TestCommandResultsAtPromptBoundary(t *testing.T) {
+	for _, scenario := range []string{"late-command", "missing-command"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			a, ctx := newPeerAdapter(t, root, scenario, io.Discard)
+			openPeer(t, a, ctx, root)
+			updates := promptPeer(t, a, ctx)
+			want := "tool_call tool_call tool_call_update tool_call_update terminal"
+			if scenario == "missing-command" {
+				want = "tool_call tool_call terminal"
+			}
+			var kinds []string
+			for _, u := range updates {
+				kinds = append(kinds, u.Kind)
+			}
+			if got := strings.Join(kinds, " "); got != want {
+				t.Fatalf("updates %q want %q", got, want)
+			}
+			if scenario == "late-command" {
+				if !strings.Contains(string(updates[2].Payload), "exit 1") || !strings.Contains(string(updates[3].Payload), "exit 0") {
+					t.Fatalf("unexpected command results: %s %s", updates[2].Payload, updates[3].Payload)
+				}
+			}
+		})
 	}
 }

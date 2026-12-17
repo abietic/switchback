@@ -15,6 +15,12 @@ import (
 
 var ErrArgusReviewLeaseLost = errors.New("Argus review job no longer owns its lease")
 
+// Repository snapshots pin the Task to git-<commit> (SHA-1 or SHA-256).
+// Their summaries are not inputs to the Workspace's domain report reviewer,
+// even when a coding turn produces no patch. Use the frozen Task, not the
+// current Backend configuration: a Workspace can contain both kinds of Task.
+const automaticReportTask = `t.workspace_revision_id !~ '^git-([0-9a-f]{40}|[0-9a-f]{64})$'`
+
 // QueueArgusReviews reconciles the committed delivery event with the current
 // Task. The normal Outbox publisher remains free to publish Frontier updates.
 func (store *DeliveryStore) QueueArgusReviews(ctx context.Context, scope taskapp.DeliveryReviewScope, profileSHA256 string) error {
@@ -30,7 +36,7 @@ JOIN artifact_refs a ON a.task_id=t.task_id AND a.tenant_id=t.tenant_id
  AND a.user_id=t.initiator_user_id AND a.workspace_id=t.workspace_id
  AND a.worker_run_id=t.current_worker_run_id AND a.artifact_type='report'
 WHERE t.tenant_id=$1 AND t.initiator_user_id=$2 AND t.workspace_id=$3
- AND t.status='delivered' AND t.acceptance_mode='manual'
+ AND t.status='delivered' AND t.acceptance_mode='manual' AND `+automaticReportTask+`
  AND a.artifact_ref->>'completeness'='complete' AND a.artifact_ref->>'availability'='online'
  AND a.object_checksum ~ '^sha256:[0-9a-f]{64}$'
  AND t.result_refs @> jsonb_build_array(jsonb_build_object(
@@ -76,6 +82,7 @@ SELECT a.object_key FROM tasks t JOIN artifact_refs a ON a.task_id=t.task_id
  AND a.tenant_id=t.tenant_id AND a.user_id=t.initiator_user_id AND a.workspace_id=t.workspace_id
 WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace_id=$4
  AND t.status='delivered' AND t.acceptance_mode='manual' AND t.revision=$5 AND t.current_worker_run_id=$6
+ AND `+automaticReportTask+`
  AND a.worker_run_id=$6 AND a.artifact_id=$7 AND a.object_checksum='sha256:' || $8
  AND a.artifact_type='report' AND a.artifact_ref->>'completeness'='complete' AND a.artifact_ref->>'availability'='online'
  AND t.result_refs @> jsonb_build_array(jsonb_build_object(
@@ -104,7 +111,7 @@ func (store *DeliveryStore) FinishArgusReview(ctx context.Context, job taskapp.A
 		if err := updateArgusReviewJob(ctx, tx, job, "recorded", "", 0); err != nil {
 			return err
 		}
-		return recordDeliveryReview(ctx, tx, job.DeliveryReviewScope, review, payload, &taskapp.DeliveryReviewReceipt{})
+		return recordDeliveryReview(ctx, tx, job.DeliveryReviewScope, review, payload, &taskapp.DeliveryReviewReceipt{}, true)
 	})
 }
 

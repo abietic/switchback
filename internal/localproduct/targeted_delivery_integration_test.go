@@ -412,3 +412,57 @@ WHEN (NEW.idempotency_key='targeted-rework') EXECUTE FUNCTION reject_rework_comm
 	}
 	t.Logf("selected %s; both frozen reports retained %d/%d findings across Accept", kind, len(r1.Findings), len(r2.Findings))
 }
+
+// Keep the mixed report + patch fixture identical to a regular delivery. The
+// persisted repository revision, not the Agent or the report text, routes it.
+func TestRepositoryDeliverySkipsAutomaticReportReview(t *testing.T) {
+	f := newSupplementFixture(t, nil)
+	task := createRuntimeRunnerTask(t, f.app.Handler(), f.pool, "repository-review", "Return a patch and a summary")
+	run, cb := f.next()
+	f.send(cb)
+	f.finish(run, cb)
+	f.settled(run)
+	scope := taskapp.DeliveryReviewScope{TaskID: task, WorkspaceID: defaultWorkspaceID, Actor: taskapp.Actor{TenantID: f.app.configuration.Profile.TenantID, UserID: f.app.configuration.Profile.ActorUserID}}
+	store := taskpg.NewDeliveryStore(f.pool)
+	profile := strings.Repeat("a", 64)
+	revision := func(id string) {
+		t.Helper()
+		if _, err := f.pool.Exec(f.ctx, "UPDATE tasks SET workspace_revision_id=$1 WHERE task_id=$2", id, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []int{40, 64} {
+		revision("git-" + strings.Repeat("a", n))
+		if err := store.QueueArgusReviews(f.ctx, scope, profile); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM argus_report_review_jobs WHERE task_id=$1", task).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("Git revision length %d: jobs=%d err=%v", n, count, err)
+		}
+	}
+	// Reproduce an already queued job from before the routing fix.
+	revision(defaultWorkspaceRevisionID)
+	if err := store.QueueArgusReviews(f.ctx, scope, profile); err != nil {
+		t.Fatal(err)
+	}
+	revision("git-" + strings.Repeat("b", 40))
+	job, ok, err := store.ClaimArgusReview(f.ctx, scope, profile, time.Minute)
+	if err != nil || !ok {
+		t.Fatalf("legacy job claim: %t, %v", ok, err)
+	}
+	if _, err := store.ArgusReviewObject(f.ctx, job); !errors.Is(err, taskapp.ErrDeliveryReviewStale) {
+		t.Fatalf("unexpected automatic review input: %v", err)
+	}
+	review := contractsv1.DeliveryReview{SchemaVersion: contractsv1.DeliveryReviewSchemaVersion, ExpectedTaskRevision: job.TaskRevision, WorkerRunID: job.WorkerRunID, ArtifactID: job.ArtifactID, ArtifactSHA256: job.ArtifactSHA256, ReviewRunID: "review-legacy", ReviewResultSHA256: strings.Repeat("b", 64), Verdict: "passed", Findings: []contractsv1.DeliveryFinding{}}
+	if err := store.FinishArgusReview(f.ctx, job, review); !errors.Is(err, taskapp.ErrDeliveryReviewStale) {
+		t.Fatalf("late automatic result: %v", err)
+	}
+	if err := store.ReleaseArgusReview(f.ctx, job, "stale_target", true); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := f.pool.QueryRow(f.ctx, "SELECT status FROM argus_report_review_jobs WHERE task_id=$1 AND NOT EXISTS (SELECT 1 FROM delivery_reviews WHERE task_id=$1)", task).Scan(&status); err != nil || status != "superseded" {
+		t.Fatalf("job status=%s err=%v", status, err)
+	}
+}

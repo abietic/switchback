@@ -55,6 +55,26 @@ DROP TABLE worker_turn_settlements`); err != nil {
 	}
 }
 
+func TestWorkerExecutionRequiresProjectionAccess(t *testing.T) {
+	pool := postgrestest.Open(t)
+	ctx := t.Context()
+	if err := requireWorkerProjectionAccess(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"projection_deltas", "projection_command_receipts", "assistant_creation_intent_bindings"} {
+		if _, err := pool.Exec(ctx, "ALTER TABLE "+table+" RENAME TO hidden_"+table); err != nil {
+			t.Fatal(err)
+		}
+		_, err := newWithPool(ctx, Config{ExecutionEnabled: true}, pool)
+		if err == nil || !strings.Contains(err.Error(), "Worker projection access missing") || !strings.Contains(err.Error(), table) {
+			t.Fatalf("Worker startup without %s: %v", table, err)
+		}
+		if _, err := pool.Exec(ctx, "ALTER TABLE hidden_"+table+" RENAME TO "+table); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestProductCompositionServesGatewayAndLiveFrontierViews(t *testing.T) {
 	pool := postgrestest.Open(t)
 	databaseURL := os.Getenv("SWITCHBACK_TEST_DATABASE_URL")
