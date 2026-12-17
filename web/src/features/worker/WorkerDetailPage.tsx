@@ -1,3 +1,4 @@
+import { findingLocation, type FindingTarget } from "./PatchReview";
 import { ArtifactHistory } from "./workbench/ArtifactHistory";
 import { SubscriptionLink } from "../subscription/SubscriptionPage";
 import {
@@ -48,7 +49,13 @@ const workbenchResizeStep = 24;
 
 type StudioPane = "deliverables" | "conversation" | "rounds";
 
-type ReworkArtifactTarget = { artifactId: string; taskId: string; revision: number };
+type ReworkArtifactTarget = {
+  artifactId: string;
+  taskId: string;
+  revision: number;
+  checksum: string;
+  issue?: FindingTarget;
+};
 
 export function WorkerDetailPage({
   worker,
@@ -146,7 +153,14 @@ export function WorkerDetailPage({
     action.target_id === worker.bound_task_id &&
     action.expected_revision === worker.task_revision,
   );
-  const canTargetRework = (artifact: ArtifactSummary) =>
+  useEffect(() => {
+    if (reworkArtifact?.issue && (viewed?.artifact_id !== reworkArtifact.artifactId ||
+        viewed.checksum !== reworkArtifact.checksum || worker.task_revision !== reworkArtifact.revision)) {
+      setReworkArtifact(undefined);
+    }
+  }, [reworkArtifact, viewed, worker.task_revision]);
+  const canTargetRework = (artifact: ArtifactSummary, revision?: number) =>
+    (revision === undefined || revision === worker.task_revision) &&
     !historical && mutationsEnabled && worker.task_status === "delivered" && Boolean(worker.active_worker_run_id) &&
     artifact.worker_run_id === worker.active_worker_run_id && artifact.task_id === worker.bound_task_id &&
     artifact.completeness === "complete" && !commandAuthority.taskDecisionMutationBlocked("rework") &&
@@ -154,12 +168,15 @@ export function WorkerDetailPage({
       action.target_id === artifact.task_id && action.expected_revision === worker.task_revision);
   const targetedArtifact = reworkArtifact?.taskId === worker.bound_task_id &&
     reworkArtifact?.revision === worker.task_revision
-    ? worker.artifacts.find((artifact) => artifact.artifact_id === reworkArtifact?.artifactId &&
+    ? worker.artifacts.find((artifact) => artifact.artifact_id === reworkArtifact?.artifactId && artifact.checksum === reworkArtifact.checksum &&
       artifact.task_id === worker.bound_task_id && artifact.worker_run_id === worker.active_worker_run_id &&
       artifact.completeness === "complete") : undefined;
-  const focusRework = (artifact: ArtifactSummary) => {
-    if (!canTargetRework(artifact) || !worker.bound_task_id || !worker.task_revision) return;
-    setReworkArtifact({ artifactId: artifact.artifact_id, taskId: worker.bound_task_id, revision: worker.task_revision });
+  const focusRework = (artifact: ArtifactSummary, issue?: FindingTarget) => {
+    if (!canTargetRework(artifact, issue?.revision) || !worker.bound_task_id || !worker.task_revision) return;
+    setReworkArtifact({
+      artifactId: artifact.artifact_id, checksum: artifact.checksum,
+      taskId: worker.bound_task_id, revision: worker.task_revision, issue,
+    });
     reworkEditor.current?.focus();
   };
   const startResize = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -258,6 +275,7 @@ export function WorkerDetailPage({
             mutationBlocked={(action) => historical || commandAuthority.taskDecisionMutationBlocked(action)}
             retryBlocked={(attempt) => historical || commandAuthority.taskDecisionRetryBlocked(attempt)}
             reworkArtifact={targetedArtifact}
+            issue={targetedArtifact ? reworkArtifact?.issue : undefined}
             reworkEditor={reworkEditor}
             onClearTarget={() => setReworkArtifact(undefined)}
             onStale={onStale}
@@ -368,6 +386,7 @@ function ReviewActions({
   mutationBlocked,
   retryBlocked,
   reworkArtifact,
+  issue,
   reworkEditor,
   onClearTarget,
   onStale,
@@ -379,6 +398,7 @@ function ReviewActions({
   mutationBlocked: (action: string) => boolean;
   retryBlocked: (attempt: UnknownTaskDeliveryAttempt) => boolean;
   reworkArtifact?: ArtifactSummary;
+  issue?: FindingTarget;
   reworkEditor: React.RefObject<HTMLTextAreaElement | null>;
   onClearTarget: () => void;
   onStale: () => Promise<void>;
@@ -424,6 +444,8 @@ function ReviewActions({
       setSubmitting(false);
     }
   };
+  const quote = issue ? `Argus · ${findingLocation(issue.finding)} · ${issue.finding.severity}\n${issue.finding.summary}\n评审 ID ${issue.reviewID}` : "";
+  const feedbackMessage = quote ? [quote, message].filter(Boolean).join("\n\n") : reworkArtifact ? message : message.trim();
   const begin = (action: "accept" | "rework") => {
     if (!target || attempt) return;
     const request: TaskCommandRequest = {
@@ -431,7 +453,7 @@ function ReviewActions({
       action,
       expectedTaskRevision: target.revision,
       idempotencyKey: newTaskIdempotencyKey(),
-      ...(action === "rework" ? { message: reworkArtifact ? message : message.trim() } : {}),
+      ...(action === "rework" ? { message: feedbackMessage } : {}),
       ...(action === "rework" && reworkArtifact ? { targetArtifactId: reworkArtifact.artifact_id } : {}),
     };
     const deliveryAttempt = { request, workerSessionId: worker.worker_session_id };
@@ -453,13 +475,25 @@ function ReviewActions({
   return <div className="review-command">
     {canRework ? <>
       {reworkArtifact ? <div className="rework-target">
-        <span>返工目标 <strong>{reworkArtifact.label}</strong> · <code>{reworkArtifact.artifact_id}</code></span>
+        {issue ? <div className="finding-quote">
+          <details>
+            <summary title={findingLocation(issue.finding)}>
+              <strong>Argus</strong>
+              <bdi>{issue.finding.path.split("/").at(-1)}</bdi>
+              <span>{issue.finding.side === "old" ? "旧行" : "新行"} {issue.finding.line}</span>
+            </summary>
+            <div>{findingLocation(issue.finding)} · {issue.finding.severity}</div>
+            <div>返工目标 <code>{reworkArtifact.artifact_id}</code></div>
+            <div>评审 ID <code>{issue.reviewID}</code></div>
+          </details>
+          <div>{issue.finding.summary}</div>
+        </div> : <span>返工目标 <strong>{reworkArtifact.label}</strong> · <code>{reworkArtifact.artifact_id}</code></span>}
         <button type="button" disabled={Boolean(attempt)} onClick={onClearTarget} aria-label="Clear">取消指定</button>
       </div> : null}
-      <textarea ref={reworkEditor} aria-label="Request changes message" placeholder={reworkArtifact ? "描述这份产物需要修改的地方…" : "填写返工要求…"} value={message} disabled={Boolean(attempt)} onChange={(event) => setMessage(event.target.value)} />
+      <textarea ref={reworkEditor} aria-label="Request changes message" placeholder={issue ? "补充修改要求（可选）…" : reworkArtifact ? "描述这份产物需要修改的地方…" : "填写返工要求…"} value={message} disabled={Boolean(attempt)} onChange={(event) => setMessage(event.target.value)} />
     </> : null}
     <div className="review-actions">
-      {canRework ? <button className="secondary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("rework") || !message.trim()} aria-label="Request changes" onClick={() => begin("rework")}>要求返工</button> : null}
+      {canRework ? <button className="secondary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("rework") || !feedbackMessage.trim()} aria-label="Request changes" onClick={() => begin("rework")}>要求返工</button> : null}
       {canAccept ? <button className="primary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("accept")} aria-label="Accept" onClick={() => begin("accept")}><Check size={16} /> 验收</button> : null}
     </div>
     {feedback ? <p className="review-feedback" role={stale ? "alert" : "status"}>{feedback}

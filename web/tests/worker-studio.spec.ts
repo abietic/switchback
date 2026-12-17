@@ -12,14 +12,15 @@ const longLabel = "regional_support_first_response_".repeat(6) + "verified.md";
 const changedFiles = Array.from({ length: 4 }, (_, index) =>
   `internal/reports/${"first_response_".repeat(12)}channel_${index + 1}.go`);
 
-async function installStudio(page: Page, type: "report" | "patch" = "report", currentReviewState?: () => string | undefined) {
+async function installStudio(page: Page, type: "report" | "patch" = "report", currentReviewState?: () => string | undefined, lines?: "current" | "stale") {
   await mockFrontier(page);
   await installFrontierEventHarness(page);
   const reports = [1, 2].map((version) => {
     const content = type === "report"
       ? `# ${title}\n\n## 执行摘要\n\n第 ${version} 版正文。\n\n## 证据与结论\n\n` +
         "报告提供可复核的窗口、场景和统计口径。\n\n".repeat(7)
-      : changedFiles.map((path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n`).join("");
+      : changedFiles.map((path, index) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n` +
+        (lines && index === 2 ? "@@ -12 +12 @@\n-check()\n+return nil\n" : "")).join("");
     const artifact_id = `artifact-studio-${version}`;
     const summary = {
       artifact_id, task_id: task, type, label: type === "report" ? longLabel : "四渠道统计逻辑变更",
@@ -59,13 +60,18 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
     const older = summary.artifact_id === reports[0].summary.artifact_id;
     if (type === "patch") {
       await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/patch-review`, (route) => route.fulfill({ json: {
-        schema_version: "gateway.patch_review.v1", reviewer: "argus", task_id: task, task_revision: older ? 4 : 6,
+        schema_version: "gateway.patch_review.v1", reviewer: "argus", task_id: task, task_revision: older ? 4 : lines === "current" ? snapshot.data.task_revision : 6,
         artifact_id: summary.artifact_id, artifact_sha256: summary.checksum.slice(7), worker_run_id: summary.worker_run_id,
         review_id: "patch-" + (older ? "a" : "b").repeat(64), previous_review_id: older ? "" : "patch-" + "a".repeat(64),
         policy_sha256: "c".repeat(64), result_sha256: (older ? "d" : "e").repeat(64), source_sha256: "f".repeat(64),
         profile: "patch-pi.v1", dimensions: ["correctness"], base_commit: "1".repeat(40),
         coverage: older ? "complete" : "partial", assessment: older ? "findings" : "inconclusive",
-        findings: older ? [{ path: changedFiles[0], side: "new", line: 1, severity: "medium", summary: "检查返回值。" }] : [],
+        findings: older ? [{ path: changedFiles[0], side: "new", line: 1, severity: "medium", summary: "检查返回值。" }] : lines ? [
+          { path: changedFiles[2], side: "old", line: 12, severity: "high", summary: "确认删除旧检查的影响。" },
+          { path: changedFiles[2], side: "new", line: 12, severity: "high", summary: "此处遗漏了错误处理。" },
+          { path: changedFiles[3], side: "file", line: 0, severity: "low", summary: "需要核对整个文件。" },
+          { path: changedFiles[3], side: "new", line: 8, severity: "low", summary: "折叠范围外。" },
+        ] : [],
       } }));
     }
     await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/delivery-review`, (route) => {
@@ -275,7 +281,8 @@ test("shows distinct advisory patch reviews on desktop and mobile without turnin
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(first.getByText("交付 r4")).toBeVisible();
-    await expect(first.getByText("检查返回值。")).toBeVisible();
+    await expect(first.locator(".patch-observation").getByText("检查返回值。")).toBeVisible();
+    await expect(first.locator(".finding-note").getByText("检查返回值。")).toHaveCount(1);
     await expect(first.getByText(changedFiles[0] + ":1 · 新行")).toBeVisible();
     await expect(next.getByText("交付 r6")).toBeVisible();
     await expect(next.getByText("部分覆盖，结论未定")).toBeVisible();
@@ -287,4 +294,82 @@ test("shows distinct advisory patch reviews on desktop and mobile without turnin
     await expectNoHorizontalOverflow(page);
     await next.getByText(/复审回执/).click();
   }
+});
+
+for (const width of [1440, 390]) {
+  test(`links an Argus finding to its Diff line and confirms only the selected rework at ${width}`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await installStudio(page, "patch", undefined, "current");
+    const attempts: Record<string, unknown>[] = [];
+    await page.route(`**/api/v1/tasks/${task}/rework`, async route => {
+      attempts.push(route.request().postDataJSON());
+      if (attempts.length === 1) return route.abort("connectionreset");
+      await route.fulfill({ status: 202, json: { command_id: "review-rework-1", status: "accepted" } });
+    });
+    const editor = page.getByLabel("Request changes message");
+    await editor.fill("补一条回归测试。");
+    if (width === 1440) await page.getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("button", { name: "Files", exact: true }).click();
+    const line = width === 390 ? "旧行" : "新行";
+    const label = `${changedFiles[2]}:12 · ${line}`;
+    const summary = width === 390 ? "确认删除旧检查的影响。" : "此处遗漏了错误处理。";
+    await page.getByRole("button", { name: `定位 ${label}`, exact: true }).click();
+    const diff = page.getByRole("region", { name: "Patch diff" });
+    const note = diff.locator('.finding-note[data-active="true"]');
+    await expect(note).toContainText(summary);
+    await expect(note).toBeInViewport();
+    await expect(note).toBeFocused();
+    await expect(diff.getByText("Hunk 2/2")).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({ path: info.outputPath(`line-${width}.png`) });
+    await note.getByRole("button", { name: `针对 ${label} 返工` }).click();
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveValue("补一条回归测试。");
+    await expect(page.locator(".rework-target").getByText(summary, { exact: true })).toBeInViewport();
+    await expect(page.locator(".finding-quote summary")).toContainText(`${line} 12`);
+    await expect(page.locator(".rework-target")).toContainText(label);
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({ path: info.outputPath(`draft-${width}.png`) });
+    await page.locator(".finding-quote summary").click();
+    await expect(page.locator(".finding-quote").getByText("artifact-studio-2")).toBeVisible();
+    await page.locator(".finding-quote summary").click();
+    expect(attempts).toHaveLength(0);
+    await page.getByRole("button", { name: "Request changes", exact: true }).click();
+    await page.getByRole("button", { name: "Retry Task decision" }).click();
+    await expect.poll(() => attempts.length).toBe(2);
+    expect(attempts[0]).toMatchObject({
+      target_artifact_id: "artifact-studio-2", expected_task_revision: snapshot.data.task_revision,
+      message: `Argus · ${label} · high\n${summary}\n评审 ID patch-${"b".repeat(64)}\n\n补一条回归测试。`,
+    });
+    expect(attempts[1]).toEqual(attempts[0]);
+  });
+}
+
+test("keeps comparison findings scoped, read-only on history and removable from a draft", async ({ page }) => {
+  await installStudio(page, "patch", undefined, "current");
+  await page.getByLabel("Compare with").selectOption("artifact-studio-1");
+  const older = page.getByRole("region", { name: "Comparison version" });
+  await older.getByRole("button", { name: /^定位 / }).click();
+  await expect(older.locator(".finding-note")).toBeInViewport();
+  await expect(older.getByRole("button", { name: /返工/ })).toHaveCount(0);
+  const chosen = page.getByRole("region", { name: "Selected version" });
+  await chosen.locator(".patch-observation").getByRole("button", { name: /新行 返工/ }).click();
+  await expect(page.getByRole("button", { name: "Request changes", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Request changes", exact: true })).toBeDisabled();
+  await chosen.locator(".patch-observation").getByRole("button", { name: /旧行 返工/ }).click();
+  await page.getByLabel("Delivery version").selectOption("artifact-studio-1");
+  await expect(page.getByText("历史交付 · 只读")).toBeVisible();
+  await page.getByLabel("Delivery version").selectOption("artifact-studio-2");
+  await expect(page.locator(".finding-quote")).toHaveCount(0);
+});
+
+test("never converts stale, missing or file-only anchors into line rework", async ({ page }) => {
+  await installStudio(page, "patch", undefined, "stale");
+  await expect(page.getByText("当前 Diff 中未能定位此行")).toBeVisible();
+  const panel = page.locator(".patch-observation");
+  await expect(panel.getByRole("button", { name: /^定位 / })).toHaveCount(2);
+  await panel.getByRole("button", { name: /新行/ }).click();
+  await expect(page.locator('.finding-note[data-active="true"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: /^针对 / })).toHaveCount(0);
 });

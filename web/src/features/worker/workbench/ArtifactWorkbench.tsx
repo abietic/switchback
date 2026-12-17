@@ -15,7 +15,7 @@ import {
 import { FileDiff } from "@pierre/diffs/react";
 import { parseDiffFromFile } from "@pierre/diffs";
 import { FileTree as PierreFileTree } from "@pierre/trees/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ArtifactSummary } from "../../../api/contracts";
 import { SafeMarkdown } from "../../../components/SafeMarkdown";
 import {
@@ -28,7 +28,9 @@ import { useTheme, type ResolvedTheme } from "../../../providers/ThemeProvider";
 import { DeliveryReviewFeedback } from "../DeliveryReviewFeedback";
 import { chronological, seriesKey } from "./artifactSeries";
 import { createArtifactTree } from "./ArtifactTreeAdapter";
-import { parsePatchReview, type PatchReviewModel } from "./PatchReviewAdapter";
+import type { FindingTarget, PatchReview } from "../PatchReview";
+import { FindingNote, FindingControls, type FindingFocus, type FindingRework } from "./FindingControls";
+import { findPatchLine, parsePatchReview, type PatchReviewModel } from "./PatchReviewAdapter";
 
 type WorkbenchTab = "report" | "diff" | "files";
 
@@ -47,8 +49,8 @@ export function ArtifactWorkbench({
   preferredReportSeries?: { taskID: string; reportKey: string };
   requestedArtifact?: string;
   onRequestedArtifactHandled: () => void;
-  canTargetRework?: (artifact: ArtifactSummary) => boolean;
-  onTargetRework?: (artifact: ArtifactSummary) => void;
+  canTargetRework?: (artifact: ArtifactSummary, revision?: number) => boolean;
+  onTargetRework?: (artifact: ArtifactSummary, target?: FindingTarget) => void;
   onSelectionChange?: (artifact?: ArtifactSummary) => void;
 }) {
   const { resolvedTheme } = useTheme();
@@ -113,6 +115,17 @@ export function ArtifactWorkbench({
   const before = baseView?.preview?.data;
   const after = view?.preview?.data;
   const canCompareChanges = canDiff(before) && canDiff(after);
+  const preview = (snapshot: PreviewState | undefined, primary: boolean) =>
+    <ArtifactPreviewContent key={snapshot?.artifactID} view={snapshot} tab={tab} resolvedTheme={resolvedTheme}
+      comparing={Boolean(comparison)}
+      openDiff={() => {
+        setTab("diff");
+        if (comparison) setComparisonLayout("split");
+      }}
+      rework={primary && artifact && canTarget && onTargetRework ? {
+        allowed: (revision) => Boolean(canTargetRework?.(artifact, revision)),
+        request: (target) => onTargetRework(artifact, target),
+      } : undefined} />;
   return <section className="artifact-workbench" aria-label="Artifact workbench">
     <header className="workbench-header">
       <strong>Deliverables</strong>
@@ -176,22 +189,17 @@ export function ArtifactWorkbench({
           <div className="artifact-comparison-grid">
             <section aria-label="Comparison version">
               <h3>Base · Version {versions.indexOf(comparison) + 1}</h3>
-              <DeliveryReviewFeedback artifact={before} />
-              <div className="studio-version-body"><ArtifactPreviewContent view={baseView} tab={tab} resolvedTheme={resolvedTheme} /></div>
+              {preview(baseView, false)}
             </section>
             <section aria-label="Selected version">
               <h3>Current · Version {versions.indexOf(artifact) + 1}</h3>
-              <DeliveryReviewFeedback artifact={after} />
-              <div className="studio-version-body"><ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} /></div>
+              {preview(view, true)}
             </section>
           </div>
           {canCompareChanges ? <div className="studio-compare-inline">
             <FrozenTextDiff before={before} after={after} theme={resolvedTheme} />
           </div> : null}
-        </section> : <>
-          <DeliveryReviewFeedback artifact={after} />
-          <ArtifactPreviewContent view={view} tab={tab} resolvedTheme={resolvedTheme} />
-        </>}
+        </section> : preview(view, true)}
     </div>
   </section>;
 }
@@ -252,14 +260,36 @@ function useArtifactSnapshot(artifact?: ArtifactSummary): PreviewState | undefin
   return state;
 }
 
-function ArtifactPreviewContent({ view, tab, resolvedTheme }: {
+type PatchTools = {
+  comparing: boolean;
+  openDiff: () => void;
+  rework?: FindingRework;
+};
+
+function versionBody(comparing: boolean, body: ReactNode) {
+  return comparing ? <div className="studio-version-body">{body}</div> : body;
+}
+
+function ArtifactPreviewContent({ view, tab, resolvedTheme, ...tools }: PatchTools & {
   view?: PreviewState;
   tab: WorkbenchTab;
   resolvedTheme: ResolvedTheme;
 }) {
-  if (view?.error) return <WorkbenchMessage tone="danger" title="Artifact unavailable" message={view.error} />;
-  if (!view?.preview) return <WorkbenchLoading />;
-  return <ArtifactSurface tab={tab} artifact={view.preview.data} resolvedTheme={resolvedTheme} />;
+  const artifact = view?.preview?.data;
+  const patch = useMemo(() => {
+    if (artifact?.type !== "patch" || artifact.review_manifest?.outcome !== "online" || !artifact.review_manifest.renderable) return;
+    try {
+      return parsePatchReview(artifact.content);
+    } catch {
+      return undefined;
+    }
+  }, [artifact]);
+  if (artifact && patch) {
+    return <ParsedPatchSurface review={patch} tab={tab} artifact={artifact} resolvedTheme={resolvedTheme} {...tools} />;
+  }
+  const body = view?.error ? <WorkbenchMessage tone="danger" title="Artifact unavailable" message={view.error} /> :
+    artifact ? <ArtifactSurface artifact={artifact} /> : <WorkbenchLoading />;
+  return <><DeliveryReviewFeedback artifact={artifact} />{versionBody(tools.comparing, body)}</>;
 }
 
 function artifactForType(
@@ -269,15 +299,7 @@ function artifactForType(
   return artifacts.filter((artifact) => artifact.type === type).at(-1);
 }
 
-function ArtifactSurface({
-  tab,
-  artifact,
-  resolvedTheme,
-}: {
-  tab: WorkbenchTab;
-  artifact: ReadonlyArtifactDetailData;
-  resolvedTheme: ResolvedTheme;
-}) {
+function ArtifactSurface({ artifact }: { artifact: ReadonlyArtifactDetailData }) {
   const manifest = artifact.review_manifest;
   if (!manifest) {
     return <WorkbenchMessage tone="danger" title="Artifact unavailable" message="Authoritative review metadata is missing." />;
@@ -298,7 +320,7 @@ function ArtifactSurface({
       <ReportDocument key={artifact.artifact_id} content={artifact.content} />
     </div>;
   }
-  return <PatchSurface content={artifact.content} tab={tab} artifact={artifact} resolvedTheme={resolvedTheme} />;
+  return <WorkbenchMessage tone="warning" title="Patch cannot be rendered" message="The verified Artifact is available to download, but its diff format could not be parsed." />;
 }
 
 function ReportDocument({ content }: { content: string }) {
@@ -317,44 +339,23 @@ function ReportDocument({ content }: { content: string }) {
   </>;
 }
 
-function PatchSurface({
-  content,
-  tab,
-  artifact,
-  resolvedTheme,
-}: {
-  content: string;
-  tab: WorkbenchTab;
-  artifact: ReadonlyArtifactDetailData;
-  resolvedTheme: ResolvedTheme;
-}) {
-  const review = useMemo(() => {
-    try {
-      return parsePatchReview(content);
-    } catch {
-      return undefined;
-    }
-  }, [content]);
-  if (!review) {
-    return <WorkbenchMessage tone="warning" title="Patch cannot be rendered" message="The verified Artifact is available to download, but its diff format could not be parsed." />;
-  }
-  return <ParsedPatchSurface review={review} tab={tab} artifact={artifact} resolvedTheme={resolvedTheme} />;
-}
-
-function ParsedPatchSurface({ review, tab, artifact, resolvedTheme }: {
+function ParsedPatchSurface({ review, tab, artifact, resolvedTheme, comparing, openDiff, rework }: PatchTools & {
   review: PatchReviewModel;
   tab: WorkbenchTab;
   artifact: ReadonlyArtifactDetailData;
   resolvedTheme: ResolvedTheme;
 }) {
-  const [selectedPath, setSelectedPath] = useState(review.files[0]?.path);
+  const [position, setPosition] = useState<{ path: string; hunk: number; focus?: FindingFocus }>({
+    path: review.files[0]?.path, hunk: 0,
+  });
+  const { path: selectedPath, hunk: hunkIndex, focus } = position;
+  const selectFile = (path: string) => setPosition({ path, hunk: 0 });
+  const selectHunk = (hunk: number) => setPosition({ path: selectedPath, hunk });
   const [layout, setLayout] = useState<"unified" | "split">("unified");
   const [wrap, setWrap] = useState(true);
   const selected = review.files.find((file) => file.path === selectedPath) ?? review.files[0];
-  const [hunkIndex, setHunkIndex] = useState(0);
-  useEffect(() => setHunkIndex(0), [selectedPath]);
   const tree = useMemo(
-    () => createArtifactTree(review.files, selectedPath, setSelectedPath),
+    () => createArtifactTree(review.files, selectedPath, selectFile),
     [artifact.artifact_id, review.files, selectedPath],
   );
   useEffect(() => () => tree.cleanUp(), [tree]);
@@ -365,48 +366,66 @@ function ParsedPatchSurface({ review, tab, artifact, resolvedTheme }: {
     side: "additions" as const,
   } : null;
 
-  return <div className={`patch-surface patch-tab-${tab}`}>
-    <ArtifactProvenance artifact={artifact} />
-    <div className="patch-summary">
-      <span>{review.files.length} files</span><span className="stat-add">+{review.additions}</span><span className="stat-del">-{review.deletions}</span>
-      <span>{review.hunkCount} hunks</span>
-    </div>
-    <div className="patch-review-grid">
-      <aside className="file-tree-pane">
-        <PierreFileTree model={tree} aria-label="Changed files" />
-      </aside>
-      <section aria-label="Patch diff" className="diff-pane">
-        {tab === "files" ? <FileInventory review={review} selectedPath={selected.path} onSelect={setSelectedPath} /> : <>
-          <div className="diff-toolbar">
-            <div className="segmented-control" aria-label="Diff layout">
-              <button className={layout === "unified" ? "selected" : ""} onClick={() => setLayout("unified")}>Unified</button>
-              <button className={layout === "split" ? "selected" : ""} onClick={() => setLayout("split")}>Split</button>
+  const controls = (receipt: PatchReview, index: number) => {
+    const line = findPatchLine(review, receipt.findings[index]);
+    return <FindingControls receipt={receipt} index={index} rework={rework} locate={line ? () => {
+      openDiff();
+      setPosition({ path: line.path, hunk: line.hunk, focus: { receipt, index, line } });
+    } : undefined} />;
+  };
+
+  return <DeliveryReviewFeedback artifact={artifact} actions={controls}>{(receipt) => {
+    const active = focus && focus.receipt === receipt ? focus.line : undefined;
+    const annotations = receipt?.findings.flatMap((finding, index) => {
+      const line = findPatchLine(review, finding);
+      return line?.path === selected.path ? [{ side: line.side, lineNumber: line.line, metadata: index }] : [];
+    });
+    return versionBody(comparing, <div className={`patch-surface patch-tab-${tab}`}>
+      <ArtifactProvenance artifact={artifact} />
+      <div className="patch-summary">
+        <span>{review.files.length} files</span><span className="stat-add">+{review.additions}</span><span className="stat-del">-{review.deletions}</span>
+        <span>{review.hunkCount} hunks</span>
+      </div>
+      <div className="patch-review-grid">
+        <aside className="file-tree-pane">
+          <PierreFileTree model={tree} aria-label="Changed files" />
+        </aside>
+        <section aria-label="Patch diff" className="diff-pane">
+          {tab === "files" ? <FileInventory review={review} selectedPath={selected.path} onSelect={selectFile} /> : <>
+            <div className="diff-toolbar">
+              <div className="segmented-control" aria-label="Diff layout">
+                <button className={layout === "unified" ? "selected" : ""} onClick={() => setLayout("unified")}>Unified</button>
+                <button className={layout === "split" ? "selected" : ""} onClick={() => setLayout("split")}>Split</button>
+              </div>
+              <button className={`icon-button ${wrap ? "selected" : ""}`} onClick={() => setWrap((value) => !value)} title="Toggle line wrapping" aria-label="Toggle line wrapping"><WrapText size={16} /></button>
+              <div className="hunk-nav">
+                <button className="icon-button" disabled={hunkIndex === 0} onClick={() => selectHunk(hunkIndex - 1)} title="Previous hunk" aria-label="Previous hunk"><ChevronLeft size={15} /></button>
+                <span>Hunk {selected.diff.hunks.length ? hunkIndex + 1 : 0}/{selected.diff.hunks.length}</span>
+                <button className="icon-button" disabled={hunkIndex >= selected.diff.hunks.length - 1} onClick={() => selectHunk(hunkIndex + 1)} title="Next hunk" aria-label="Next hunk"><ChevronRight size={15} /></button>
+              </div>
             </div>
-            <button className={`icon-button ${wrap ? "selected" : ""}`} onClick={() => setWrap((value) => !value)} title="Toggle line wrapping" aria-label="Toggle line wrapping"><WrapText size={16} /></button>
-            <div className="hunk-nav">
-              <button className="icon-button" disabled={hunkIndex === 0} onClick={() => setHunkIndex((value) => Math.max(0, value - 1))} title="Previous hunk" aria-label="Previous hunk"><ChevronLeft size={15} /></button>
-              <span>Hunk {selected.diff.hunks.length ? hunkIndex + 1 : 0}/{selected.diff.hunks.length}</span>
-              <button className="icon-button" disabled={hunkIndex >= selected.diff.hunks.length - 1} onClick={() => setHunkIndex((value) => Math.min(selected.diff.hunks.length - 1, value + 1))} title="Next hunk" aria-label="Next hunk"><ChevronRight size={15} /></button>
-            </div>
-          </div>
-          <FileDiff
-            key={`${selected.id}-${layout}-${wrap}-${resolvedTheme}`}
-            fileDiff={selected.diff}
-            disableWorkerPool
-            selectedLines={selectedLines}
-            options={{
-              diffStyle: layout,
-              overflow: wrap ? "wrap" : "scroll",
-              hunkSeparators: "line-info",
-              lineDiffType: "word",
-              themeType: resolvedTheme,
-              stickyHeader: true,
-            }}
-          />
-        </>}
-      </section>
-    </div>
-  </div>;
+            <FileDiff
+              key={`${selected.id}-${layout}-${wrap}-${resolvedTheme}`}
+              fileDiff={selected.diff}
+              disableWorkerPool
+              selectedLines={active ? { start: active.line, end: active.line, side: active.side } : selectedLines}
+              lineAnnotations={annotations}
+              renderAnnotation={({ metadata }) => receipt && <FindingNote receipt={receipt} index={metadata}
+                focus={focus} rework={rework} />}
+              options={{
+                diffStyle: layout,
+                overflow: wrap ? "wrap" : "scroll",
+                hunkSeparators: "line-info",
+                lineDiffType: "word",
+                themeType: resolvedTheme,
+                stickyHeader: true,
+              }}
+            />
+          </>}
+        </section>
+      </div>
+    </div>);
+  }}</DeliveryReviewFeedback>;
 }
 
 function FileInventory({ review, selectedPath, onSelect }: { review: PatchReviewModel; selectedPath: string; onSelect: (path: string) => void }) {

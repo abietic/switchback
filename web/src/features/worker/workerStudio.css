@@ -297,3 +297,22 @@
 
 .timeline-rework-target > div { min-width: 0; overflow-wrap: anywhere; }
 .timeline-rework-target .timeline-artifact-link { display: block; max-width: 100%; overflow-wrap: anywhere; }
+
+.finding-controls, .finding-note > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.finding-action { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; min-height: 29px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--primary); font-size: 12px; font-weight: 550; }
+.finding-action:hover { background: var(--tint); }
+.finding-unmapped { color: var(--muted-foreground); }
+.finding-note { padding: 8px 12px; border-left: 3px solid var(--status-waiting); background: var(--surface-subtle); color: var(--foreground); font: 12px/1.55 system-ui, sans-serif; overflow-wrap: anywhere; white-space: normal; }
+.finding-note[data-active="true"] { background: var(--tint); border-color: var(--primary); }
+.finding-note:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.finding-note strong { color: var(--status-waiting); }
+.finding-note button { margin-left: auto; }
+.finding-note p { margin: 4px 0 0; white-space: pre-wrap; }
+.studio-decision .rework-target:has(.finding-quote) { align-items: flex-start; max-height: 134px; }
+.finding-quote { flex: 1; min-width: 0; color: var(--foreground); white-space: pre-wrap; }
+.finding-quote summary { display: flex; align-items: center; gap: 7px; min-height: 26px; color: var(--primary); cursor: pointer; }
+.finding-quote summary::before { content: "▸"; }
+.finding-quote details[open] summary::before { content: "▾"; }
+.finding-quote summary bdi { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; unicode-bidi: isolate; }
+.finding-quote summary :is(span, strong) { flex: none; }
+.finding-quote details div { color: var(--muted-foreground); }
