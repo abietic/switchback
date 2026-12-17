@@ -90,8 +90,18 @@ configuration is present. Use an operator-approved Argus build that provides
 ```
 
 The Backend reconciles committed `TaskStageDelivered.v1` events for current
-manual deliveries in that Workspace. Each job binds its revision, WorkerRun,
-complete report and approved profile digest before launching the reviewer. The
+manual deliveries in that Workspace. A Task created from a pinned repository
+snapshot carries a `git-<commit>` Workspace revision (40 or 64 lowercase hex
+digits). Its accompanying summary is excluded from automatic domain report
+review, even if that turn generated no patch. The Backend checks the stored
+Task revision identity when queuing work, opening the frozen input and
+committing a result. Earlier pending jobs for such summaries become
+`superseded` when reclaimed. Existing receipts and the explicit review API
+remain available. Regular report Tasks retain per-report review, including
+deliveries that also carry a patch.
+
+Each job binds its revision, WorkerRun, complete report and approved profile
+digest before launching the reviewer. The
 trusted subprocess receives the staged report and evidence, a fixed command,
 and a minimal environment. The Backend verifies the exact result bytes and
 records the receipt and job completion in the same transaction.
@@ -201,6 +211,29 @@ Task history or the original Argus evidence.
 Use this setup on the single-user deployment, including single-user
 subscription mode. The separate multi-user HTTPS route allowlist does
 not expose the patch review endpoint. Do not bypass that ingress.
+
+## Verify Worker timeline capture with a restricted PostgreSQL role
+
+The execution Backend checks its effective PostgreSQL access before starting
+a Worker. Each Display checkpoint updates projections and prunes both replay
+windows. Even an empty window requires DELETE on `projection_deltas` and
+`projection_command_receipts`. Task projection also reads `intent_id` and
+`conversation_id` on `assistant_creation_intent_bindings`. Resolve any
+`Worker projection access missing` error on the execution role before
+dispatch. These are incremental checks, not a complete role definition.
+Patch review and targeted rework additionally use `FOR SHARE` on
+`artifact_refs`, which requires UPDATE privilege on at least one column.
+In a disposable test database, granting column-level UPDATE on `visible_at`
+satisfies that lock without granting updates to the object key or checksum.
+
+After reloading the production Worker page, expand **对话与过程** and
+**执行详情** in each round. Confirm that the Run matches the delivery, the
+checkpoint is complete, and the command result and frozen links are present.
+For Codex ACP, a successful prompt may precede its final command result.
+The adapter waits up to 500 ms for already open command IDs and accepts only
+matching completed or failed results during that interval. Missing results
+are never inferred from the prompt outcome. These changes protect new turns.
+They do not reconstruct old `non_backfillable` turns from raw traces.
 
 ## Run automatic static patch reviews
 

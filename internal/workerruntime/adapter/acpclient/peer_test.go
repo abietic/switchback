@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type peerMessage struct {
@@ -79,6 +80,29 @@ func TestCorePeerProcess(t *testing.T) {
 		case "session/new":
 			encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"sessionId": "fixture-session"}})
 		case "session/prompt":
+			if scenario == "late-command" || scenario == "missing-command" {
+				notify := func(session string, update map[string]any) {
+					encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": session, "update": update}})
+				}
+				for _, id := range []string{"a", "b"} {
+					notify("fixture-session", map[string]any{"sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute", "title": "test", "status": "in_progress"})
+				}
+				encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{"stopReason": "end_turn"}})
+				if scenario == "missing-command" {
+					continue
+				}
+				time.Sleep(30 * time.Millisecond)
+				complete := func(session, id, status, output string) {
+					notify(session, map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": id, "status": status, "rawOutput": map[string]any{"formatted_output": output}})
+				}
+				complete("other", "a", "completed", "wrong session")
+				complete("fixture-session", "foreign", "completed", "wrong tool")
+				notify("fixture-session", map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "late message"}})
+				complete("fixture-session", "b", "failed", "exit 1")
+				complete("fixture-session", "b", "completed", "duplicate")
+				complete("fixture-session", "a", "completed", "exit 0")
+				continue
+			}
 			if scenario == "text-burst" {
 				writeTextBurst(encoder)
 			} else if scenario == "frames" {

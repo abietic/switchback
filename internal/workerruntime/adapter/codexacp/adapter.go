@@ -25,7 +25,11 @@ func newAdapter(options processOptions) (*Adapter, error) {
 	if options.command == nil || options.trace == nil || options.workspaceRoot == "" {
 		return nil, fmt.Errorf("CodexAdapter process, workspace and Trace are required")
 	}
-	client, err := acpclient.New(acpclient.Options{Command: options.command, ProcessName: "codex-acp", WorkspaceRoot: options.workspaceRoot, Trace: options.trace, Authentication: gatewayAuthentication(), IsSystemError: isCodexSystemError})
+	client, err := acpclient.New(acpclient.Options{
+		Command: options.command, ProcessName: "codex-acp", WorkspaceRoot: options.workspaceRoot,
+		Trace: options.trace, Authentication: gatewayAuthentication(), IsSystemError: isCodexSystemError,
+		DrainCommandResults: true,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("CodexAdapter workspace root is invalid")
 	}

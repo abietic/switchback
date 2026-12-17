@@ -23,19 +23,20 @@ func (store *DeliveryStore) RecordDeliveryReview(ctx context.Context, scope appl
 		return receipt, err
 	}
 	err = platformpostgres.InTransaction(ctx, store.pool, func(tx platformpostgres.Tx) error {
-		return recordDeliveryReview(ctx, tx, scope, review, payload, &receipt)
+		return recordDeliveryReview(ctx, tx, scope, review, payload, &receipt, false)
 	})
 	return receipt, err
 }
 
 func recordDeliveryReview(
 	ctx context.Context, tx platformpostgres.Tx, scope application.DeliveryReviewScope,
-	review contractsv1.DeliveryReview, payload []byte, receipt *application.DeliveryReviewReceipt,
+	review contractsv1.DeliveryReview, payload []byte, receipt *application.DeliveryReviewReceipt, automatic bool,
 ) error {
 	// Serialize against Accept and Rework, which lock the same Task row.
 	var current bool
 	err := tx.QueryRow(ctx, `
 SELECT t.status='delivered' AND t.revision=$5 AND t.current_worker_run_id IS NOT DISTINCT FROM $6::text
+   AND (NOT $9::boolean OR `+automaticReportTask+`)
    AND t.result_refs @> jsonb_build_array(jsonb_build_object('artifact_id',$7::text,'worker_run_id',$6::text,'sha256',$8::text))
    AND EXISTS (
      SELECT 1 FROM artifact_refs a WHERE a.artifact_id=$7 AND a.task_id=t.task_id
@@ -45,7 +46,7 @@ SELECT t.status='delivered' AND t.revision=$5 AND t.current_worker_run_id IS NOT
    )
 FROM tasks t WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace_id=$4
 FOR UPDATE OF t`, scope.TaskID, scope.TenantID, scope.UserID, scope.WorkspaceID,
-		review.ExpectedTaskRevision, review.WorkerRunID, review.ArtifactID, review.ArtifactSHA256).Scan(&current)
+		review.ExpectedTaskRevision, review.WorkerRunID, review.ArtifactID, review.ArtifactSHA256, automatic).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.ErrDeliveryReviewUnavailable
 	}
