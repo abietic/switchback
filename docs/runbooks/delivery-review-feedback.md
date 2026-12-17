@@ -201,3 +201,70 @@ Task history or the original Argus evidence.
 Use this setup on the single-user deployment, including single-user
 subscription mode. The separate multi-user HTTPS route allowlist does
 not expose the patch review endpoint. Do not bypass that ingress.
+
+## Run automatic static patch reviews
+
+This opt-in path uses the same read endpoint as staged observations. It never
+changes the Task or submits Accept or Rework. A human initiator decides whether
+to accept a delivery, including one with no findings.
+
+1. Apply migration `000032` and back up the Backend data root with PostgreSQL.
+2. Prepare `SWITCHBACK_REPOSITORY_SNAPSHOT` with `scripts/repository_workspace.py`.
+   Mount the clean snapshot and a trusted local Git repository containing the
+   same commit read-only. Keep the writable data root outside the snapshot.
+3. Approve an Argus build with `patch-review` and the `patch-static.v1` policy.
+   A build with only `report-review` is insufficient. Mount the binary and the
+   following JSON file read-only. Replace both placeholders with independently
+   approved lowercase SHA-256 values. Use absolute paths inside the Backend.
+
+```json
+{
+  "executable": "/opt/reviewer/argus",
+  "executable_sha256": "<approved binary digest>",
+  "repository": "/opt/reviewer/base.git",
+  "policy_sha256": "<approved static policy digest>",
+  "allowed_paths": ["src/names.py", "tests/test_names.py"]
+}
+```
+
+4. On the single-user Backend, set `SWITCHBACK_ARGUS_PATCH_REVIEW_CONFIG`
+   to the JSON file's absolute path. Leave `SWITCHBACK_ARGUS_PATCH_REVIEW_DIR`
+   unset. Restart the Backend. The static reviewer needs local Git, including
+   `/usr/bin/git`, and no model credentials.
+
+The reconciler picks up current manual deliveries with a matching
+`TaskStageDelivered.v1`, baseline and exactly one frozen patch. It verifies the
+bytes, replays the patch on a private copy, checks exact paths and computes the
+post-apply digest without executing project code. For a follow-up, target the
+reviewed patch in Rework and deliver a complete patch against the same base.
+An unbound predecessor or a missing prior receipt cannot start a new chain.
+
+Inspect `argus_patch_review_jobs` by Task and delivery revision. A running
+lease expires after 65 seconds. A restart reuses the same request and durable
+Argus result. Preserve `$SWITCHBACK_DATA_ROOT/argus-patch-review/`, including
+the store identity. A different binary, policy, scope or replacement store
+cannot take over existing jobs. Restore the original inputs to resume them.
+Transient failures back off and stop on the fifth failed attempt. Integrity
+failures stop immediately. Stale deliveries become `superseded`. Only
+`recorded` entries appear in the API, including prior reviewed revisions.
+Before rolling back, unset the flag, restart and archive the table and store.
+The down migration drops the jobs and receipts.
+
+### Reproduce a crash and targeted Rework offline
+
+Run as a non-root user with Go and cached modules, Python 3, Git and PostgreSQL
+17 tools (`initdb`, `pg_ctl`) on PATH. Supply approved values for this host.
+
+```sh
+python3 -I -B test/acceptance/repositorycoding/patch_review.py \
+  --argus "$ARGUS" --executable-sha256 "$ARGUS_SHA256" \
+  --policy-sha256 "$PATCH_STATIC_POLICY_SHA256"
+```
+
+The script creates a local Git fixture and a private Unix-socket database,
+builds the Backend, and submits two frozen deliveries through the delivery
+service. It kills the Backend after Argus persists its first result, verifies
+recovery after lease expiry, repeats one targeted HTTP Rework with the same
+key, rejects the late receipt, and reads both reviews. It leaves the Task
+at manual `delivered` before disposing of the fixture. No Worker or model
+provider is needed.

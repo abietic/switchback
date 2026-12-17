@@ -77,10 +77,14 @@ func newArgusReviewRunner(configuration Config, pool *pgxpool.Pool, objects *art
 }
 
 func (runner *argusReviewRunner) Run(ctx context.Context) {
+	runReviewLoop(ctx, runner.runOnce)
+}
+
+func runReviewLoop(ctx context.Context, once func(context.Context) error) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		if err := runner.runOnce(ctx); err != nil && ctx.Err() == nil {
+		if err := once(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("local Argus review job could not advance", "error", err)
 		}
 		select {
@@ -101,7 +105,10 @@ func (runner *argusReviewRunner) runOnce(ctx context.Context) error {
 	}
 	attempt, cancel := context.WithTimeout(ctx, argusReviewTimeout)
 	defer cancel()
-	err = runner.review(attempt, job)
+	return finishReviewAttempt(ctx, job, runner.review(attempt, job), runner.store.ReleaseArgusReview)
+}
+
+func finishReviewAttempt(ctx context.Context, job taskapp.ArgusReviewJob, err error, release func(context.Context, taskapp.ArgusReviewJob, string, bool) error) error {
 	if err == nil || ctx.Err() != nil || errors.Is(err, taskpostgres.ErrArgusReviewLeaseLost) {
 		return nil
 	}
@@ -114,7 +121,7 @@ func (runner *argusReviewRunner) runOnce(ctx context.Context) error {
 	case errors.Is(err, errArgusReviewIntegrity):
 		code, terminal = "review_integrity_failed", true
 	}
-	if err = runner.store.ReleaseArgusReview(ctx, job, code, terminal); errors.Is(err, taskpostgres.ErrArgusReviewLeaseLost) {
+	if err = release(ctx, job, code, terminal); errors.Is(err, taskpostgres.ErrArgusReviewLeaseLost) {
 		return nil
 	}
 	return err
@@ -353,10 +360,15 @@ func validateArgusResult(raw []byte, request argusReviewRequest, requestSHA256 s
 type boundedArgusStdout struct {
 	buffer   bytes.Buffer
 	overflow bool
+	limit    int
 }
 
 func (stdout *boundedArgusStdout) Write(value []byte) (int, error) {
-	if len(value) > argusReviewMaxOutput-stdout.buffer.Len() {
+	limit := stdout.limit
+	if limit == 0 {
+		limit = argusReviewMaxOutput
+	}
+	if len(value) > limit-stdout.buffer.Len() {
 		stdout.overflow = true
 		return 0, errArgusReviewIntegrity
 	}

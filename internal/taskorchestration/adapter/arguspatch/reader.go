@@ -22,6 +22,7 @@ import (
 type Reader struct {
 	Directory string
 	Targets   app.PatchReviewTargets
+	Receipts  app.PatchReviewReceipts
 }
 
 var (
@@ -91,12 +92,7 @@ func (reader Reader) ReadPatchReview(ctx context.Context, scope app.DeliveryRevi
 	if err != nil {
 		return empty, err
 	}
-	root, err := os.OpenRoot(reader.Directory)
-	if err != nil {
-		return empty, err
-	}
-	defer root.Close()
-	review, err := load(root, target)
+	review, err := reader.read(ctx, scope, target)
 	if err != nil {
 		return empty, err
 	}
@@ -110,7 +106,7 @@ func (reader Reader) ReadPatchReview(ctx context.Context, scope app.DeliveryRevi
 			previous.BaseSourceSHA256 != target.BaseSourceSHA256 {
 			return empty, invalid
 		}
-		prior, err := load(root, previous)
+		prior, err := reader.read(ctx, scope, previous)
 		if err != nil {
 			return empty, err
 		}
@@ -120,6 +116,22 @@ func (reader Reader) ReadPatchReview(ctx context.Context, scope app.DeliveryRevi
 		}
 	}
 	return review, nil
+}
+
+func (reader Reader) read(ctx context.Context, scope app.DeliveryReviewScope, target app.PatchReviewTarget) (app.PatchReview, error) {
+	if reader.Receipts != nil {
+		raw, err := reader.Receipts.PatchReceipt(ctx, scope, target)
+		if err != nil {
+			return app.PatchReview{}, err
+		}
+		return decodeReceipt(raw, target)
+	}
+	root, err := os.OpenRoot(reader.Directory)
+	if err != nil {
+		return app.PatchReview{}, err
+	}
+	defer root.Close()
+	return load(root, target)
 }
 
 func load(root *os.Root, target app.PatchReviewTarget) (app.PatchReview, error) {
@@ -146,6 +158,11 @@ func load(root *os.Root, target app.PatchReviewTarget) (app.PatchReview, error) 
 	if err != nil || len(raw) > limit {
 		return empty, invalid
 	}
+	return decodeReceipt(raw, target)
+}
+
+func decodeReceipt(raw []byte, target app.PatchReviewTarget) (app.PatchReview, error) {
+	var empty app.PatchReview
 	var e envelope
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()

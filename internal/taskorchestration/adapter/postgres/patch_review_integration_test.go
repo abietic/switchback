@@ -8,16 +8,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	taskpg "github.com/abietic/switchback/internal/taskorchestration/adapter/postgres"
 	app "github.com/abietic/switchback/internal/taskorchestration/application"
 	"github.com/abietic/switchback/internal/testsupport/postgrestest"
 )
 
-func TestPatchReviewTargetUsesDeliveredRevisionAndPrivateFrozenArtifact(t *testing.T) {
+func seedFrozenPatch(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
 	ctx := t.Context()
-	pool := postgrestest.Open(t)
 	seedContinuationTask(t, ctx, pool, time.Now().UTC())
-	store := taskpg.NewDeliveryStore(pool)
 	_, err := pool.Exec(ctx, `
  UPDATE tasks SET status='completed',revision=4,workspace_revision_id='git-'||repeat('a',40);
  INSERT INTO task_transitions (transition_id,task_id,idempotency_key,expected_revision,result_revision,
@@ -41,6 +42,88 @@ func TestPatchReviewTargetUsesDeliveredRevisionAndPrivateFrozenArtifact(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestPatchJobFencesLateReceipt(t *testing.T) {
+	ctx := t.Context()
+	pool := postgrestest.Open(t)
+	seedFrozenPatch(t, pool)
+	store := taskpg.NewDeliveryStore(pool)
+	scope := app.DeliveryReviewScope{Actor: exactContinuationCommand().Actor, WorkspaceID: "workspace-local", TaskID: "task-1"}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE tasks SET revision=3,status='delivered',result_refs=(SELECT jsonb_agg(artifact_ref) FROM artifact_refs)")
+	profile := strings.Repeat("d", 64)
+	enqueue := func() {
+		t.Helper()
+		if err := store.QueuePatchReviews(ctx, scope, profile, strings.Repeat("a", 40), strings.Repeat("c", 64)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(want bool) app.ArgusReviewJob {
+		t.Helper()
+		job, ok, err := store.ClaimPatchReview(ctx, scope, profile, time.Minute)
+		if err != nil || ok != want {
+			t.Fatalf("claim=%t want=%t err=%v", ok, want, err)
+		}
+		return job
+	}
+	enqueue()
+	claim(false)
+	seedPriorDeliveryEvent(t, ctx, pool, time.Now().UTC())
+	enqueue()
+	first := claim(true)
+	enqueue()
+	claim(false)
+	input, err := store.PatchInput(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := input.Target
+	receipt := app.VerifiedPatchReview{Review: app.PatchReview{TaskID: target.TaskID, TaskRevision: target.TaskRevision, WorkerRunID: target.WorkerRunID, ArtifactID: target.ArtifactID, ArtifactSHA256: target.ArtifactSHA256, BaseCommit: target.BaseCommit, Profile: "patch-static.v1", ReviewID: "patch-fixture"}, Envelope: []byte("uncommitted")}
+	exec("UPDATE argus_patch_review_jobs SET lease_until=clock_timestamp()-interval '1 second'")
+	second := claim(true)
+	if second.Attempt != 2 {
+		t.Fatal("missing lease takeover")
+	}
+	if err := store.FinishPatchReview(ctx, first, input, receipt); !errors.Is(err, app.ErrDeliveryReviewStale) {
+		t.Fatalf("expired owner: %v", err)
+	}
+	if err := store.ReleasePatchReview(ctx, first, "stale_target", true); !errors.Is(err, taskpg.ErrArgusReviewLeaseLost) {
+		t.Fatalf("old claimant changed current lease: %v", err)
+	}
+	if _, err := store.PatchInput(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	_, err = (app.TaskActionService{Store: taskpg.NewStore(pool), IDs: &actionIDs{}, Now: time.Now}).Rework(ctx, app.ReworkTaskCommand{
+		Actor: scope.Actor, WorkspaceID: scope.WorkspaceID, TaskID: scope.TaskID, ExpectedTaskRevision: 3, Message: "Add coverage.", TargetArtifactID: "patch-1", IdempotencyKey: "stale-review-rework"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishPatchReview(ctx, second, input, receipt); !errors.Is(err, app.ErrDeliveryReviewStale) {
+		t.Fatalf("late after rework: %v", err)
+	}
+	if err := store.ReleasePatchReview(ctx, second, "stale_target", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PatchReceipt(ctx, scope, target); !errors.Is(err, app.ErrDeliveryReviewUnavailable) {
+		t.Fatalf("late review became visible: %v", err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM argus_patch_review_jobs WHERE status='superseded' AND receipt IS NULL AND review_id IS NULL").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("superseded=%d err=%v", count, err)
+	}
+}
+
+func TestPatchReviewTargetUsesDeliveredRevisionAndPrivateFrozenArtifact(t *testing.T) {
+	ctx := t.Context()
+	pool := postgrestest.Open(t)
+	seedFrozenPatch(t, pool)
+	store := taskpg.NewDeliveryStore(pool)
 	scope := app.DeliveryReviewScope{Actor: app.Actor{TenantID: "tenant-local", UserID: "user-local"}, WorkspaceID: "workspace-local", TaskID: "task-1"}
 	got, err := store.PatchReviewTarget(ctx, scope, "patch-1")
 	if err != nil || got.TaskRevision != 3 || got.WorkerRunID != "run-1" || got.BaseCommit != strings.Repeat("a", 40) ||
