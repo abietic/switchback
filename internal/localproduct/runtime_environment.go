@@ -676,6 +676,12 @@ func copyWorkspaceSource(sourceRoot, destinationRoot string, chown func(string, 
 }
 
 func workspaceSourceDigest(sourceRoot string) (string, error) {
+	return sourceTreeDigest(sourceRoot, nil)
+}
+
+// Repository replay uses Git executable modes regardless of the service umask.
+// A non-nil scope excludes the exact authorized files from the comparison.
+func sourceTreeDigest(sourceRoot string, excluded map[string]bool) (string, error) {
 	if err := absolutePath("Workspace source root", sourceRoot); err != nil {
 		return "", err
 	}
@@ -707,6 +713,17 @@ func workspaceSourceDigest(sourceRoot string) (string, error) {
 		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("Workspace source contains unsupported file type")
 		}
+		mode := info.Mode().Perm()
+		if excluded != nil {
+			if excluded[filepath.ToSlash(relative)] {
+				return nil
+			}
+			if mode&0o100 != 0 {
+				mode = 0o755
+			} else {
+				mode = 0o644
+			}
+		}
 		file, err := os.Open(path)
 		if err != nil {
 			return fmt.Errorf("open Workspace source file")
@@ -718,7 +735,7 @@ func workspaceSourceDigest(sourceRoot string) (string, error) {
 			return fmt.Errorf("hash Workspace source file")
 		}
 		files = append(files, sourceFile{
-			relative: filepath.ToSlash(relative), mode: info.Mode().Perm(),
+			relative: filepath.ToSlash(relative), mode: mode,
 			digest: hex.EncodeToString(hash.Sum(nil)),
 		})
 		return nil

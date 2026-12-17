@@ -15,6 +15,22 @@ type PatchReviewTargets interface {
 	PatchReviewTarget(context.Context, DeliveryReviewScope, string) (PatchReviewTarget, error)
 }
 
+// PatchReviewReceipts only exposes committed observations. A subprocess
+// result in the private Argus store has no visibility on this read path.
+type PatchReviewReceipts interface {
+	PatchReceipt(context.Context, DeliveryReviewScope, PatchReviewTarget) ([]byte, error)
+}
+
+type PatchReviewInput struct {
+	Target                      PatchReviewTarget
+	ObjectKey, PreviousReviewID string
+}
+
+type VerifiedPatchReview struct {
+	Review   PatchReview
+	Envelope []byte
+}
+
 type PatchReviewReader interface {
 	ReadPatchReview(context.Context, DeliveryReviewScope, string) (PatchReview, error)
 }

@@ -12,8 +12,12 @@ import (
 // PatchReviewTarget binds the delivered revision using the same deliver-turn
 // key as runtime settlement. Accept and Rework both advance tasks.revision.
 func (store *DeliveryStore) PatchReviewTarget(ctx context.Context, scope application.DeliveryReviewScope, artifactID string) (application.PatchReviewTarget, error) {
+	return patchTarget(ctx, store.pool, scope, artifactID)
+}
+
+func patchTarget(ctx context.Context, db argusReviewJobWriter, scope application.DeliveryReviewScope, artifactID string) (application.PatchReviewTarget, error) {
 	var target application.PatchReviewTarget
-	err := store.pool.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 SELECT t.task_id,d.result_revision,a.worker_run_id,a.artifact_id,substr(a.object_checksum,8),
        substr(t.workspace_revision_id,5),substr(a.artifact_ref#>>'{source_checkpoint_ref,digest}',8),
        COALESCE(w.previous_worker_run_id,''),COALESCE(u.content#>>'{rework_target,artifact_id}',''),

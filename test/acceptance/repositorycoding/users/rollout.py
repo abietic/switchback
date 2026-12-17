@@ -27,7 +27,9 @@ class RolloutRun(UsersRun):
         self.backend_image = self.previous = prev
 
     def stage_postgres_inputs(self):
-        require(super().stage_postgres_inputs() == "000031", "rollout expects schema 000031")
+        # This fixture exercises only the capacity transition, including downgrade.
+        require(super().stage_postgres_inputs() == "000032", "unexpected migration set")
+        (self.path / "migrations" / "000032_argus_patch_review_jobs.sql").unlink()
         (self.path / "migrations" / self.migration).unlink()
         return "000030"
 

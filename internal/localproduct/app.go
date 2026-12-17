@@ -38,6 +38,7 @@ type App struct {
 	runtime          *runtimeRunner
 	assistant        *assistantRunner
 	argusReview      *argusReviewRunner
+	patchReview      *patchReviewRunner
 	observability    observabilityBackgroundRunner
 	telemetry        *telemetryRunner
 	fragmentHistory  artifactapp.FragmentHistory
@@ -164,6 +165,15 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 			return nil, fmt.Errorf("compose Argus report review: %w", err)
 		}
 	}
+	if configuration.ArgusPatchReviewConfig != "" {
+		if _, err := pool.Exec(ctx, "SELECT receipt FROM argus_patch_review_jobs LIMIT 0"); err != nil {
+			return nil, fmt.Errorf("automatic patch review requires migration 000032: %w", err)
+		}
+		app.patchReview, err = newPatchReviewRunner(configuration, pool, objects)
+		if err != nil {
+			return nil, fmt.Errorf("compose Argus patch review: %w", err)
+		}
+	}
 	app.observability = activateObservability(ctx, newObservabilityRunner(configuration, pool, objects))
 	if configuration.ExecutionEnabled {
 		app.runtime, err = newRuntimeRunner(configuration, pool, objects, materializer, transientDisplay)
@@ -181,6 +191,8 @@ func actorHTTP(configuration Config, projectionStore *projectionpostgres.Store, 
 	var patches taskapp.PatchReviewReader
 	if configuration.ArgusPatchReviewDir != "" {
 		patches = arguspatch.Reader{Directory: configuration.ArgusPatchReviewDir, Targets: delivery}
+	} else if configuration.ArgusPatchReviewConfig != "" {
+		patches = arguspatch.Reader{Receipts: delivery, Targets: delivery}
 	}
 	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
 		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: actor},
@@ -249,6 +261,11 @@ func (app *App) Run(ctx context.Context) error {
 	if app.observability != nil {
 		done := make(chan struct{})
 		go func() { defer close(done); app.observability.Run(runCtx) }()
+		defer func() { cancel(); <-done }()
+	}
+	if app.patchReview != nil {
+		done := make(chan struct{})
+		go func() { defer close(done); runReviewLoop(runCtx, app.patchReview.runOnce) }()
 		defer func() { cancel(); <-done }()
 	}
 	if app.argusReview != nil {

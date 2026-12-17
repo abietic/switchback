@@ -49,6 +49,48 @@ func stage(t *testing.T, dir, name string, r result, alter func(*envelope)) stri
 	return r.ReviewID
 }
 
+func TestStaticReceiptBindsIndependentReplayAndExactRequest(t *testing.T) {
+	target := app.PatchReviewTarget{TaskID: "task", ArtifactID: "patch", WorkerRunID: "run", TaskRevision: 4, BaseCommit: strings.Repeat("a", 40), BaseSourceSHA256: strings.Repeat("b", 64), ArtifactSHA256: strings.Repeat("c", 64)}
+	input := app.PatchReviewInput{Target: target}
+	post := strings.Repeat("d", 64)
+	r := fixture(target, "")
+	req, err := StaticRequest(input, post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(req, &r.Request); err != nil {
+		t.Fatal(err)
+	}
+	r.Dimensions = []string{}
+	r.FormalRunID = ""
+	r.RequestSHA256 = sum(req)
+	r.ReviewID = "patch-" + sum([]byte(r.Request.IdempotencyKey))
+	encoded, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := append(encoded, '\n')
+	got, err := VerifyStatic(input, post, r.PolicySHA256, line)
+	if err != nil || got.Review.ResultSHA256 != sum(line) || got.Review.Assessment != "inconclusive" {
+		t.Fatalf("review=%+v err=%v", got.Review, err)
+	}
+	for _, bad := range [][]byte{encoded, append(line, '\n'), append([]byte(" "), line...)} {
+		if _, err := VerifyStatic(input, post, r.PolicySHA256, bad); err == nil {
+			t.Fatal("accepted noncanonical CLI output")
+		}
+	}
+	if _, err := VerifyStatic(input, target.BaseSourceSHA256, r.PolicySHA256, line); err == nil {
+		t.Fatal("accepted clean tree in place of post-apply digest")
+	}
+	if _, err := VerifyStatic(input, post, strings.Repeat("0", 64), line); err == nil {
+		t.Fatal("accepted policy drift")
+	}
+	input.Target.TaskRevision++
+	if _, err := VerifyStatic(input, post, r.PolicySHA256, line); err == nil {
+		t.Fatal("accepted stale receipt")
+	}
+}
+
 func TestFrozenPatchHistory(t *testing.T) {
 	a := app.PatchReviewTarget{TaskID: "task", ArtifactID: "a", WorkerRunID: "run-1", TaskRevision: 4, BaseCommit: strings.Repeat("b", 40), BaseSourceSHA256: strings.Repeat("c", 64), ArtifactSHA256: strings.Repeat("d", 64)}
 	b := a

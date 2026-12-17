@@ -42,6 +42,7 @@ type Config struct {
 	ReviewTokenSHA256        string
 	ArgusReviewConfig        string
 	ArgusPatchReviewDir      string
+	ArgusPatchReviewConfig   string
 	FirstReportEngineID      string
 	CodexSubscriptionEnabled bool
 	SubscriptionUsers        *subscription.Users
@@ -100,6 +101,7 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 		RelayTokenFile:          value(lookup, "SWITCHBACK_FIRST_REPORT_RELAY_TOKEN_FILE", ""),
 		ReviewTokenSHA256:       value(lookup, "SWITCHBACK_DELIVERY_REVIEW_TOKEN_SHA256", ""),
 		ArgusPatchReviewDir:     value(lookup, "SWITCHBACK_ARGUS_PATCH_REVIEW_DIR", ""),
+		ArgusPatchReviewConfig:  value(lookup, "SWITCHBACK_ARGUS_PATCH_REVIEW_CONFIG", ""),
 		ArgusReviewConfig:       value(lookup, "SWITCHBACK_ARGUS_REPORT_REVIEW_CONFIG", ""),
 		FirstReportEngineID:     value(lookup, "SWITCHBACK_FIRST_REPORT_ENGINE_ID", ""),
 		LangfuseBaseURL:         value(lookup, "LANGFUSE_BASE_URL", ""),
@@ -199,6 +201,14 @@ func (configuration Config) Validate() error {
 	}
 	if err := absolutePath("data root", configuration.DataRoot); err != nil {
 		return err
+	}
+	if configuration.ArgusPatchReviewConfig != "" {
+		if configuration.ArgusPatchReviewDir != "" || configuration.SubscriptionUsers != nil || configuration.repositoryDigest == "" {
+			return fmt.Errorf("automatic patch review requires a single-user repository snapshot and a single receipt source")
+		}
+		if err := absolutePath("Argus patch review config", configuration.ArgusPatchReviewConfig); err != nil {
+			return err
+		}
 	}
 	if configuration.ArgusPatchReviewDir != "" {
 		if err := absolutePath("Argus patch review directory", configuration.ArgusPatchReviewDir); err != nil {
