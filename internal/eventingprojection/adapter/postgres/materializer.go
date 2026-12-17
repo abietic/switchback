@@ -626,7 +626,7 @@ func (m Materializer) PublishDisplayCheckpoint(
 	); err != nil {
 		return err
 	}
-	data, actions, refs, _, err := m.workerDetail(
+	data, actions, refs, artifacts, err := m.workerDetail(
 		ctx, checkpoint.TenantID, checkpoint.WorkerSessionID,
 	)
 	if err != nil {
@@ -641,12 +641,25 @@ func (m Materializer) PublishDisplayCheckpoint(
 		source, projectionapp.ViewWorkerDetail, checkpoint.WorkerSessionID, data, actions, refs,
 	)
 	update.EventType = "view.stream_checkpointed.v1"
+	// A terminal checkpoint can reach the workbench before the Outbox.
+	// Publish this turn's links and their targets in the same transaction.
+	updates := []projectionapp.ViewUpdate{update}
+	for _, artifact := range artifacts {
+		if artifact.RunID != checkpoint.WorkerRunID || artifact.TurnID != checkpoint.AgentTurnID {
+			continue
+		}
+		detail, err := m.artifactUpdate(ctx, source, artifact)
+		if err != nil {
+			return err
+		}
+		updates = append(updates, detail)
+	}
 	_, err = m.Projector.Execute(ctx, projectionapp.ProjectionEvent{
 		SourceEventID:  sourceEventID,
 		SourceStreamID: "display/" + checkpoint.DisplayStreamID,
 		SourceSequence: checkpoint.CheckpointVersion,
 		ProjectedAt:    checkpoint.CheckpointedAt,
-		Updates:        []projectionapp.ViewUpdate{update},
+		Updates:        updates,
 	})
 	return err
 }
@@ -710,12 +723,10 @@ func (m Materializer) buildUpdates(ctx context.Context, event contractsv1.Integr
 		}
 		updates = append(updates, m.update(event, projectionapp.ViewWorkerDetail, sessionID, data, actions, refs))
 		for _, artifact := range artifacts {
-			artifactData, artifactActions, err := m.artifactDetail(ctx, event.TenantID, artifact)
+			update, err := m.artifactUpdate(ctx, event, artifact)
 			if err != nil {
 				return nil, err
 			}
-			update := m.update(event, projectionapp.ViewArtifactDetail, artifact.ArtifactID, artifactData, artifactActions, nil)
-			update.EventType = "view.artifact_ready.v1"
 			updates = append(updates, update)
 		}
 	}
@@ -1662,6 +1673,20 @@ func (artifact artifactRow) summary() map[string]any {
 		summary["report_key"] = artifact.ReportKey
 	}
 	return summary
+}
+
+func (m Materializer) artifactUpdate(
+	ctx context.Context,
+	event contractsv1.IntegrationEvent,
+	artifact artifactRow,
+) (projectionapp.ViewUpdate, error) {
+	data, actions, err := m.artifactDetail(ctx, event.TenantID, artifact)
+	if err != nil {
+		return projectionapp.ViewUpdate{}, err
+	}
+	update := m.update(event, projectionapp.ViewArtifactDetail, artifact.ArtifactID, data, actions, nil)
+	update.EventType = "view.artifact_ready.v1"
+	return update, nil
 }
 
 func (m Materializer) artifactDetail(

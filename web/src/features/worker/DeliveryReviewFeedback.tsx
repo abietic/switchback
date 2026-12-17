@@ -16,6 +16,14 @@ const progressText: Record<ReviewProgress, string> = {
   superseded: "这版交付已结束，Argus 未生成回执。",
 };
 
+const patchProgressText: Record<ReviewProgress, string> = {
+  queued: "这版补丁已排队，等待 Argus 评审。",
+  running: "Argus 正在评审这版补丁。",
+  retrying: "Argus 将重试这版补丁的评审。",
+  failed: "这版补丁评审失败，未生成回执。",
+  superseded: "这版补丁的评审已结束，未生成回执。",
+};
+
 function isReviewProgress(state: unknown): state is ReviewProgress {
   return typeof state === "string" && Object.hasOwn(progressText, state);
 }
@@ -72,24 +80,28 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum, patch }: {
   taskId: string; artifactId: string; runId: string; checksum: string;
 }) {
   const [attempt, setAttempt] = useState(0);
-  const [review, setReview] = useState<Receipt | PatchReview | ReviewProgress | "loading" | "empty" | "error">("loading");
+  const [review, setReview] = useState<Receipt | PatchReview | ReviewProgress | "loading" | "reconnecting" | "empty" | "error">("loading");
   useEffect(() => {
     const controller = new AbortController();
     let refresh: number | undefined;
-    void (async () => {
+    let failures = 0;
+    async function read() {
+      let transient = true;
       try {
         const response = await fetch(`/api/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/${patch ? "patch-review" : "delivery-review"}`, {
           signal: controller.signal,
           cache: "no-store",
         });
+        transient = response.status >= 500;
         if (response.status === 404) {
           const error = requireRecord(await response.json(), "Argus response");
           if (error.code !== "target_unavailable") throw new Error("Unexpected Argus response");
           if (controller.signal.aborted) return;
-          const progress = patch || error.review_status === undefined ? "empty" : readProgress(error.review_status, artifactId, runId, checksum);
+          const progress = error.review_status === undefined ? "empty" : readProgress(error.review_status, artifactId, runId, checksum);
           setReview(progress);
           if (progress === "queued" || progress === "running" || progress === "retrying") {
-            refresh = window.setTimeout(() => setAttempt((value) => value + 1), 3000);
+            failures = 0;
+            refresh = window.setTimeout(read, 3000);
           }
           return;
         }
@@ -98,9 +110,17 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum, patch }: {
         const receipt = patch ? readPatchReview(data, taskId, artifactId, runId, checksum) : readReceipt(data, artifactId, runId, checksum);
         if (!controller.signal.aborted) setReview(receipt);
       } catch {
-        if (!controller.signal.aborted) setReview("error");
+        if (controller.signal.aborted) return;
+        if (patch && transient && failures < 3) {
+          setReview("reconnecting");
+          refresh = window.setTimeout(read, 3000 * 2 ** failures);
+          failures++;
+          return;
+        }
+        setReview("error");
       }
-    })();
+    }
+    void read();
     return () => {
       controller.abort();
       window.clearTimeout(refresh);
@@ -118,10 +138,11 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum, patch }: {
       setAttempt((value) => value + 1);
     }}><RefreshCw size={14} /></button></header>
     {review === "loading" ? <p role="status">{patch ? "读取评审中…" : "Checking Argus review…"}</p> : null}
+    {review === "reconnecting" ? <p role="status">暂时无法连接，正在重试读取评审状态。</p> : null}
     {review === "empty" ? <p role="status">{patch ? "这版补丁暂无可读回执。" : "No Argus review recorded for this artifact."}</p> : null}
     {review === "error" ? <p role="alert">{patch ? "无法核验这版补丁的评审回执。" : "Unable to read the Argus review."}</p> : null}
     {isReviewProgress(review) ?
-      <p role={review === "failed" ? "alert" : "status"}>{progressText[review]}</p> : null}
+      <p role={review === "failed" ? "alert" : "status"}>{patch ? patchProgressText[review] : progressText[review]}</p> : null}
     {observation ? <PatchReviewDetails review={observation} /> : null}
     {receipt ? <>
       <p role="status">{receipt.verdict === "passed" ? "Argus review passed." : "Argus requested rework."}</p>

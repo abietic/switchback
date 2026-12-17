@@ -11,13 +11,9 @@ import (
 	app "github.com/abietic/switchback/internal/taskorchestration/application"
 )
 
-// Reconcile, without consuming or acknowledging the projection publisher's event.
-// Multiple current patches are ambiguous for a single Argus history chain.
-func (store *DeliveryStore) QueuePatchReviews(ctx context.Context, scope app.DeliveryReviewScope, profile, base, clean string) error {
-	_, err := store.pool.Exec(ctx, `
- INSERT INTO argus_patch_review_jobs
- (task_id,task_revision,delivery_event_id,worker_run_id,artifact_id,artifact_sha256,profile_sha256)
- SELECT t.task_id,t.revision,e.event_id,a.worker_run_id,a.artifact_id,substr(a.object_checksum,8),$4
+// A delivery can reach the browser before the reconciler's first tick.
+// Use exactly the same eligibility rules for this gap and for job creation.
+const eligiblePatchDelivery = `
  FROM tasks t
  JOIN outbox_events e ON e.producer_context='task-orchestration' AND e.tenant_id=t.tenant_id
   AND e.event_type='TaskStageDelivered.v1' AND e.aggregate_type='Task' AND e.aggregate_id=t.task_id
@@ -33,7 +29,14 @@ func (store *DeliveryStore) QueuePatchReviews(ctx context.Context, scope app.Del
           'worker_run_id',a.worker_run_id,'sha256',substr(a.object_checksum,8)))
   AND NOT EXISTS (SELECT FROM artifact_refs other WHERE other.worker_run_id=a.worker_run_id
           AND other.artifact_type='patch' AND other.artifact_id<>a.artifact_id)
-  AND NOT EXISTS (SELECT FROM argus_patch_review_jobs j WHERE j.task_id=t.task_id AND j.task_revision=t.revision)
+  AND NOT EXISTS (SELECT FROM argus_patch_review_jobs j WHERE j.task_id=t.task_id AND j.task_revision=t.revision)`
+
+// Reconcile without consuming the projection publisher's event.
+func (store *DeliveryStore) QueuePatchReviews(ctx context.Context, scope app.DeliveryReviewScope, profile, base, clean string) error {
+	_, err := store.pool.Exec(ctx, `
+ INSERT INTO argus_patch_review_jobs
+ (task_id,task_revision,delivery_event_id,worker_run_id,artifact_id,artifact_sha256,profile_sha256)
+ SELECT t.task_id,t.revision,e.event_id,a.worker_run_id,a.artifact_id,substr(a.object_checksum,8),$4`+eligiblePatchDelivery+`
  ORDER BY t.updated_at,t.task_id LIMIT 32 ON CONFLICT DO NOTHING`, scope.TenantID, scope.UserID, scope.WorkspaceID, profile, base, clean)
 	return err
 }
@@ -170,14 +173,42 @@ func updatePatchJob(ctx context.Context, db argusReviewJobWriter, j app.ArgusRev
 	return err
 }
 
-func (store *DeliveryStore) PatchReceipt(ctx context.Context, scope app.DeliveryReviewScope, t app.PatchReviewTarget) ([]byte, error) {
-	var raw []byte
-	err := store.pool.QueryRow(ctx, `SELECT j.receipt FROM argus_patch_review_jobs j JOIN tasks t USING(task_id)
- WHERE t.task_id=$1 AND t.tenant_id=$2 AND t.initiator_user_id=$3 AND t.workspace_id=$4
-  AND j.task_revision=$5 AND j.worker_run_id=$6 AND j.artifact_id=$7 AND j.artifact_sha256=$8
-  AND j.status='recorded'`, scope.TaskID, scope.TenantID, scope.UserID, scope.WorkspaceID, t.TaskRevision, t.WorkerRunID, t.ArtifactID, t.ArtifactSHA256).Scan(&raw)
+type PatchReviewSource struct {
+	Store                *DeliveryStore
+	Profile, Base, Clean string
+}
+
+// Read progress or the exact committed envelope in a single snapshot. Never
+// poll an inactive profile or expose a private CLI result before the commit.
+func (s PatchReviewSource) PatchReceipt(ctx context.Context, scope app.DeliveryReviewScope, target app.PatchReviewTarget) (app.PatchReviewRecord, error) {
+	var record app.PatchReviewRecord
+	var state string
+	err := s.Store.pool.QueryRow(ctx, `
+ SELECT j.receipt, CASE
+   WHEN j.status IN ('pending','running') AND (
+      t.status<>'delivered' OR t.revision<>j.task_revision OR t.current_worker_run_id IS DISTINCT FROM j.worker_run_id
+      OR NOT t.result_refs @> jsonb_build_array(jsonb_build_object(
+        'artifact_id',j.artifact_id,'worker_run_id',j.worker_run_id,'sha256',j.artifact_sha256))
+   ) THEN 'superseded'
+   WHEN j.status='pending' AND j.attempt>0 OR j.status='running' AND j.lease_until<=clock_timestamp() THEN 'retrying'
+   WHEN j.status='pending' THEN 'queued'
+   ELSE j.status END
+ FROM argus_patch_review_jobs j JOIN tasks t USING(task_id)
+ WHERE t.tenant_id=$1 AND t.initiator_user_id=$2 AND t.workspace_id=$3
+  AND (j.profile_sha256=$4 OR j.status='recorded')
+  AND t.task_id=$7 AND j.task_revision=$8 AND j.worker_run_id=$9 AND j.artifact_id=$10 AND j.artifact_sha256=$11
+ UNION ALL
+ SELECT NULL::bytea,'queued'`+eligiblePatchDelivery+`
+  AND t.task_id=$7 AND t.revision=$8 AND a.worker_run_id=$9 AND a.artifact_id=$10 AND substr(a.object_checksum,8)=$11`,
+		scope.TenantID, scope.UserID, scope.WorkspaceID, s.Profile, s.Base, s.Clean,
+		scope.TaskID, target.TaskRevision, target.WorkerRunID, target.ArtifactID, target.ArtifactSHA256).Scan(&record.Envelope, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, app.ErrDeliveryReviewUnavailable
+		return record, app.ErrDeliveryReviewUnavailable
 	}
-	return raw, err
+	if err == nil && state != "recorded" {
+		record.Progress = &app.ArtifactReviewProgress{
+			State: state, ArtifactID: target.ArtifactID, WorkerRunID: target.WorkerRunID, ArtifactSHA256: target.ArtifactSHA256,
+		}
+	}
+	return record, err
 }
