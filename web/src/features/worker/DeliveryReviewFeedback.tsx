@@ -1,5 +1,5 @@
-import { PatchReviewDetails, readPatchReview, type PatchReview } from "./PatchReview";
-import { useEffect, useState } from "react";
+import { PatchReviewDetails, readPatchReview, type FindingActions, type PatchReview } from "./PatchReview";
+import { useEffect, useState, type ReactNode } from "react";
 import { RefreshCw, ScanSearch, BadgeCheck, ShieldAlert, ShieldCheck } from "lucide-react";
 import { requireArray, requireRecord, type ArtifactSummary } from "../../api/contracts";
 import { isCanonicalIdentity, isPositiveSafeInteger } from "../../api/contractPrimitives";
@@ -67,15 +67,20 @@ function readProgress(value: unknown, artifactId: string, runId: string, checksu
   return progress.state;
 }
 
-export function DeliveryReviewFeedback({ artifact }: { artifact?: FrozenArtifact }) {
-  if (!artifact?.task_id) return null;
+type ReviewSlots = {
+  actions?: FindingActions;
+  children?: (review?: PatchReview) => ReactNode;
+};
+
+export function DeliveryReviewFeedback({ artifact, ...slots }: ReviewSlots & { artifact?: FrozenArtifact }) {
+  if (!artifact?.task_id) return slots.children?.();
   const { task_id: taskId, artifact_id: artifactId, worker_run_id: runId, checksum } = artifact;
   const patch = artifact.type === "patch";
-  return <FrozenReceipt patch={patch} key={JSON.stringify([taskId, artifactId, runId, checksum, patch])}
+  return <FrozenReceipt {...slots} patch={patch} key={JSON.stringify([taskId, artifactId, runId, checksum, patch])}
     taskId={taskId} artifactId={artifactId} runId={runId} checksum={checksum} />;
 }
 
-function FrozenReceipt({ taskId, artifactId, runId, checksum, patch }: {
+function FrozenReceipt({ taskId, artifactId, runId, checksum, patch, actions, children }: ReviewSlots & {
   patch: boolean;
   taskId: string; artifactId: string; runId: string; checksum: string;
 }) {
@@ -129,7 +134,7 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum, patch }: {
 
   const receipt = typeof review === "object" && "verdict" in review ? review : undefined;
   const observation = typeof review === "object" && "assessment" in review ? review : undefined;
-  return <section className="studio-review" data-verdict={typeof review === "string" ? review : receipt?.verdict ?? observation?.assessment} aria-label="Argus 审核">
+  return <><section className="studio-review" data-verdict={typeof review === "string" ? review : receipt?.verdict ?? observation?.assessment} aria-label="Argus 审核">
     <header><div>
       {patch ? <ScanSearch size={18} /> : receipt?.verdict === "rework_required" || review === "failed" ? <ShieldAlert size={18} /> : receipt ? <BadgeCheck size={18} /> : <ShieldCheck size={18} />}
       <strong>{patch ? "Argus 代码评审" : "Argus 独立审核"}</strong>
@@ -143,12 +148,12 @@ function FrozenReceipt({ taskId, artifactId, runId, checksum, patch }: {
     {review === "error" ? <p role="alert">{patch ? "无法核验这版补丁的评审回执。" : "Unable to read the Argus review."}</p> : null}
     {isReviewProgress(review) ?
       <p role={review === "failed" ? "alert" : "status"}>{patch ? patchProgressText[review] : progressText[review]}</p> : null}
-    {observation ? <PatchReviewDetails review={observation} /> : null}
+    {observation ? <PatchReviewDetails review={observation} actions={actions} /> : null}
     {receipt ? <>
       <p role="status">{receipt.verdict === "passed" ? "Argus review passed." : "Argus requested rework."}</p>
       {receipt.findings.length ? <ul>
         {receipt.findings.map((finding, index) => <li key={`${finding.code}:${index}`}><code>{finding.code}</code><span>{finding.summary}</span></li>)}
       </ul> : null}
     </> : null}
-  </section>;
+  </section>{children?.(observation)}</>;
 }

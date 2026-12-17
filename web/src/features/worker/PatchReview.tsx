@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { requireArray, requireRecord } from "../../api/contracts";
 import { isCanonicalIdentity, isNonNegativeSafeInteger, isPositiveSafeInteger } from "../../api/contractPrimitives";
 
@@ -37,7 +38,16 @@ export function readPatchReview(value: unknown, task: string, artifact: string, 
 
 export type PatchReview = ReturnType<typeof readPatchReview>;
 
-export function PatchReviewDetails({ review }: { review: PatchReview }) {
+export type PatchFinding = PatchReview["findings"][number];
+export type FindingTarget = { reviewID: string; revision: number; finding: PatchFinding };
+export type FindingActions = (review: PatchReview, index: number) => ReactNode;
+
+export function findingLocation(finding: PatchFinding) {
+  return finding.side === "file" ? `${finding.path} · 文件` :
+    `${finding.path}:${finding.line} · ${finding.side === "old" ? "旧行" : "新行"}`;
+}
+
+export function PatchReviewDetails({ review, actions }: { review: PatchReview; actions?: FindingActions }) {
   const partial = review.assessment === "inconclusive";
   const count = review.findings.length;
   const facts = [
@@ -56,9 +66,10 @@ export function PatchReviewDetails({ review }: { review: PatchReview }) {
       {count > 0 ? <ul>{review.findings.map((finding, i) =>
         <li key={i}>
           <div><strong>{finding.severity}</strong>
-            <code>{finding.path}{finding.side === "file" ? " · 文件" : `:${finding.line} · ${finding.side === "old" ? "旧行" : "新行"}`}</code>
+            <code>{findingLocation(finding)}</code>
           </div>
           <span>{finding.summary}</span>
+          {actions?.(review, i)}
         </li>)}</ul> : null}
       <details>
         <summary>{review.previous ? "复审回执" : "评审回执"} · {review.digest.slice(0, 12)}</summary>

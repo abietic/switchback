@@ -1,4 +1,5 @@
 import { parsePatchFiles, type FileDiffMetadata } from "@pierre/diffs";
+import type { PatchFinding } from "../PatchReview";
 
 export type PatchFileStatus = "modified" | "added" | "deleted" | "renamed";
 
@@ -35,11 +36,13 @@ export function parsePatchReview(content: string): PatchReviewModel {
 }
 
 function toPatchReviewFile(diff: FileDiffMetadata): PatchReviewFile {
-  const path = canonicalPath(diff.name);
+  // Pierre has already stripped Git's a/ and b/ prefixes. An actual top-level
+  // directory named a or b is part of the review identity.
+  const path = diff.name;
   return {
     id: `${statusFor(diff.type)}:${path}`,
     path,
-    previousPath: diff.prevName ? canonicalPath(diff.prevName) : undefined,
+    previousPath: diff.prevName,
     status: statusFor(diff.type),
     additions: diff.hunks.reduce((total, hunk) => total + hunk.additionLines, 0),
     deletions: diff.hunks.reduce((total, hunk) => total + hunk.deletionLines, 0),
@@ -48,8 +51,32 @@ function toPatchReviewFile(diff: FileDiffMetadata): PatchReviewFile {
   };
 }
 
-function canonicalPath(value: string): string {
-  return value.replace(/\\/g, "/").replace(/^([ab])\//, "").replace(/^\/+/, "");
+export type FindingAnchor = {
+  path: string;
+  hunk: number;
+  side: "deletions" | "additions";
+  line: number;
+};
+
+// Never infer a nearby line or match a basename. File-level observations
+// have no line to highlight, even when a reviewer supplies a line hint.
+export function findPatchLine(review: PatchReviewModel, finding: PatchFinding): FindingAnchor | undefined {
+  if (finding.side === "file") return;
+  const old = finding.side === "old";
+  const files = review.files.filter((file) =>
+    (old ? file.previousPath ?? file.path : file.path) === finding.path);
+  if (files.length !== 1) return;
+  const [file] = files;
+  if (review.files.some((other) => other !== file && other.path === file.path)) return;
+  let anchor: FindingAnchor | undefined;
+  for (const [index, hunk] of file.diff.hunks.entries()) {
+    const start = old ? hunk.deletionStart : hunk.additionStart;
+    const count = old ? hunk.deletionCount : hunk.additionCount;
+    if (finding.line < start || finding.line >= start + count) continue;
+    if (anchor) return;
+    anchor = { path: file.path, hunk: index, side: old ? "deletions" : "additions", line: finding.line };
+  }
+  return anchor;
 }
 
 function statusFor(type: FileDiffMetadata["type"]): PatchFileStatus {
