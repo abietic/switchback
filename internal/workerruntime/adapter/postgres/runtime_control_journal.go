@@ -640,6 +640,11 @@ func (journal *RuntimeControlJournal) applyRuntimeControlEventTx(
 		settlementPlan.BackendDeadline == nil {
 		return application.ErrRuntimeControlStaleOwner
 	}
+	// Apply the same timestamp to the effect, inbox, channel and settlement
+	// only after checking the original lease and terminal authority.
+	if settlementPlan.Terminal {
+		record.AppliedAt = settlementWriteTime(settlementPlan.Settlement, record.AppliedAt)
+	}
 	if err := journal.reconcileRuntimeControlEventEffectTx(
 		ctx,
 		tx,

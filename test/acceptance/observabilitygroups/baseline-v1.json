@@ -884,6 +884,10 @@
       "sha256": "7f02bdfd514a0d68752025bfb0e79e9c3697f6c760f6eaeff0d75f47a4c0d7b8"
     },
     {
+      "id": "internal/localproduct/TestRecoveredSettlementDisplay",
+      "sha256": "0ad250129951d321590123da55b762bb044e9672521082df817a1e511f85502a"
+    },
+    {
       "id": "internal/localproduct/TestRepositoryDeliverySkipsAutomaticReportReview",
       "sha256": "cea015c23f1ff1cc32c671cab704ccbcc54c3b7f7918e0f6a619586281626252"
     },
@@ -2473,6 +2477,7 @@
         "internal/localproduct/TestProductCompositionProcessesAssistantRunThroughLiteLLMAndFrontier",
         "internal/localproduct/TestProductCompositionServesGatewayAndLiveFrontierViews",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
+        "internal/localproduct/TestRecoveredSettlementDisplay",
         "internal/localproduct/TestRepositoryDeliverySkipsAutomaticReportReview",
         "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestRequireSchemaRequiresDurableWorkerTurnSettlement",

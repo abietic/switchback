@@ -127,6 +127,7 @@ func (repository *TurnSettlementRepository) CommitTurnSettlementDomain(
 			if proof != nil {
 				return application.ErrTurnSettlementCheckpointConflict
 			}
+			record.CommittedAt = settlementWriteTime(current, record.CommittedAt)
 			resident, err := completeTurnSettlementDomainStageTx(
 				ctx,
 				tx,

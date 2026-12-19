@@ -183,6 +183,74 @@ func (stream *ACPDisplayStream) Terminate(stopReason string, at time.Time) (Disp
 	})
 }
 
+// AppendTerminalArtifacts extends only the durable terminal snapshot. It never
+// resumes ACP input or synthesizes a missing terminal event.
+func (stream *ACPDisplayStream) AppendTerminalArtifacts(
+	base DisplayCheckpoint, artifacts []DisplayArtifact, at time.Time,
+) (DisplayCheckpoint, error) {
+	id := stream.identity
+	var cursor struct {
+		AgentSessionID    string `json:"agent_session_id"`
+		RuntimeGeneration uint64 `json:"runtime_generation"`
+	}
+	if err := ValidateDisplayCheckpoint(base); err != nil {
+		return DisplayCheckpoint{}, err
+	}
+	if base.DisplayStreamID != stream.displayStreamID || base.TenantID != id.TenantID || base.UserID != id.UserID ||
+		base.WorkspaceID != id.WorkspaceID || base.WorkerSessionID != id.WorkerSessionID ||
+		base.WorkerRunID != id.WorkerRunID || base.AgentTurnID != id.AgentTurnID ||
+		json.Unmarshal(base.TraceCursorRef, &cursor) != nil || cursor.AgentSessionID != id.AgentSessionID ||
+		cursor.RuntimeGeneration != id.RuntimeGeneration {
+		return DisplayCheckpoint{}, ErrDisplayCheckpointConflict
+	}
+	switch base.Status {
+	case "completed", "failed", "cancelled", "timed_out":
+	default:
+		return DisplayCheckpoint{}, ErrDisplayCheckpointConflict
+	}
+	// Re-use live part generation without mutating the original snapshot or
+	// reopening the stream. Only the parts, version and timestamp may change.
+	prior := make(map[string]DisplayPart, len(base.Parts))
+	for _, part := range base.Parts {
+		prior[part.PartID] = part
+	}
+	missing := make([]DisplayArtifact, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		partID := stableDisplayID("part-artifact", base.DisplayStreamID, artifact.ArtifactID)
+		part, found := prior[partID]
+		if !found {
+			missing = append(missing, artifact)
+			continue
+		}
+		var link struct {
+			ArtifactID string `json:"artifact_id"`
+			Type       string `json:"type"`
+			Href       string `json:"href"`
+		}
+		if part.PartType != "artifact" || part.LifecycleStatus != "completed" ||
+			json.Unmarshal(part.Payload, &link) != nil || link.ArtifactID != artifact.ArtifactID ||
+			link.Type != artifact.Type || link.Href != artifact.Href {
+			return DisplayCheckpoint{}, ErrDisplayCheckpointConflict
+		}
+	}
+	if len(missing) == 0 {
+		return base, nil
+	}
+	delta := ACPDisplayStream{
+		identity: id, displayStreamID: base.DisplayStreamID,
+		checkpointVersion: base.CheckpointVersion, latestAt: base.CheckpointedAt,
+		parts: append([]DisplayPart(nil), base.Parts...), partIndexes: make(map[string]int),
+	}
+	appended, err := delta.AppendArtifacts(missing, at)
+	if err != nil {
+		return DisplayCheckpoint{}, err
+	}
+	base.Parts = appended.Parts
+	base.CheckpointVersion = appended.CheckpointVersion
+	base.CheckpointedAt = appended.CheckpointedAt
+	return base, nil
+}
+
 func (stream *ACPDisplayStream) AppendArtifacts(
 	artifacts []DisplayArtifact,
 	at time.Time,

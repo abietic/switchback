@@ -208,3 +208,63 @@ func applyDisplay(
 	}
 	return emission
 }
+
+func TestAppendTerminalArtifactsRejectsMismatchedHistory(t *testing.T) {
+	stream := displayStream(t)
+	now := time.Date(2026, 12, 17, 12, 54, 29, 941497000, time.UTC)
+	start, err := stream.Start(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := []projectionapp.DisplayArtifact{
+		{ArtifactID: "report", Type: "report", Href: "/api/v1/views/artifact_detail/report"},
+		{ArtifactID: "patch", Type: "patch", Href: "/api/v1/views/artifact_detail/patch"},
+	}
+	applyDisplay(t, stream, 1, "agent_message_chunk", `{"messageId":"first","content":{"type":"text","text":"ok"}}`, now)
+	emission, err := stream.Terminate("end_turn", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := *emission.Checkpoint
+	recovered := displayStream(t)
+	for _, change := range []func(*projectionapp.DisplayCheckpoint){
+		func(c *projectionapp.DisplayCheckpoint) { *c = start },
+		func(c *projectionapp.DisplayCheckpoint) { c.UserID = "other" },
+		func(c *projectionapp.DisplayCheckpoint) { c.WorkerRunID = "other" },
+		func(c *projectionapp.DisplayCheckpoint) { c.AgentTurnID = "other" },
+		func(c *projectionapp.DisplayCheckpoint) {
+			c.TraceCursorRef = json.RawMessage(`{"agent_session_id":"agent-session-1","runtime_generation":2}`)
+		},
+	} {
+		bad := base
+		change(&bad)
+		if _, err := recovered.AppendTerminalArtifacts(bad, links, now); !errors.Is(err, projectionapp.ErrDisplayCheckpointConflict) {
+			t.Fatalf("accepted wrong terminal: %v", err)
+		}
+	}
+	first, err := recovered.AppendTerminalArtifacts(base, links[:1], now.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := recovered.AppendTerminalArtifacts(first, links, now.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base.Parts) != 1 || len(first.Parts) != 2 || len(both.Parts) != 3 || both.CheckpointVersion != base.CheckpointVersion+2 ||
+		both.LastObservedTransientSequence != base.LastObservedTransientSequence || !both.CheckpointedAt.Equal(now) ||
+		string(both.TraceCursorRef) != string(base.TraceCursorRef) || string(both.Parts[0].Payload) != string(base.Parts[0].Payload) {
+		t.Fatal("recovery changed history, cursor or time")
+	}
+	want, _ := projectionapp.DisplayCheckpointDigest(both)
+	again, err := recovered.AppendTerminalArtifacts(both, links, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest, _ := projectionapp.DisplayCheckpointDigest(again); digest != want {
+		t.Fatal("replay changed an existing checkpoint")
+	}
+	links[0].Href = links[1].Href
+	if _, err := recovered.AppendTerminalArtifacts(both, links, now); !errors.Is(err, projectionapp.ErrDisplayCheckpointConflict) {
+		t.Fatalf("conflicting link: %v", err)
+	}
+}

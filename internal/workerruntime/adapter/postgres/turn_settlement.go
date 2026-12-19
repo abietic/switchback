@@ -36,6 +36,16 @@ func (repository *TurnSettlementRepository) LoadTurnSettlement(
 	return readTurnSettlement(ctx, repository.pool, settlementID, false)
 }
 
+// A host clock correction can put a later phase before the accepted event.
+// Order persisted changes by the locked row. Keep the original wall time for
+// lease checks, expiry calculation and deadline decisions.
+func settlementWriteTime(current application.TurnSettlement, observed time.Time) time.Time {
+	if observed.Before(current.UpdatedAt) {
+		return current.UpdatedAt
+	}
+	return observed
+}
+
 func (repository *TurnSettlementRepository) ClaimTurnSettlement(
 	ctx context.Context,
 	record application.ClaimTurnSettlementRecord,
@@ -62,6 +72,7 @@ func (repository *TurnSettlementRepository) ClaimTurnSettlement(
 			current.LeaseExpiresAt.After(record.ClaimedAt) {
 			return application.ErrTurnSettlementLeaseHeld
 		}
+		current.UpdatedAt = settlementWriteTime(current, record.ClaimedAt)
 		err = tx.QueryRow(ctx, `
 UPDATE worker_turn_settlements
 SET lease_owner_id=$2,lease_fence=lease_fence+1,lease_expires_at=$3,
@@ -71,7 +82,7 @@ RETURNING lease_fence,revision`,
 			record.Command.SettlementID,
 			record.Command.OwnerID,
 			record.LeaseExpiresAt,
-			record.ClaimedAt,
+			current.UpdatedAt,
 			record.Command.ExpectedRevision,
 		).Scan(&current.LeaseFence, &current.Revision)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -82,7 +93,6 @@ RETURNING lease_fence,revision`,
 		}
 		current.LeaseOwnerID = record.Command.OwnerID
 		current.LeaseExpiresAt = record.LeaseExpiresAt
-		current.UpdatedAt = record.ClaimedAt
 		result = current
 		return nil
 	})
@@ -121,6 +131,7 @@ LIMIT 1`,
 		if err != nil {
 			return err
 		}
+		current.UpdatedAt = settlementWriteTime(current, record.ClaimedAt)
 		err = tx.QueryRow(ctx, `
 UPDATE worker_turn_settlements
 SET lease_owner_id=$2,lease_fence=lease_fence+1,lease_expires_at=$3,
@@ -128,13 +139,14 @@ SET lease_owner_id=$2,lease_fence=lease_fence+1,lease_expires_at=$3,
 WHERE settlement_id=$1
   AND revision=$5
   AND phase <> 'completed'
-  AND (lease_owner_id IS NULL OR lease_expires_at <= $4)
+  AND (lease_owner_id IS NULL OR lease_expires_at <= $6)
 RETURNING lease_fence,revision`,
 			settlementID,
 			record.Command.OwnerID,
 			record.LeaseExpiresAt,
-			record.ClaimedAt,
+			current.UpdatedAt,
 			current.Revision,
+			record.ClaimedAt,
 		).Scan(&current.LeaseFence, &current.Revision)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return application.ErrTurnSettlementRevisionConflict
@@ -144,7 +156,6 @@ RETURNING lease_fence,revision`,
 		}
 		current.LeaseOwnerID = record.Command.OwnerID
 		current.LeaseExpiresAt = record.LeaseExpiresAt
-		current.UpdatedAt = record.ClaimedAt
 		result = current
 		return nil
 	})
@@ -193,6 +204,7 @@ func (repository *TurnSettlementRepository) FreezeTurnSettlementCheckpoint(
 		); err != nil {
 			return err
 		}
+		record.FrozenAt = settlementWriteTime(current, record.FrozenAt)
 		if current.PhaseStateDigest == digest {
 			if record.Command.ExpectedRevision != current.Revision &&
 				record.Command.ExpectedRevision+1 != current.Revision {
@@ -285,6 +297,7 @@ func (repository *TurnSettlementRepository) AdvanceTurnSettlement(
 		); err != nil {
 			return err
 		}
+		record.AdvancedAt = settlementWriteTime(current, record.AdvancedAt)
 		var completedAt any
 		var leaseOwner any = current.LeaseOwnerID
 		var leaseExpires any = current.LeaseExpiresAt
