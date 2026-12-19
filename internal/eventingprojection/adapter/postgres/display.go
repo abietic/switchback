@@ -124,3 +124,54 @@ WHERE worker_timeline_turns.display_stream_id=EXCLUDED.display_stream_id
 }
 
 var _ projectionapp.CheckpointStore = (*Store)(nil)
+
+// PublishTerminalArtifacts also handles a crash between storing the links and
+// projecting their views. Never re-encode a saved JSONB snapshot as a new event.
+func (m Materializer) PublishTerminalArtifacts(
+	ctx context.Context, id projectionapp.DisplayStreamIdentity, artifacts []projectionapp.DisplayArtifact, at time.Time,
+) (projectionapp.DisplayCheckpoint, error) {
+	if m.Pool == nil || m.Projector.Store == nil || m.UserID == "" || m.UserID != id.UserID || m.Now == nil {
+		return projectionapp.DisplayCheckpoint{}, fmt.Errorf("DisplayCheckpoint materializer dependencies are required")
+	}
+	stream, err := projectionapp.NewACPDisplayStream(id, projectionapp.ACPDisplayPolicy{})
+	if err != nil {
+		return projectionapp.DisplayCheckpoint{}, err
+	}
+	// A crash can leave either the terminal or the artifact checkpoint without
+	// its projection receipt. Project that exact version before advancing.
+	var raw []byte
+	var sourceID string
+	var projected bool
+	err = m.Pool.QueryRow(ctx, `
+SELECT c.checkpoint,c.source_event_id,
+       EXISTS (SELECT 1 FROM projection_event_receipts p WHERE p.source_event_id=c.source_event_id)
+FROM display_checkpoints c
+WHERE c.display_stream_id=$1 AND c.tenant_id=$2 AND c.user_id=$3
+  AND c.workspace_id=$4 AND c.worker_session_id=$5 AND c.worker_run_id=$6 AND c.agent_turn_id=$7
+ORDER BY c.checkpoint_version DESC LIMIT 1`,
+		stream.DisplayStreamID(), id.TenantID, id.UserID, id.WorkspaceID, id.WorkerSessionID, id.WorkerRunID, id.AgentTurnID,
+	).Scan(&raw, &sourceID, &projected)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return projectionapp.DisplayCheckpoint{}, projectionapp.ErrViewUnavailable
+	}
+	if err != nil {
+		return projectionapp.DisplayCheckpoint{}, err
+	}
+	base, err := projectionapp.DecodeCheckpoint(raw)
+	if err != nil {
+		return projectionapp.DisplayCheckpoint{}, err
+	}
+	next, err := stream.AppendTerminalArtifacts(base, artifacts, at)
+	if err != nil {
+		return projectionapp.DisplayCheckpoint{}, err
+	}
+	if !projected {
+		if err = m.projectDisplayCheckpoint(ctx, base, sourceID); err != nil {
+			return projectionapp.DisplayCheckpoint{}, err
+		}
+	}
+	if next.CheckpointVersion == base.CheckpointVersion {
+		return base, nil
+	}
+	return next, m.PublishDisplayCheckpoint(ctx, next)
+}

@@ -1558,11 +1558,6 @@ func (runner *runtimeRunner) awaitAndSettleTurn(
 				"completed Runtime Turn settlement lacks durable outcome",
 			)
 		}
-		runner.appendDisplayArtifacts(
-			ctx,
-			display,
-			checkpoint.Evidence.Finalized.ArtifactRefs,
-		)
 		live.traceOffset = checkpoint.EvidenceInput.TraceEndOffset
 		return nil
 	}
@@ -1642,6 +1637,15 @@ func (runner *runtimeRunner) awaitAndSettleTurn(
 	return applyTerminal()
 }
 
+func (turn pendingTurn) displayIdentity() projectionapp.DisplayStreamIdentity {
+	return projectionapp.DisplayStreamIdentity{
+		TenantID: turn.TenantID, UserID: turn.UserID, WorkspaceID: turn.WorkspaceID,
+		WorkerSessionID: turn.WorkerSessionID, WorkerRunID: turn.WorkerRunID,
+		AgentTurnID: turn.AgentTurnID, AgentSessionID: turn.AgentSessionID,
+		RuntimeGeneration: turn.RuntimeGeneration,
+	}
+}
+
 func (runner *runtimeRunner) startDisplayStream(
 	ctx context.Context,
 	turn pendingTurn,
@@ -1649,12 +1653,7 @@ func (runner *runtimeRunner) startDisplayStream(
 	if !runner.configuration.WorkerDisplayEnabled {
 		return nil
 	}
-	stream, err := projectionapp.NewACPDisplayStream(projectionapp.DisplayStreamIdentity{
-		TenantID: turn.TenantID, UserID: turn.UserID, WorkspaceID: turn.WorkspaceID,
-		WorkerSessionID: turn.WorkerSessionID, WorkerRunID: turn.WorkerRunID,
-		AgentTurnID: turn.AgentTurnID, AgentSessionID: turn.AgentSessionID,
-		RuntimeGeneration: turn.RuntimeGeneration,
-	}, projectionapp.ACPDisplayPolicy{})
+	stream, err := projectionapp.NewACPDisplayStream(turn.displayIdentity(), projectionapp.ACPDisplayPolicy{})
 	if err != nil {
 		slog.Error("initialize ACP Display stream", "agent_turn_id", turn.AgentTurnID, "error", err)
 		return nil
@@ -1726,14 +1725,7 @@ func (runner *runtimeRunner) terminateDisplayStream(
 	runner.publishDisplayEmission(ctx, active, emission)
 }
 
-func (runner *runtimeRunner) appendDisplayArtifacts(
-	ctx context.Context,
-	active *activeDisplayStream,
-	refs []contractsv1.ArtifactRef,
-) {
-	if active == nil || !active.checkpointHealthy || len(refs) == 0 {
-		return
-	}
+func displayArtifacts(refs []contractsv1.ArtifactRef) []projectionapp.DisplayArtifact {
 	artifacts := make([]projectionapp.DisplayArtifact, 0, len(refs))
 	for _, ref := range refs {
 		label := "Artifact"
@@ -1748,6 +1740,55 @@ func (runner *runtimeRunner) appendDisplayArtifacts(
 			Href: "/api/v1/views/artifact_detail/" + ref.ArtifactID,
 		})
 	}
+	return artifacts
+}
+
+func (runner *runtimeRunner) displayForUser(userID string) projectionpostgres.Materializer {
+	display := runner.display
+	if display.ScopedUsers && runner.configuration.allowsActor(userID) {
+		display.UserID = userID
+	}
+	return display
+}
+
+func (runner *runtimeRunner) publishSettlementArtifacts(ctx context.Context, turn pendingTurn, refs []contractsv1.ArtifactRef) {
+	if !runner.configuration.WorkerDisplayEnabled || len(refs) == 0 {
+		return
+	}
+	for _, ref := range refs {
+		if ref.TenantID != turn.TenantID || ref.UserID != turn.UserID || ref.WorkspaceID != turn.WorkspaceID ||
+			string(ref.WorkerSessionID) != turn.WorkerSessionID || string(ref.WorkerRunID) != turn.WorkerRunID ||
+			string(ref.AgentTurnID) != turn.AgentTurnID || string(ref.RuntimeInstanceID) != turn.RuntimeInstanceID ||
+			uint64(ref.RuntimeGeneration) != turn.RuntimeGeneration {
+			slog.Error("settled Artifact identity mismatch", "agent_turn_id", turn.AgentTurnID)
+			return
+		}
+	}
+	// Keep the best-effort projection inside a bounded part of the settlement lease.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	checkpoint, err := runner.displayForUser(turn.UserID).PublishTerminalArtifacts(
+		ctx, turn.displayIdentity(), displayArtifacts(refs), runner.now().UTC())
+	if err != nil {
+		slog.Error("publish settled Display Artifacts", "agent_turn_id", turn.AgentTurnID, "error", err)
+		return
+	}
+	if runner.transient != nil {
+		if err := runner.transient.Supersede(checkpoint); err != nil {
+			slog.Error("supersede settled Display checkpoint", "agent_turn_id", turn.AgentTurnID, "error", err)
+		}
+	}
+}
+
+func (runner *runtimeRunner) appendDisplayArtifacts(
+	ctx context.Context,
+	active *activeDisplayStream,
+	refs []contractsv1.ArtifactRef,
+) {
+	if active == nil || !active.checkpointHealthy || len(refs) == 0 {
+		return
+	}
+	artifacts := displayArtifacts(refs)
 	checkpoint, err := active.stream.AppendArtifacts(artifacts, runner.now().UTC())
 	if err != nil {
 		slog.Error("append Display Artifacts", "display_stream_id", active.stream.DisplayStreamID(), "error", err)
@@ -1779,10 +1820,7 @@ func (runner *runtimeRunner) publishDisplayCheckpoint(
 	active *activeDisplayStream,
 	checkpoint projectionapp.DisplayCheckpoint,
 ) bool {
-	display := runner.display
-	if display.ScopedUsers && runner.configuration.allowsActor(checkpoint.UserID) {
-		display.UserID = checkpoint.UserID
-	}
+	display := runner.displayForUser(checkpoint.UserID)
 	if err := display.PublishDisplayCheckpoint(ctx, checkpoint); err != nil {
 		slog.Error("publish durable Display checkpoint",
 			"display_stream_id", checkpoint.DisplayStreamID,

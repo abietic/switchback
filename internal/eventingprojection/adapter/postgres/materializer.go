@@ -626,6 +626,10 @@ func (m Materializer) PublishDisplayCheckpoint(
 	); err != nil {
 		return err
 	}
+	return m.projectDisplayCheckpoint(ctx, checkpoint, sourceEventID)
+}
+
+func (m Materializer) projectDisplayCheckpoint(ctx context.Context, checkpoint projectionapp.DisplayCheckpoint, sourceEventID string) error {
 	data, actions, refs, artifacts, err := m.workerDetail(
 		ctx, checkpoint.TenantID, checkpoint.WorkerSessionID,
 	)

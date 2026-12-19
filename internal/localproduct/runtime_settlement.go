@@ -181,7 +181,8 @@ type runtimeSettlementController interface {
 }
 
 type runtimeSettlementEffects struct {
-	prepareEvidence func(
+	displayArtifacts func(context.Context, []contractsv1.ArtifactRef)
+	prepareEvidence  func(
 		context.Context,
 		workerapp.TurnSettlement,
 		runtimeTurnSettlementCheckpoint,
@@ -328,6 +329,9 @@ func (runner *runtimeRunner) reconcileClaimedRuntimeEventTurnSettlement(
 					live,
 					checkpoint,
 				)
+			},
+			displayArtifacts: func(ctx context.Context, refs []contractsv1.ArtifactRef) {
+				runner.publishSettlementArtifacts(ctx, turn, refs)
 			},
 			publishEvidence:  runner.publishRuntimeSettlementEvidence,
 			planTask:         runner.planRuntimeSettlementTask,
@@ -763,6 +767,11 @@ func (coordinator runtimeTurnSettlementCoordinator) reconcileClaimed(
 			}
 
 		case workerapp.TurnSettlementContinuationSettled:
+			// Live and recovered turns share this last replayable boundary. A failed
+			// display update must not change the delivery or hold the settlement open.
+			if coordinator.effects.displayArtifacts != nil && current.Source.Kind == workerapp.TurnSettlementSourceRuntimeEvent {
+				coordinator.effects.displayArtifacts(ctx, checkpoint.Evidence.Finalized.ArtifactRefs)
+			}
 			current, err = coordinator.controller.advance(
 				ctx,
 				current,

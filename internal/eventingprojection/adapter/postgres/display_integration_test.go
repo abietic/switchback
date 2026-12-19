@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -145,5 +146,66 @@ func checkpointFixture(now time.Time) projectionapp.DisplayCheckpoint {
 		}},
 		LastObservedTransientSequence: 4, TraceCursorRef: json.RawMessage(`{"cursor":"4"}`),
 		DurabilityPolicyRef: json.RawMessage(`{"policy_id":"display-m1-v1","revision":1}`), CheckpointedAt: now,
+	}
+}
+
+func TestTerminalArtifactProjectionResumesMissingReceipt(t *testing.T) {
+	for _, phase := range []string{"terminal", "artifacts"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			pool := postgrestest.Open(t)
+			now := time.Date(2026, 12, 17, 12, 54, 29, 941497000, time.UTC)
+			id := projectionapp.DisplayStreamIdentity{
+				TenantID: "tenant-local", UserID: "user-local", WorkspaceID: "workspace-home", WorkerSessionID: "worker-artifact",
+				WorkerRunID: "run-artifact", AgentTurnID: "turn-artifact", AgentSessionID: "agent-1", RuntimeGeneration: 1,
+			}
+			seedHomeDashboardRows(t, pool, id.TenantID, id.UserID, now)
+			seedHomeArtifact(t, pool, id.TenantID, id.UserID, now)
+			store := projectionpostgres.NewStore(pool)
+			m := projectionpostgres.Materializer{Pool: pool, UserID: id.UserID, Now: time.Now, Projector: projectionapp.Projector{Store: store}}
+			stream, err := projectionapp.NewACPDisplayStream(id, projectionapp.ACPDisplayPolicy{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := now.Add(3 * time.Minute)
+			start, err := stream.Start(at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = m.PublishDisplayCheckpoint(ctx, start); err != nil {
+				t.Fatal(err)
+			}
+			emission, err := stream.Terminate("end_turn", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := *emission.Checkpoint
+			links := []projectionapp.DisplayArtifact{{ArtifactID: "artifact-home", Type: "report", Label: "Stage report", Href: "/api/v1/views/artifact_detail/artifact-home"}}
+			if phase == "artifacts" {
+				if err = m.PublishDisplayCheckpoint(ctx, checkpoint); err != nil {
+					t.Fatal(err)
+				}
+				checkpoint, err = stream.AppendArtifacts(links, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			digest, err := projectionapp.DisplayCheckpointDigest(checkpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := fmt.Sprintf("display-checkpoint-%s-%d", checkpoint.DisplayStreamID, checkpoint.CheckpointVersion)
+			if err = store.SaveDisplayCheckpoint(ctx, checkpoint, digest, source); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				got, err := m.PublishTerminalArtifacts(ctx, id, links, at.Add(-time.Second))
+				if err != nil || got.CheckpointVersion != 3 || len(got.Parts) != 1 {
+					t.Fatalf("version=%d parts=%d err=%v", got.CheckpointVersion, len(got.Parts), err)
+				}
+			}
+			assertProjectionCount(t, pool, "display_checkpoints", 3)
+			assertProjectionCount(t, pool, "projection_event_receipts", 3)
+		})
 	}
 }
