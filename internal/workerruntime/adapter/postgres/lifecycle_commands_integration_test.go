@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -94,6 +95,81 @@ FROM agent_turns WHERE agent_turn_id='turn-deadline'`).Scan(
 			t.Fatalf("stale command mutated Turn status=%s revision=%d", status, revision)
 		}
 		assertScheduledApplied(t, pool, "stale-deadline-command", 1)
+	})
+
+	t.Run("idle expiry cannot spend another Session's slot after settlement", func(t *testing.T) {
+		pool := postgrestest.Open(t)
+		ctx := context.Background()
+		now := time.Date(2026, 7, 24, 13, 0, 0, 0, time.UTC)
+		id := allocateLifecycleSession(t, pool, now.Add(-49*time.Hour))
+		// Rework arms the timer at revision 6. Settlement advances the Session
+		// without moving the deadline, leaving no active Run to fence the timer.
+		if _, err := pool.Exec(ctx, `UPDATE worker_sessions SET status='interactive',
+session_revision=7 WHERE worker_session_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		var commandID string
+		if err := pool.QueryRow(ctx, `UPDATE scheduled_commands SET expected_revision=6
+WHERE target_id=$1 AND command_type=$2 RETURNING scheduled_command_id`,
+			id, workerpostgres.CommandWorkerSessionIdle).Scan(&commandID); err != nil {
+			t.Fatal(err)
+		}
+		runLifecyclePoller(t, pool, now)
+		assertScheduledApplied(t, pool, commandID, 1)
+		var status string
+		var revision, reserved, quotaRevision, reservationRevision int
+		if err := pool.QueryRow(ctx, `SELECT s.status,s.session_revision,q.reserved_count,
+q.revision,s.quota_reservation_revision FROM worker_sessions s
+JOIN worker_session_continuity_quotas q USING (tenant_id,user_id)
+WHERE s.worker_session_id=$1`, id).Scan(&status, &revision, &reserved, &quotaRevision, &reservationRevision); err != nil {
+			t.Fatal(err)
+		}
+		if status != "interactive" || revision != 7 || reserved != 1 || quotaRevision != reservationRevision {
+			t.Fatalf("Session=%s@%d reserved=%d quota revision=%d (allocated at %d)",
+				status, revision, reserved, quotaRevision, reservationRevision)
+		}
+	})
+
+	t.Run("idle expiry releases only after exactly one terminal write", func(t *testing.T) {
+		pool := postgrestest.Open(t)
+		ctx := context.Background()
+		now := time.Date(2026, 7, 24, 13, 0, 0, 0, time.UTC)
+		id := allocateLifecycleSession(t, pool, now.Add(-49*time.Hour))
+		if _, err := pool.Exec(ctx, `UPDATE worker_sessions SET status='idle' WHERE worker_session_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+CREATE FUNCTION skip_close() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+CREATE TRIGGER skip_close BEFORE UPDATE ON worker_sessions
+FOR EACH ROW WHEN (NEW.status='closed') EXECUTE FUNCTION skip_close()`); err != nil {
+			t.Fatal(err)
+		}
+		handler := workerpostgres.LifecycleCommandHandler{Pool: pool, Now: func() time.Time { return now }}
+		command := platformpostgres.ScheduledCommand{
+			TenantID: "tenant-local", CommandType: workerpostgres.CommandWorkerSessionIdle,
+			TargetType: "WorkerSession", TargetID: id, ExpectedRevision: 1, DueAt: now.Add(-time.Hour),
+		}
+		if err := handler.HandleScheduledCommand(ctx, command); !errors.Is(err, platformpostgres.ErrRevisionConflict) {
+			t.Fatalf("suppressed close: expected revision conflict, got %v", err)
+		}
+		if _, err := pool.Exec(ctx, "DROP TRIGGER skip_close ON worker_sessions"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := handler.HandleScheduledCommand(ctx, command); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var status string
+		var reserved, increments int
+		if err := pool.QueryRow(ctx, `SELECT s.status,q.reserved_count,q.revision-s.quota_reservation_revision
+FROM worker_sessions s JOIN worker_session_continuity_quotas q USING (tenant_id,user_id)
+WHERE s.worker_session_id=$1`, id).Scan(&status, &reserved, &increments); err != nil {
+			t.Fatal(err)
+		}
+		if status != "closed" || reserved != 0 || increments != 1 {
+			t.Fatalf("Session=%s reserved=%d quota updates=%d", status, reserved, increments)
+		}
 	})
 
 	for _, testCase := range []struct {
