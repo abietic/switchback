@@ -113,7 +113,10 @@ func (handler LifecycleCommandHandler) expireIdleSession(
 		if err != nil {
 			return err
 		}
-		if session.TenantID != command.TenantID || !command.DueAt.Equal(session.IdleExpiresAt) ||
+		// Settlement can advance the Session without changing its idle deadline.
+		// A timer for the previous revision has no authority to release the slot.
+		if session.TenantID != command.TenantID || session.Revision != command.ExpectedRevision ||
+			!command.DueAt.Equal(session.IdleExpiresAt) ||
 			now.Before(session.IdleExpiresAt) || session.Status == "waiting_user" ||
 			session.Status == "closed" || session.Status == "expired" {
 			return nil
@@ -121,12 +124,16 @@ func (handler LifecycleCommandHandler) expireIdleSession(
 		if session.ActiveRunID != "" {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 UPDATE worker_sessions
 SET status='closed',session_revision=session_revision+1,terminal_at=$2,
     terminal_reason='worker_session_idle_expired',updated_at=$2
-WHERE worker_session_id=$1 AND session_revision=$3`, command.TargetID, now, command.ExpectedRevision); err != nil {
+WHERE worker_session_id=$1 AND session_revision=$3`, command.TargetID, now, command.ExpectedRevision)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return platformpostgres.ErrRevisionConflict
 		}
 		return releaseContinuitySlot(ctx, tx, session, now)
 	})
