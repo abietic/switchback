@@ -6,11 +6,14 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/abietic/switchback/internal/gateway/http/subscription"
 	"github.com/abietic/switchback/internal/platform/config"
 )
+
+var codexRecoverySessionID = regexp.MustCompile(`^worker-session-[0-9a-f]{32}$`)
 
 const (
 	defaultProjectID           = "project-local"
@@ -64,6 +67,7 @@ type Config struct {
 	ExecutionEnabled         bool
 	WorkerDisplayEnabled     bool
 	RuntimeRecoveryEnabled   bool
+	CodexRecoverySession     string
 }
 
 func LoadConfig(lookup config.LookupEnv) (Config, error) {
@@ -128,6 +132,7 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	result.CodexRecoverySession = value(lookup, "SWITCHBACK_RELAY_CODEX_RECOVERY_SESSION", "")
 	result.RuntimeRecoveryEnabled, err = boolValue(lookup, "SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED", false)
 	if err != nil {
 		return Config{}, err
@@ -243,12 +248,18 @@ func (configuration Config) Validate() error {
 	if configuration.YHCAgentProfileEnabled && configuration.RelayTokenFile == "" {
 		return fmt.Errorf("YHC AgentProfile requires the isolated first-report relay")
 	}
+	if id := configuration.CodexRecoverySession; id != "" {
+		if !codexRecoverySessionID.MatchString(id) || configuration.RelayTokenFile == "" || !configuration.RuntimeRecoveryEnabled ||
+			configuration.repositoryDigest == "" || configuration.YHCAgentProfileEnabled || configuration.YHCCodingEnabled {
+			return fmt.Errorf("Codex relay recovery requires a pinned repository, a single Session and an exclusive relay")
+		}
+	}
 	if configuration.RelayTokenFile != "" {
 		if !configuration.ExecutionEnabled || configuration.Assistant.Enabled {
 			return fmt.Errorf("first-report relay requires Worker delivery with Assistant disabled")
 		}
-		if configuration.RuntimeRecoveryEnabled && (!configuration.YHCAgentProfileEnabled || configuration.YHCCodingEnabled) {
-			return fmt.Errorf("first-report relay requires the dedicated YHC report profile for Runtime recovery")
+		if configuration.RuntimeRecoveryEnabled && configuration.CodexRecoverySession == "" && (!configuration.YHCAgentProfileEnabled || configuration.YHCCodingEnabled) {
+			return fmt.Errorf("first-report relay requires the dedicated YHC report profile or a pinned Codex Session for Runtime recovery")
 		}
 		if configuration.KimiCredentialFile != "" || configuration.DeepSeekCredentialFile != "" {
 			return fmt.Errorf("first-report relay requires direct provider credentials to be absent")

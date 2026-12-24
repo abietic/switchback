@@ -795,6 +795,10 @@ func (runner *runtimeRunner) runOnceWith(
 	if err := dependencies.cleanupTerminal(ctx); err != nil {
 		return err
 	}
+	// The pinned relay is for restoring settled history only.
+	if runner.configuration.CodexRecoverySession != "" {
+		return nil
+	}
 	if err := dependencies.startQueuedTask(ctx); err != nil {
 		return err
 	}
@@ -813,9 +817,11 @@ JOIN runtime_instances runtime ON runtime.runtime_instance_id=session.active_run
 WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
   AND session.status IN ('interactive','running','waiting_user','idle')
   AND runtime.status IN ('starting','active','suspect')
+`+recoveryCandidateScopeSQL+`
 ORDER BY session.updated_at,session.worker_session_id`,
 		runner.configuration.Profile.TenantID,
 		runner.configuration.actorIDs(),
+		runner.configuration.CodexRecoverySession,
 	)
 	if err != nil {
 		return err
@@ -876,9 +882,8 @@ ORDER BY session.updated_at,session.worker_session_id`,
 func (runner *runtimeRunner) reconcileRuntimeRecovery(
 	ctx context.Context,
 ) (workerapp.RuntimeRecoveryState, bool, error) {
-	state, found, err := runner.recoveryStore.FindActiveRuntimeRecovery(
-		ctx,
-		runner.configuration.Profile.TenantID,
+	state, found, err := runner.recoveryStore.FindActiveRuntimeRecoveryForSession(
+		ctx, runner.configuration.Profile.TenantID, runner.configuration.CodexRecoverySession,
 	)
 	if err != nil || !found {
 		return state, found, err

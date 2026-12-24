@@ -696,6 +696,18 @@
       "sha256": "a53f02ede696867eeebe4ec79933083f902d436a2a2bfd8bb1f51dab784a6c95"
     },
     {
+      "id": "internal/localproduct/TestCodexRelayRecoveryNeverDispatchesQueuedWork",
+      "sha256": "e0743663efa56cfd210a12d6dce3bf9f832621f4bcc02a3cff3d408c3425947c"
+    },
+    {
+      "id": "internal/localproduct/TestCodexRelayRecoveryRechecksCurrentDelivery",
+      "sha256": "d7259b3d1b415a2e1d3689222d6777085e2bb7ce844e7c2b22107f903e4d6bc3"
+    },
+    {
+      "id": "internal/localproduct/TestCodexRelayRecoveryRequiresExactSettledSession",
+      "sha256": "41506eafaf59d092ec30ea3a465bf40c477f71c8b10ced54b31a14f76a09810a"
+    },
+    {
       "id": "internal/localproduct/TestConfigRejectsNetworkProfileOutsideCurrentDeployment",
       "sha256": "2ee80d2c95730ee06bd82628aa9044ad4e8905586b7c633743472ab60d7d9188"
     },
@@ -2176,6 +2188,8 @@
         "internal/localproduct/TestCleanupDurablyFencedRuntimeRemovesExactPreparedRuntimeWithoutSecondFence",
         "internal/localproduct/TestCleanupDurablyFencedRuntimeReopensStorageAfterBackendRestart",
         "internal/localproduct/TestCleanupDurablyFencedRuntimeRequiresExactPreparedIdentity",
+        "internal/localproduct/TestCodexRelayRecoveryNeverDispatchesQueuedWork",
+        "internal/localproduct/TestCodexRelayRecoveryRequiresExactSettledSession",
         "internal/localproduct/TestConfigRejectsNetworkProfileOutsideCurrentDeployment",
         "internal/localproduct/TestConfigValidateRejectsAssistantModelOutsideDeploymentScopeBeforeProviderValidation",
         "internal/localproduct/TestConfigValidateRejectsStaleOrTamperedKimiProfileBeforeProviderStartup",
@@ -2430,6 +2444,9 @@
         "internal/localproduct/TestCleanupDurablyFencedRuntimeRemovesExactPreparedRuntimeWithoutSecondFence",
         "internal/localproduct/TestCleanupDurablyFencedRuntimeReopensStorageAfterBackendRestart",
         "internal/localproduct/TestCleanupDurablyFencedRuntimeRequiresExactPreparedIdentity",
+        "internal/localproduct/TestCodexRelayRecoveryNeverDispatchesQueuedWork",
+        "internal/localproduct/TestCodexRelayRecoveryRechecksCurrentDelivery",
+        "internal/localproduct/TestCodexRelayRecoveryRequiresExactSettledSession",
         "internal/localproduct/TestConfigRejectsNetworkProfileOutsideCurrentDeployment",
         "internal/localproduct/TestConfigValidateRejectsAssistantModelOutsideDeploymentScopeBeforeProviderValidation",
         "internal/localproduct/TestConfigValidateRejectsStaleOrTamperedKimiProfileBeforeProviderStartup",
