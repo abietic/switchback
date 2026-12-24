@@ -687,9 +687,11 @@ WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
   AND session.status IN ('interactive','running','waiting_user','idle')
   AND runtime.status IN ('active','suspect')
   AND runtime.container_id IS NOT NULL
+`+recoveryCandidateScopeSQL+`
 ORDER BY session.updated_at,session.worker_session_id`,
 		runner.configuration.Profile.TenantID,
 		runner.configuration.actorIDs(),
+		runner.configuration.CodexRecoverySession,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query startup Runtime restore candidates: %w", err)

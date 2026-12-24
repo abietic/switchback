@@ -139,6 +139,39 @@ func (effects localRuntimeRecoveryEffects) FenceLateProvisionedRuntime(
 	return errors.Join(fenceErr, cleanupErr)
 }
 
+// Check the same settled delivery during discovery and before each external
+// effect. Even another completed Run of the same Session cannot authorize it.
+const codexRecoveryDeliverySQL = `
+  SELECT a.agent_session_id
+  FROM tasks t
+  JOIN worker_runs w ON w.task_id=t.task_id AND w.worker_run_id=t.current_worker_run_id
+  JOIN worker_turn_settlements x ON x.worker_run_id=w.worker_run_id
+    AND x.worker_session_id=w.worker_session_id AND x.tenant_id=t.tenant_id
+  JOIN agent_turns a ON a.agent_turn_id=x.agent_turn_id
+  WHERE t.tenant_id=session.tenant_id AND t.initiator_user_id=session.user_id
+    AND t.worker_session_id=session.worker_session_id AND t.task_id=session.bound_task_id
+    AND t.status='delivered' AND t.acceptance_mode='manual'
+    AND session.active_worker_run_id IS NULL
+    AND runtime.worker_session_id=session.worker_session_id
+    AND w.worker_session_id=session.worker_session_id AND w.worker_run_id=runtime.worker_run_id
+    AND w.status='completed' AND w.agent_profile_id='` + config.DeepSeekFirstReportV1 + `'
+    AND x.runtime_instance_id=runtime.runtime_instance_id AND x.runtime_generation=runtime.generation
+    AND x.phase='completed' AND a.status='completed'
+    AND a.worker_run_id=w.worker_run_id AND a.worker_session_id=w.worker_session_id
+    AND a.agent_session_id=x.agent_session_id AND a.agent_session_id<>''`
+
+const recoveryCandidateScopeSQL = `
+  AND ($3::text='' OR (session.worker_session_id=$3 AND EXISTS (` + codexRecoveryDeliverySQL + `)))`
+
+const checkCodexRecoverySQL = `
+SELECT EXISTS (
+  SELECT 1 FROM worker_sessions session
+  JOIN runtime_instances runtime ON runtime.worker_session_id=session.worker_session_id
+  WHERE session.tenant_id=$1 AND session.worker_session_id=$2 AND session.user_id=$3
+    AND runtime.runtime_instance_id=$4 AND runtime.generation=$5 AND runtime.worker_run_id=$6
+    AND $7 IN (` + codexRecoveryDeliverySQL + `)
+)`
+
 // The reservation belongs to the Session's original dispatch, even after Rework.
 // Check the physical Engine before cleanup and again before replacement after a restart.
 func (effects localRuntimeRecoveryEffects) checkRelayOwner(ctx context.Context, state workerapp.RuntimeRecoveryState) error {
@@ -146,10 +179,28 @@ func (effects localRuntimeRecoveryEffects) checkRelayOwner(ctx context.Context, 
 	if runner.configuration.RelayTokenFile == "" && !config.UsesIsolatedRelay(state.AgentProfileID) {
 		return nil
 	}
-	if runner.configuration.RelayTokenFile == "" || state.AgentProfileID != config.DeepSeekYHCFirstReportV1 ||
-		!runner.configuration.YHCAgentProfileEnabled ||
+	codex := runner.configuration.CodexRecoverySession != ""
+	allowed := state.AgentProfileID == config.DeepSeekYHCFirstReportV1 && runner.configuration.YHCAgentProfileEnabled
+	if codex {
+		allowed = runner.configuration.RuntimeRecoveryEnabled && state.AgentProfileID == config.DeepSeekFirstReportV1 &&
+			state.WorkerSessionID == runner.configuration.CodexRecoverySession && state.AgentSessionID != "" &&
+			state.WorkerRunID == "" && state.AgentTurnID == "" && state.RuntimeWorkerRunID != "" &&
+			state.TaskStatus == "delivered" && state.WorkingCopyCheckpointDigest == "sha256:"+runner.configuration.repositoryDigest
+	}
+	if runner.configuration.RelayTokenFile == "" || !allowed ||
 		state.TenantID != runner.configuration.Profile.TenantID || !runner.configuration.allowsActor(state.UserID) {
-		return fmt.Errorf("YHC recovery owner mismatch")
+		return fmt.Errorf("relay recovery owner mismatch")
+	}
+	if codex {
+		var ok bool
+		err := runner.pool.QueryRow(ctx, checkCodexRecoverySQL, state.TenantID, state.WorkerSessionID, state.UserID,
+			state.FailedRuntimeInstanceID, state.FailedGeneration, state.RuntimeWorkerRunID, state.AgentSessionID).Scan(&ok)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("Codex recovery requires the current settled manual delivery")
+		}
 	}
 	sample, err := runner.provisioner.SampleFirstReportCapacity(ctx, runner.configuration.FirstReportEngineID)
 	if err != nil {
@@ -170,7 +221,7 @@ SELECT EXISTS (
 		return err
 	}
 	if !held {
-		return fmt.Errorf("YHC recovery requires the original Engine reservation")
+		return fmt.Errorf("relay recovery requires the original Engine reservation")
 	}
 	return nil
 }

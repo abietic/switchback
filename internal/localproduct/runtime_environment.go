@@ -562,6 +562,12 @@ func (environment *runtimeEnvironment) discard(identity controlgrpc.RuntimeIdent
 
 func (environment *runtimeEnvironment) credentialFile(profileID string) string {
 	if environment.configuration.RelayTokenFile != "" {
+		if environment.configuration.RuntimeRecoveryEnabled && environment.configuration.CodexRecoverySession != "" {
+			if profileID == config.DeepSeekFirstReportV1 {
+				return environment.configuration.RelayTokenFile
+			}
+			return ""
+		}
 		if environment.configuration.RuntimeRecoveryEnabled && profileID != config.DeepSeekYHCFirstReportV1 {
 			return ""
 		}

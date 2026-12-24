@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
+	"github.com/abietic/switchback/internal/platform/config"
 	platformpostgres "github.com/abietic/switchback/internal/platform/postgres"
 	"github.com/abietic/switchback/internal/workerruntime/application"
 	"github.com/abietic/switchback/internal/workerruntime/domain"
@@ -33,10 +34,19 @@ func (store *RuntimeRecoveryStore) FindActiveRuntimeRecovery(
 	ctx context.Context,
 	tenantID string,
 ) (application.RuntimeRecoveryState, bool, error) {
+	return store.FindActiveRuntimeRecoveryForSession(ctx, tenantID, "")
+}
+
+// FindActiveRuntimeRecoveryForSession limits an isolated recovery backend to
+// one Session. An empty sessionID retains ordinary tenant-wide reconciliation.
+func (store *RuntimeRecoveryStore) FindActiveRuntimeRecoveryForSession(
+	ctx context.Context, tenantID, sessionID string,
+) (application.RuntimeRecoveryState, bool, error) {
 	state, err := scanRuntimeRecoveryState(store.pool.QueryRow(ctx, runtimeRecoverySelect+`
 WHERE incident.tenant_id=$1 AND incident.phase NOT IN ('recovered','exhausted')
+  AND ($2::text='' OR incident.worker_session_id=$2)
 ORDER BY incident.updated_at,incident.incident_id
-LIMIT 1`, tenantID))
+LIMIT 1`, tenantID, sessionID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return application.RuntimeRecoveryState{}, false, nil
 	}
@@ -395,6 +405,36 @@ WHERE incident.worker_session_id=$1 AND incident.failed_generation=$2`,
 	return state, true, nil
 }
 
+// A resident rework records the preceding Run, not a new workspace import.
+// Only follow attested links of the same Task, Session, Runtime and profile.
+// An explicit invalid checkpoint must fail validation rather than inherit.
+const recoveryCheckpointSQL = `CASE
+ WHEN failed_run.start_snapshot ? 'working_copy_checkpoint_digest'
+ THEN failed_run.start_snapshot->>'working_copy_checkpoint_digest'
+ WHEN failed_run.trigger_type='task_rework' AND failed_run.status='completed'
+   AND failed_run.agent_profile_id='` + config.DeepSeekFirstReportV1 + `' THEN (
+   WITH RECURSIVE lineage AS (
+     SELECT failed_run.worker_run_id AS id,failed_run.previous_worker_run_id AS parent_id,
+            failed_run.trigger_type AS kind,failed_run.start_snapshot AS snapshot,0 AS depth
+     UNION ALL
+     SELECT p.worker_run_id,p.previous_worker_run_id,p.trigger_type,p.start_snapshot,l.depth+1
+     FROM lineage l JOIN worker_runs p ON p.worker_run_id=l.parent_id
+     WHERE l.depth<64 AND l.kind='task_rework'
+       AND NOT (l.snapshot ? 'working_copy_checkpoint_digest')
+       AND l.snapshot->>'continued_from_worker_run_id'=p.worker_run_id
+       AND l.snapshot->>'resident_runtime_instance_id'=failed_runtime.runtime_instance_id
+       AND p.worker_session_id=failed_run.worker_session_id
+       AND p.task_id=failed_run.task_id AND p.status='completed'
+       AND p.agent_profile_id=failed_run.agent_profile_id
+       AND p.agent_profile_revision=failed_run.agent_profile_revision
+       AND p.agent_profile_digest=failed_run.agent_profile_digest
+   )
+   SELECT snapshot->>'working_copy_checkpoint_digest'
+   FROM lineage WHERE kind='task_initial' AND depth>0
+     AND snapshot->>'working_copy_checkpoint_digest' ~ '^sha256:[0-9a-f]{64}$'
+ )
+END`
+
 const runtimeRecoverySelect = `
 SELECT incident.incident_id,incident.tenant_id,session.user_id,incident.worker_session_id,
        COALESCE(incident.worker_run_id,''),COALESCE(incident.agent_turn_id,''),
@@ -424,7 +464,7 @@ SELECT incident.incident_id,incident.tenant_id,session.user_id,incident.worker_s
        COALESCE(failed_run.agent_profile_digest,''),
        failed_runtime.network_policy_id,failed_runtime.network_policy_revision,
        failed_runtime.network_policy_digest,failed_runtime.network_enforcement_status,
-       COALESCE(failed_run.start_snapshot->>'working_copy_checkpoint_digest',''),
+       COALESCE(` + recoveryCheckpointSQL + `,''),
        turn.deadline_at,
        COALESCE((
          SELECT command.scheduled_command_id
