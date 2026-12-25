@@ -1,10 +1,24 @@
 # 启动默认本地工作台
 
-只在受信任的单用户本机运行。Backend 可以操作 Docker Engine，Worker 默认能访问宿主可达的网络，见 [ADR 0066](../adr/0066-trust-full-worker-network-in-single-user-local-profile.md)。[个人订阅、独立首报和多用户部署](README.md)各有自己的启动入口。
+默认栈使用测试仓库。要交付指定提交，完成下方密钥检查后走[快照启动](../runbooks/repository-coding.md#启动和停止快照栈)。[个人订阅、独立首报和多用户部署](README.md)各有自己的入口。
+
+只在受信任的单用户本机运行。Backend 可以操作 Docker Engine，通过 `DAC_OVERRIDE` 读写私有挂载，用 `CHOWN` 把工作副本交给 Worker。快照和密钥只读。Worker 默认能访问宿主可达的网络，见 [ADR 0066](../adr/0066-trust-full-worker-network-in-single-user-local-profile.md)。
 
 ## 先检查配置
 
-在仓库根目录准备 Make、OpenSSL 和带 Compose 插件的 Docker CLI。只检查配置无需启动 Engine。检查密钥挂载和启动服务还需要 Python 3，以及支持 `config --format json --no-path-resolution` 的 Compose。
+在仓库根目录准备 Make、OpenSSL 和带 Compose 插件的 Docker CLI。只检查配置无需启动 Engine。检查密钥挂载还需要 Python 3，以及支持 `config --format json --no-path-resolution` 的 Compose。下文用 curl 查健康状态。
+
+Ubuntu 24.04 的最小安装可能缺少这些命令。使用发行版软件源时核对 `git make openssl python3 curl docker.io docker-compose-v2 docker-buildx`。已用其他方式装 Docker 时，沿用对应的插件和 Engine。
+
+**Linux 首次检出**　PostgreSQL 和观测服务要以各自的容器用户读取宿主上的脚本、迁移和配置。如果终端使用 `umask 077`，可以把公开代码检出到只允许自己进入的父目录，仅在检出时切换权限掩码。
+
+```sh
+parent=$(mktemp -d "$HOME/.switchback-run.XXXXXX") &&
+  (umask 022; git clone https://github.com/abietic/switchback.git "$parent/switchback") &&
+  cd "$parent/switchback"
+```
+
+已有检出遇到[初始化权限错误](troubleshooting.md#postgresql-启动失败)时先核对数据卷。不要递归修改原目录或密钥的权限。
 
 ```sh
 docker compose version && docker context show
@@ -49,9 +63,24 @@ make local-config
 | 已有空的普通文件 | 只登记路径，保留文件权限和时间 |
 | 备用文件有内容，或路径是符号链接、目录等 | 在解析配置前提示核对路径。首次生成的基础配置可能已经存在 |
 
-确认归属后在 `deploy/local/.env` 填入**文件的绝对路径**。Kimi Code 用 `SWITCHBACK_KIMI_KEY_FILE`，DeepSeek 用 `SWITCHBACK_DEEPSEEK_KEY_FILE`。默认文件分别是 `.switchback/local/provider/kimi.key` 和 `.switchback/local/provider/deepseek.key`。仅在 shell 导出变量不会补上脚本检查的配置行。
+确认归属后在 `deploy/local/.env` 填入**文件的绝对路径**。Kimi Code 用 `SWITCHBACK_KIMI_KEY_FILE`，DeepSeek 用 `SWITCHBACK_DEEPSEEK_KEY_FILE`。默认文件在 `.switchback/local/provider/` 下，名为 `kimi.key` 和 `deepseek.key`。仅在 shell 导出变量不会补上脚本检查的配置行。
 
 手填路径含 `#`、`$` 或空格且不含单引号时，用单引号包住路径，例如 `SWITCHBACK_KIMI_KEY_FILE='/opt/keys/team #1/$local/kimi.key'`。不要在路径中使用换行。
+
+### Linux 上准备两份密钥
+
+Assistant 用 `10001:10001` 读取两份文件。普通用户写入的 `0600` 文件可能只有自己能读。每份文件放一个不含空白或控制字符的密钥，可带一个结尾 LF，整个文件最多 4096 字节。不要用 `0640` 或 `0644`，Backend 会拒绝。
+
+本机 Linux Engine **没有 UID 重映射**时，先把 `KIMI_SOURCE` 和 `DEEPSEEK_SOURCE` 设为已确认的原文件绝对路径。下面只在新建的私有目录生成副本，不改原文件。保留该目录供本次部署使用。
+
+```sh
+keys=$(mktemp -d "$HOME/.switchback-keys.XXXXXX") &&
+  sudo install -o 10001 -g 10001 -m 0400 "${KIMI_SOURCE:?set KIMI_SOURCE}" "$keys/kimi.key" &&
+  sudo install -o 10001 -g 10001 -m 0400 "${DEEPSEEK_SOURCE:?set DEEPSEEK_SOURCE}" "$keys/deepseek.key" &&
+  export SWITCHBACK_KIMI_KEY_FILE="$keys/kimi.key" SWITCHBACK_DEEPSEEK_KEY_FILE="$keys/deepseek.key"
+```
+
+沿用这个终端，或把两条路径填回 `deploy/local/.env`。失败时检查新目录是否已留下副本。使用用户命名空间、远程 Engine 或桌面虚拟机时，按实际 UID 和路径映射供给文件，不能直接照搬宿主 UID。
 
 ### 检查实际文件
 
@@ -61,13 +90,22 @@ make local-config
 make local-key-check
 ```
 
-这条命令包含 `make local-config`。[文件检查](../../deploy/local/provider-files.py)核对 Backend 和 Assistant 各自的只读挂载。对每个提供方，两边必须使用同一条绝对路径，指向非空普通文件，拒绝符号链接。检查只读宿主文件属性。
+这条命令包含 `make local-config`。[文件检查](../../deploy/local/provider-files.py)只看宿主文件属性和挂载。对每个提供方，Backend 和 Assistant 必须用同一绝对路径只读挂载普通文件，大小为 1 至 4096 字节，仅所有者可读，组和其他用户无权限。拒绝符号链接。
 
-[Assistant 入口](../../images/assistant-litellm/entrypoint.sh)还要求容器内 `10001:10001` 能读取文件，且内容不全是空白。遇到 `requires a readable` 时核对挂载与该身份的读权限，保持最小授权。这两步都没有验证模型是否接受密钥。
+构建时，Web、Assistant 和 Worker 各自用运行用户检查镜像内的公开配置。构建后，两个一次性容器检查实际挂载。
+
+- [Assistant 入口](../../images/assistant-litellm/entrypoint.sh)检查密钥。遇到 `requires a readable` 时检查[文件归属](#linux-上准备两份密钥)和换行。
+- `postgres` 用户检查初始化脚本和迁移，跳过数据库入口，不写入表或创建数据库。
+
+任一步失败都会在启动服务前停止，已构建的镜像、网络或空卷可能保留。这些检查都不调用模型。
 
 ## 启动默认栈
 
-记录 Engine、数据根和项目名（默认 `switchback-m1`）。核对 `4173`、`8080`、`3000`、`3001`、`9090`、`9091` 六个默认端口。已有同名部署或端口冲突时先查清归属。`make local-up` 会先执行 `make local-key-check`，通过后构建镜像、写入 Worker 镜像 ID 并启动服务。仅对本次管理的部署执行。
+先运行 `docker buildx version` 和 `docker info --format '{{.ID}}'`，记录 Engine、数据根和项目名（默认 `switchback-m1`）。只改项目名仍会共用 Worker 网络名、本地镜像标签和端口。已有部署时，另用独立 Engine 和新工作目录。
+
+核对宿主端口是否空闲。默认 Web 用 `4173`，Backend 用 `8080`，Langfuse 用 `3000`，Grafana 用 `3001`。特别留意 [Compose 端口映射](../../deploy/local/compose.yaml)，宿主的 `9090` 给 Langfuse 对象存储，`9091` 才转到 Prometheus 容器的 `9090`。
+
+确认当前 shell 没有 `SWITCHBACK_WORKER_IMAGE` 覆盖，启动命令会把新构建的 Worker 镜像 ID 写入配置。默认栈只用 [测试仓库](../../test/fixtures/m1/workspace-repository)，设置过 `SWITCHBACK_REPOSITORY_BUNDLE` 时改用[快照启动](../runbooks/repository-coding.md#启动和停止快照栈)。
 
 ```sh
 make local-up &&

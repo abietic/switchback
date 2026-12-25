@@ -95,32 +95,42 @@ runtime-recovery-acceptance:
 failure-acceptance:
 	./scripts/run-failure-acceptance
 
-.PHONY: local-key-check
+.PHONY: local-key-check local-repository-up local-repository-down
+local_compose := docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml
+local-repository-up local-repository-down: local_compose += -f deploy/local/compose.repository.yaml
+
 # Share one bootstrap even for "make -j local-env local-config". Running
 # local-env on its own still works without Docker.
 local-env:
-ifneq ($(filter local-key-check local-up,$(MAKECMDGOALS)),)
+ifneq ($(filter local-key-check local-up local-repository-up,$(MAKECMDGOALS)),)
 	@command -v python3 >/dev/null || { echo 'python3 is required to check Compose mounts.' >&2; exit 1; }
 endif
-ifneq ($(filter local-config local-key-check local-up,$(MAKECMDGOALS)),)
+ifneq ($(filter local-config local-key-check local-up local-repository-up,$(MAKECMDGOALS)),)
 	@docker compose version >/dev/null 2>&1 || { \
 		echo 'Before initializing deploy/local/.env, check that docker compose version works in this shell.' >&2; exit 1; }
 endif
 	./deploy/local/bootstrap-env.sh
 
 local-config: local-env
-	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml config --quiet
+	$(local_compose) config --quiet
 
 local-key-check: local-config
 	python3 -I -B deploy/local/provider-files.py
 
-local-up: local-key-check
-	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml --profile image-build build switchback-web switchback-backend assistant-litellm worker-image
+local-up local-repository-up: local-config
+	python3 -I -B deploy/local/provider-files.py --launch $@
+	$(local_compose) --profile image-build build switchback-web switchback-backend assistant-litellm worker-image
+	$(local_compose) run --rm --no-deps -T assistant-litellm --check-keys
+	$(local_compose) run --rm --no-deps -T --user postgres --entrypoint /bin/sh postgres -ec '\
+		cd /opt/switchback; test -x migrate-postgres.sh; \
+		for f in /docker-entrypoint-initdb.d/10-switchback-init.sh migrate-postgres.sh migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do \
+			test -f "$$f"; test -r "$$f"; \
+		done' || { echo 'Check PostgreSQL bind mounts and checkout permissions. See docs/guides/local-stack.md.' >&2; exit 1; }
 	./deploy/local/pin-worker-image.sh
-	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml up -d
+	$(local_compose) up -d
 
-local-down:
-	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml down
+local-down local-repository-down:
+	$(local_compose) down
 
 clean:
 	rm -rf bin

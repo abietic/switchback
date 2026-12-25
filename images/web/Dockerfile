@@ -9,8 +9,9 @@ COPY web/ ./
 RUN npm run build
 
 FROM ${NGINX_IMAGE}
-COPY images/web/nginx.conf /etc/nginx/nginx.conf
+COPY --chmod=0444 images/web/nginx.conf /etc/nginx/nginx.conf
 COPY --from=web-build /src/web/dist /usr/share/nginx/html
 USER 101:101
+RUN test -r /etc/nginx/nginx.conf
 EXPOSE 8080
 ENTRYPOINT ["nginx", "-g", "daemon off;"]

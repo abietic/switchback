@@ -141,7 +141,7 @@ function CreateTaskForm({
   const [options, setOptions] = useState<TaskCreateOptions>();
   const [optionsUnavailable, setOptionsUnavailable] = useState(false);
   const [optionsAttempt, setOptionsAttempt] = useState(0);
-  const [feedback, setFeedback] = useState<string>();
+  const [feedback, setFeedback] = useState<React.ReactNode>();
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const [unknownRequest, setUnknownRequest] = useState<CreateTaskRequest>();
@@ -178,9 +178,11 @@ function CreateTaskForm({
     setSubmitting(true);
     setFeedback(undefined);
     try {
-      await createTask(fetch, request);
+      const result = await createTask(fetch, request);
       setUnknownRequest(undefined);
-      setFeedback("Task accepted. The live index will update when projection catches up.");
+      const taskId = /^\/api\/v1\/views\/task_summary\/(task-[a-z0-9]+)$/.exec(result.view_ref ?? "")?.[1];
+      setFeedback(taskId ? <>Task accepted. <code>{taskId}</code></>
+        : "Task accepted. The live index will update when projection catches up.");
       setTitle("");
       setGoal("");
     } catch (cause) {
@@ -199,6 +201,11 @@ function CreateTaskForm({
   const editingDisabled = !enabled || submitting || Boolean(unknownRequest);
   return <form className="create-task-form" aria-labelledby="create-task-heading" onSubmit={submit}>
     <header><strong id="create-task-heading">Create task</strong><button type="button" className="icon-button" aria-label="Close task form" disabled={submitting || Boolean(unknownRequest)} onClick={onClose}><X size={16} /></button></header>
+    {options && <div className="task-workspace-revision">
+      <GitBranch size={14} aria-hidden="true" />
+      <span>工作区版本</span>
+      <code>{options.workspace_revision_id}</code>
+    </div>}
     <label>Title<input ref={titleInput} disabled={editingDisabled} required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <label>Goal<textarea disabled={editingDisabled} required value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
     <label>Agent<select disabled={editingDisabled || !optionsReady} value={profile} onChange={(event) => setProfile(event.target.value)}>

@@ -9,7 +9,7 @@
   "functions": [
     {
       "id": "internal/architecture/TestAssistantLiteLLMFailClosedValidationRejectsWrongWiringAndDuplicatePolicy",
-      "sha256": "67d191ea1a523f5f91983f2d7afaaf77bd9fb9e4fcb4fd438ed81daac69f9eea"
+      "sha256": "c5a31678dc104b39e668c01fc567e6e1d191c705e1a020bd28f9c91e12b3f31f"
     },
     {
       "id": "internal/architecture/TestAssistantLiteLLMFailsClosedInsteadOfDroppingStructuredOutput",
@@ -17,7 +17,7 @@
     },
     {
       "id": "internal/architecture/TestAssistantLiteLLMImagePinsTheProxyAndKeepsProviderCredentialFileScoped",
-      "sha256": "1ff6be3b96e2653590c2dbb3b34331953da96cd4d13b709bf5da9981ac09daee"
+      "sha256": "edca710feed62ffc871b227ad973e6ff818e70a641f89fa156dab87ab81a681d"
     },
     {
       "id": "internal/architecture/TestCIContract",
@@ -353,7 +353,7 @@
     },
     {
       "id": "internal/architecture/validateAssistantLiteLLMDockerfileRecipe",
-      "sha256": "4b532cfbfe74ed91de7d8bfab8f1efebf2309a32a683a91c7f16bd226c501d1b"
+      "sha256": "c87b74f2cf76aba8e9578bcad082e4fa8e1f1868feea503c934ef73cf7e448ea"
     },
     {
       "id": "internal/architecture/validateAssistantLiteLLMFailClosedPolicy",

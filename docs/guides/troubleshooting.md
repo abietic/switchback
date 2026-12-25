@@ -4,15 +4,43 @@
 
 | 看到什么 | 先核对什么 | 下一步 |
 | --- | --- | --- |
+| `make: command not found`、`Before initializing` | 当前用户能否运行 `make --version` 和 `docker compose version` | 补齐[命令与插件](local-stack.md#先检查配置)，在同一终端重试 |
 | `Review … before use` | `.env` 中是否指定对应密钥，文件是否仍由本次部署管理 | [确认路径](local-stack.md#遇到备用密钥提示)，不要清空文件或重建所有配置 |
-| `Task accepted` 后没有新任务 | 同一工作区的列表是否已更新，是否只显示已结束任务 | 按响应 `view_ref` [追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。结果未知时[重试原请求](delivery.md#创建任务) |
+| `Check PostgreSQL bind mounts` 或 `database "switchback" does not exist` | 核对检出权限和原数据卷 | 按[数据库启动记录](#postgresql-启动失败)区分初始化前拦截与初始化中断 |
+| `same read-only mount`、`requires a readable` | 先查[宿主文件与覆盖](local-stack.md#检查实际文件)，再查容器 UID 和文件内容格式 | 在 [Linux 上准备私有副本](local-stack.md#linux-上准备两份密钥)，保留原件 |
+| `nginx.conf` 或 `assistant-litellm/config.yaml` 报 `Permission denied` | 旧镜像可能继承了检出时的 `umask 077` | 用当前 Dockerfile [重新构建](local-stack.md#启动默认栈)。镜像内这两份公开配置固定为 `0444`，不要放宽密钥权限 |
+| `prepare a repository snapshot first` 或工作区版本不符 | 检查 `SWITCHBACK_REPOSITORY_BUNDLE` 是否指向含清单和源码的目录 | 沿用[两份 Compose 文件](../runbooks/repository-coding.md#启动和停止快照栈)并核对版本，匹配后再提交 |
+| `Task accepted` 后没有新任务 | 选「全部」，按[受理提示旁的 Task ID](delivery.md#创建任务)搜索 | 列表仍无记录时[追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。只有创建结果未知时才重试原请求 |
+| Task 还在 `running`，Worker 报 `LiteLLM exited before readiness` | 按下文[检查 Worker 镜像](#检查-worker-镜像)。首页检查不覆盖 Worker | 保留原单和运行记录。确认有无模型调用、工具操作和费用后再决定如何处理原单，避免重复提交 |
 | `source tree SHA-256 mismatch` | `--commit` 与清单的 `commit` 是否相同，预期的是干净树还是补丁 | 按[三种值](first-run.md#三种值分别从哪里来)核对来源。不要删掉预期摘要绕过校验 |
 | `Artifact SHA-256 mismatch` | 当前下载的 patch 是否与同一版 Artifact 的摘要对应 | 回到[交付版本](delivery.md)核对原字节。确认前停止应用 |
+| `requires a bare lowercase`、`patch does not apply` | 前者查[摘要格式](first-run.md#三种值分别从哪里来)，后者查原清单和交付版本 | 用[原基线和新输出目录](../runbooks/repository-coding.md#重放交付的补丁)复测 |
 | Web 能打开，首页无数据 | 分别读 Web、Backend 的健康接口和首页 API | [检查服务](local-stack.md#启动默认栈)和迁移，再查[指标时效](../runbooks/local-observability.md#staleness-and-log-loss) |
 | 个人订阅无法继续 | 区分登录失效、用量窗口与执行进程故障 | 根据[账号状态与故障演练](../runbooks/codex-subscription.md#一条命令复验三种订阅故障)选处理方式。不要为试错断开现有连接 |
 | Worker 断线或显示 `waiting_user` | 先按 Task ID 找到对应 Session，核对时间和尝试次数 | [只有工作台时怎样查](#怎样判断恢复走到哪一步) |
 | 已验收但仍占用 Session 配额 | 核对 Session 状态、绑定、排队项及关闭回执 | [关闭空闲 Session](../operations/worker-session-close.md)。清理中断时沿用原请求 |
 | 本地 Trace 有记录，Langfuse 查不到 | 同一 Run、Turn 的来源、发布作业和导出状态 | 查[只读 SQL](../operations/durable-observability-projection.md#sql-diagnostics)。投影延迟本身不能证明模型没有执行 |
+
+## PostgreSQL 启动失败
+
+检查 `deploy/local/init-postgres.sh`、`deploy/local/migrate-postgres.sh` 和 `migrations/`。容器内的 `postgres` 用户要能读取脚本和 SQL、进入迁移目录、执行迁移脚本。`umask 077` 还可能导致 Prometheus、Loki、Alloy 和 Grafana 读不到挂载配置。新部署可用[私有父目录重新检出](local-stack.md#先检查配置)。
+
+旧部署若先报 `Permission denied`，重启后又报 `Skipping initialization`，卷里可能已有 PostgreSQL 集群却没有应用库。端口可连也会出现这种情况。保留原卷和日志，请维护者检查 `switchback` 和 `langfuse` 两个库。不要删除卷或直接重放初始化脚本。
+
+## 检查 Worker 镜像
+
+在原 Engine 上，把 `WORKER_IMAGE` 设为该次运行记录的镜像 ID（`sha256:…`）。容器还在时可用 `docker inspect --type container --format '{{.Image}}' "$WORKER_CONTAINER"` 读取。下面用 LiteLLM 的身份检查公开配置，不挂载工作区或密钥，不联网。
+
+```sh
+docker run --rm --pull=never --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --user 10001:10001 --entrypoint /bin/sh \
+  "${WORKER_IMAGE:?set the original Worker image ID}" \
+  -c 'cd /opt/switchback/litellm && test -r config.yaml && test -r switchback_callback.py'
+```
+
+退出 `0` 表示两个文件可读。旧镜像若把目录也设成 `0644`，会因无法进入目录报错。[当前镜像](../../images/worker/Dockerfile)在构建时以该身份检查。重新构建只影响新容器，原 Task 仍需单独核对。
+
+[Shim](../../internal/workerruntime/adapter/shimruntime/runtime.go) 等 LiteLLM 就绪最多 60 秒。[Backend](../../internal/localproduct/runtime_runner.go) 等首次 `runtime.ready` 最多 3 分钟，清理和页面更新还需要时间。刷新原单，若 Task 为 `waiting_user`、Run 为 `failed`，请维护者按 Run ID 查 `worker_runs.terminal_reason`。`runtime_lost` 只说明运行环境丢失，不能据此断定模型从未执行。
 
 ## 怎样判断恢复走到哪一步
 

@@ -12,15 +12,15 @@
 | Goal | 阅读 `scripts/repository_workspace.py`，报告补丁摘要与源码摘要允许的格式。各给一条会被拒绝的输入，标明校验函数。只读，不改文件。 |
 | Agent | 从当前部署提供的选项中选择有权使用的执行器 |
 
-这个表单使用手动验收。工作区及版本取自服务端[创建选项](../runbooks/repository-coding.md#准备只读快照)。在 Goal 中填写另一个分支名不会切换快照。
+表单使用手动验收。提交前核对「工作区版本」与[快照清单](../runbooks/repository-coding.md#启动和停止快照栈)的完整提交号。版本在打开表单时加载，切换部署后重新打开。在 Goal 中填另一个分支名不会切换快照。
 
-选择 **Create**。`Task accepted` 表示创建请求已受理。列表还没更新时保留响应中的 [`view_ref`](../agent-navigation.md#建单成功后为什么还没开始执行)，等新行出现后记下 Task ID。分配会话后，点这一行右侧的箭头进入 Worker 详情。
+选择 **Create**。`Task accepted` 表示创建请求已受理。复制旁边的 Task ID，到任务列表搜索。若仅看到提示，可从浏览器网络面板的 `POST /api/v1/tasks` 响应取 [`view_ref`](../agent-navigation.md#建单成功后为什么还没开始执行) 末尾的 ID。分配会话后，点这一行右侧的箭头进入 Worker 详情。
 
 | 看到的提示 | 如何处理 |
 | --- | --- |
 | `Reload profiles` | 重读部署的执行器选项。列表仍为空时查配置，暂不提交 |
 | `Retry creation` | 创建结果未知。用这个按钮重试原请求，保留同一幂等键 |
-| `queued`，还没有箭头 | 尚未分配会话。看「会话容量」与等待原因，避免重复下单 |
+| `queued`，还没有箭头 | 先看「会话容量」。列表不显示具体等待原因，长时间未分配时把 Task ID 交给维护者[查队列](../agent-navigation.md#建单成功后为什么还没开始执行)，避免重复下单 |
 | `waiting_user` | 按详情中的原因和可用动作处理。若在故障后出现，先查[恢复事件](troubleshooting.md#怎样判断恢复走到哪一步) |
 
 ## 核对这一版
@@ -28,6 +28,8 @@
 1. 确认 Task ID、交付 revision、WorkerRun 和产物。切换历史版本只用于查看。多个报告分别按系列和版本核对。
 2. 对照 Goal 检查结果。上例中，`patch_digest` 接受带 `sha256:` 前缀的摘要，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制。若报告说两个参数都能带前缀，就有了明确的返工理由。
 3. 有代码改动时选择「下载产物」，用[冻结补丁和交付基线复测](../runbooks/repository-coding.md#重放交付的补丁)。Argus 意见要与这一版产物对应。缺少回执时，评审结果仍未知。
+
+**报告停在“准备运行测试”时**，先在 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。要确认退出码、通过数和失败原因，查同一轮的工具输出。查不到就把原结果记为未知，单列独立复测结果。若 Goal 要求报告结论，还要核对正文。
 
 ## 验收或返工
 

@@ -9,6 +9,8 @@ RUN groupadd --gid 10001 litellm \
 COPY images/assistant-litellm/config.yaml /opt/switchback/assistant-litellm/config.yaml
 COPY images/assistant-litellm/entrypoint.sh /usr/local/bin/assistant-litellm
 RUN chmod 0555 /usr/local/bin/assistant-litellm \
+    && chmod 0444 /opt/switchback/assistant-litellm/config.yaml \
     && chown -R litellm:litellm /var/lib/switchback-litellm
 USER 10001:10001
+RUN test -r /opt/switchback/assistant-litellm/config.yaml
 ENTRYPOINT ["/usr/local/bin/assistant-litellm"]

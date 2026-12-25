@@ -121,7 +121,9 @@ def skill_errors(name, text):
 
 
 def check(files, pages, makefile, history=False):
-    targets = set(re.findall(r"^([a-z][a-z0-9-]*):", makefile, re.M))
+    # A rule can share its recipe across several literal targets.
+    rules = re.findall(r"^([a-z][a-z0-9-]*(?:[ \t]+[a-z][a-z0-9-]*)*)[ \t]*:(?!=)", makefile, re.M)
+    targets = {name for rule in rules for name in rule.split()}
     destinations = set(files)
     for file in files:
         destinations.update(str(parent) for parent in PurePosixPath(file).parents)

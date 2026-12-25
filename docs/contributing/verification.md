@@ -48,7 +48,7 @@ go test -count=1 ./internal/localproduct -run '^(TestRepositorySnapshotToolAndBa
 )
 ```
 
-等 `npm ci` 成功再安装 Chromium。提前运行 `npx` 可能下载其他版本的 Playwright。首次下载需要联网，Linux 缺少系统库时参考 [CI](../../.github/workflows/ci.yml) 的 `--with-deps` 步骤。
+等 `npm ci` 成功再安装 Chromium。提前运行 `npx` 可能下载其他版本的 Playwright。首次下载需要联网。Linux 缺少系统库时，若允许安装系统包，把下方安装命令换成 [CI](../../.github/workflows/ci.yml) 使用的 `npx playwright install --with-deps chromium`。
 
 ```sh
 (

@@ -104,6 +104,7 @@ describe("TasksPage", () => {
     render(<TasksPage data={data} onNavigate={vi.fn()} />);
 
     await openCreateForm();
+    expect(screen.getByText(createOptions.workspace_revision_id)).toBeVisible();
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "  Direct task  " } });
     fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "  Preserve commands  " } });
     fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "kimi-codex-anthropic-v1" } });

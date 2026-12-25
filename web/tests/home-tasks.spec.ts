@@ -1,6 +1,36 @@
 import { expect, test } from "@playwright/test";
 import type { HomeDashboardData } from "../src/api/homeContracts";
-import { demoHomeDashboard, homeSnapshot, mockFrontier } from "./frontierMock";
+import { demoHomeDashboard, homeSnapshot, installFrontierEventHarness, mockFrontier } from "./frontierMock";
+
+test("the Task form shows the full server revision on desktop and mobile", async ({ page }) => {
+  await installFrontierEventHarness(page);
+  await mockFrontier(page);
+  const revision = "git-" + "abcdef01".repeat(8);
+  const taskId = "task-" + "a1234567".repeat(4);
+  await page.route("**/api/v1/tasks", (route) => route.fulfill({ status: 202, json: {
+    command_id: "create-1", status: "accepted", view_ref: "/api/v1/views/task_summary/" + taskId,
+  } }));
+  await page.route("**/api/v1/tasks/create-options", (route) => route.fulfill({ json: {
+    project_id: "project-local", workspace_id: "workspace-local", workspace_revision_id: revision,
+    agent_profiles: [{ id: "deepseek-codex-openai-v1", label: "Codex · DeepSeek" }],
+  } }));
+  await page.goto("/tasks");
+  await page.getByRole("button", { name: "Create task" }).click();
+  const form = page.getByRole("form", { name: "Create task" });
+  for (const width of [1440, 1080, 1024, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(form.getByText(revision, { exact: true })).toBeVisible();
+    expect(await form.evaluate((el) => el.scrollWidth <= el.clientWidth &&
+      el.getBoundingClientRect().right <= document.documentElement.clientWidth + 1)).toBe(true);
+  }
+  await form.getByLabel("Title").fill("Check the submitted revision");
+  await form.getByLabel("Goal").fill("Review the public source");
+  const request = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/v1/tasks");
+  await form.getByRole("button", { name: "Create", exact: true }).click();
+  expect((await request).postDataJSON()).toMatchObject({ workspace_revision_id: revision, target: { ref: revision } });
+  await expect(form.getByRole("status").getByText(taskId, { exact: true })).toBeVisible();
+  expect(await form.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
 
 test("Home renders authoritative states and canonical deep links", async ({ page }) => {
   await mockFrontier(page);

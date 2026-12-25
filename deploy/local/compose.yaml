@@ -1,5 +1,8 @@
 name: switchback-m1
 
+# Keep the operator's intent visible to preflight even when it comes from .env.
+x-switchback-repository-requested: "${SWITCHBACK_REPOSITORY_BUNDLE:+yes}"
+
 x-langfuse-depends-on: &langfuse-depends-on
   postgres:
     condition: service_healthy
@@ -76,6 +79,8 @@ services:
     user: "0:0"
     read_only: true
     cap_drop: [ALL]
+    # Read private mounts, write the host data root and hand copies to UID 10002.
+    cap_add: [CHOWN, DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     depends_on:
       switchback-migrate:
@@ -195,8 +200,11 @@ services:
       TZ: UTC
       PGTZ: UTC
     healthcheck:
-      # The init server accepts Unix socket connections before the TCP listener starts.
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "switchback", "-d", "switchback"]
+      # The init server accepts sockets early. A TCP listener alone can also
+      # survive a failed init script without the application database.
+      test:
+        - CMD-SHELL
+        - 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -X -w -h 127.0.0.1 -U switchback -d switchback -c "SELECT 1" >/dev/null'
       interval: 3s
       timeout: 3s
       retries: 20

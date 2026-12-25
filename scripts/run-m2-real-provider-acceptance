@@ -147,7 +147,7 @@ if test -e "$summary"; then
 fi
 work=$(mktemp -d)
 
-for command in curl docker jq link python3 shasum; do
+for command in cmp curl docker jq link python3 shasum; do
   command -v "$command" >/dev/null 2>&1 || {
     printf 'missing acceptance dependency: %s\n' "$command" >&2
     exit 1
@@ -246,6 +246,16 @@ test "$assistant_config_alias_count" = 1 || {
   exit 1
 }
 
+verified_scan_source() {
+  python3 -I -B "$root_dir/deploy/local/provider-files.py" --source "$1" --verify-with "$assistant_container"
+}
+
+# Pin the verified values privately before the first billable command. A
+# simultaneous rotation of both files must not silently change the scan.
+for source_name in SWITCHBACK_KIMI_KEY_FILE SWITCHBACK_DEEPSEEK_KEY_FILE; do
+  source_file=$(verified_scan_source "$source_name")
+  shasum -a 256 < "$source_file" > "$work/$source_name.sha256"
+done
 run_tag=$(date -u +%Y%m%dT%H%M%SZ)-$$
 post_json() {
   path=$1
@@ -865,7 +875,11 @@ jq -n \
   }' > "$summary_candidate"
 
 for credential_name in SWITCHBACK_KIMI_KEY_FILE SWITCHBACK_DEEPSEEK_KEY_FILE; do
-  credential_file=$(python3 -I -B "$root_dir/deploy/local/provider-files.py" --source "$credential_name")
+  credential_file=$(verified_scan_source "$credential_name")
+  shasum -a 256 < "$credential_file" | cmp -s - "$work/$credential_name.sha256" || {
+    printf 'provider credential changed during acceptance\n' >&2
+    exit 1
+  }
   scan_provider_credential "$credential_file" "$data_root" "$work"
 done
 

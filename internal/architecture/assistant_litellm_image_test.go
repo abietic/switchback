@@ -64,7 +64,8 @@ func TestAssistantLiteLLMImagePinsTheProxyAndKeepsProviderCredentialFileScoped(t
 		t.Fatal(err)
 	}
 	if !strings.Contains(entrypoint, "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY_FILE") ||
-		!strings.Contains(entrypoint, "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY=$(cat \"$kimi_code_key_file\")") ||
+		!strings.Contains(entrypoint, `SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY=$(read_key "$kimi_code_key_file" Kimi)`) ||
+		!strings.Contains(entrypoint, `SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY=$(read_key "$deepseek_key_file" DeepSeek)`) ||
 		!strings.Contains(entrypoint, "SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY_FILE") ||
 		!strings.Contains(entrypoint, "exec litellm") {
 		t.Fatal("Assistant LiteLLM entrypoint does not load the mounted provider credential")
@@ -114,8 +115,9 @@ RUN groupadd --gid 10001 litellm \
     && litellm --version
 COPY images/assistant-litellm/config.yaml /opt/switchback/assistant-litellm/config.yaml
 COPY images/assistant-litellm/entrypoint.sh /usr/local/bin/assistant-litellm
-RUN chmod 0555 /usr/local/bin/assistant-litellm && chown -R litellm:litellm /var/lib/switchback-litellm
+RUN chmod 0555 /usr/local/bin/assistant-litellm && chmod 0444 /opt/switchback/assistant-litellm/config.yaml && chown -R litellm:litellm /var/lib/switchback-litellm
 USER 10001:10001
+RUN test -r /opt/switchback/assistant-litellm/config.yaml
 ENTRYPOINT ["/usr/local/bin/assistant-litellm"]
 `
 	const validEntrypoint = `
@@ -143,6 +145,9 @@ litellm_settings:
 	})
 
 	for name, dockerfile := range map[string]string{
+		"inherits private checkout mode": strings.Replace(validDockerfile,
+			"chmod 0444 /opt/switchback/assistant-litellm/config.yaml && ", "", 1,
+		),
 		"wrong source": strings.Replace(
 			validDockerfile,
 			"images/assistant-litellm/config.yaml",
@@ -557,6 +562,7 @@ func validateAssistantLiteLLMDockerfileRecipe(dockerfile string) error {
 			`python -c "import importlib.metadata as m; assert m.version('litellm') == '1.93.0'" && ` +
 			"litellm --version"
 		entrypointSetup = "chmod 0555 /usr/local/bin/assistant-litellm && " +
+			"chmod 0444 /opt/switchback/assistant-litellm/config.yaml && " +
 			"chown -R litellm:litellm /var/lib/switchback-litellm"
 	)
 	instructions, err := dockerInstructions(dockerfile)
@@ -579,6 +585,7 @@ func validateAssistantLiteLLMDockerfileRecipe(dockerfile string) error {
 		},
 		{operation: "RUN", arguments: entrypointSetup},
 		{operation: "USER", arguments: "10001:10001"},
+		{operation: "RUN", arguments: "test -r /opt/switchback/assistant-litellm/config.yaml"},
 		{operation: "ENTRYPOINT", arguments: `["/usr/local/bin/assistant-litellm"]`},
 	}
 	if len(instructions) != len(expected) {

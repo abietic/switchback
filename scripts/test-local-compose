@@ -10,9 +10,10 @@ work=$(cd "$work" && pwd -P)
 root="$work/"'checkout #1 $UNSET_PATH'
 mkdir -p "$root/deploy/local"
 cp Makefile "$root/"
-cp deploy/local/{bootstrap-env.sh,compose.yaml,provider-files.py} "$root/deploy/local/"
+cp deploy/local/{bootstrap-env.sh,compose.yaml,compose.repository.yaml,compose.codex-subscription.yaml,provider-files.py,pin-worker-image.sh} "$root/deploy/local/"
 cd "$root"
 unset DOCKER_CONTEXT SWITCHBACK_HOST_DATA_ROOT SWITCHBACK_KIMI_KEY_FILE SWITCHBACK_DEEPSEEK_KEY_FILE
+unset SWITCHBACK_REPOSITORY_BUNDLE SWITCHBACK_WORKER_IMAGE
 export DOCKER_HOST="unix://$work/no-engine.sock"
 docker compose version
 make -j2 local-env local-config >"$work/init"
@@ -52,4 +53,140 @@ printf "export SWITCHBACK_KIMI_KEY_FILE='%s'\n  SWITCHBACK_DEEPSEEK_KEY_FILE = '
 cp "$work/edited" deploy/local/.env
 make local-key-check
 cmp "$work/edited" deploy/local/.env
-echo 'Local Compose provider paths verified.'
+
+# Use the real plugin for merge semantics, including the subscription override.
+export SWITCHBACK_REPOSITORY_BUNDLE="$root/export"
+export SWITCHBACK_FIRST_REPORT_ENGINE_ID=test-only SWITCHBACK_ENGINE_CAPACITY_DIR="$work/capacity"
+python3 -I -B - <<'PY'
+import json
+import os
+import subprocess
+
+compose = ["docker", "compose", "--env-file", "deploy/local/.env", "-f", "deploy/local/compose.yaml"]
+for profile in ("default", "repository", "codex-subscription"):
+    if profile != "default":
+        compose.extend(["-f", f"deploy/local/compose.{profile}.yaml"])
+    services = json.loads(subprocess.check_output(
+        [*compose, "--profile", "image-build", "config", "--format", "json"]))["services"]
+    health = services["postgres"]["healthcheck"]["test"]
+    assert health[0] == "CMD-SHELL" and 'PGPASSWORD="$$POSTGRES_PASSWORD"' in health[1], profile
+    assert 'psql -X -w -h 127.0.0.1 -U switchback -d switchback -c "SELECT 1"' in health[1], profile
+    backend = services["switchback-backend"]
+    caps = {"CHOWN", "DAC_OVERRIDE"}
+    if profile == "codex-subscription":
+        caps.add("FOWNER")
+    assert set(backend["cap_add"]) == caps, profile
+    assert backend["user"] == "0:0" and backend["read_only"]
+    assert backend["cap_drop"] == ["ALL"] and "no-new-privileges:true" in backend["security_opt"]
+    assert not [s for s, spec in services.items() if s != "switchback-backend" and spec.get("cap_add")]
+    if profile != "codex-subscription":
+        assistant = services["assistant-litellm"]
+        assert assistant["user"] == "10001:10001" and assistant["cap_drop"] == ["ALL"]
+    target = "/opt/switchback/workspace-source"
+    mount, = [m for m in backend["volumes"] if m["target"] == target]
+    assert mount["type"] == "bind" and mount["read_only"]
+    if profile == "default":
+        assert mount["source"].endswith("/test/fixtures/m1/workspace-repository")
+        assert not backend["environment"].get("SWITCHBACK_REPOSITORY_SNAPSHOT")
+    else:
+        assert mount["source"].replace("$$", "$") == os.environ["SWITCHBACK_REPOSITORY_BUNDLE"]
+        assert backend["environment"]["SWITCHBACK_REPOSITORY_SNAPSHOT"] == target
+PY
+
+if make local-up >"$work/result" 2>&1; then
+  echo 'local-up silently ignored a requested snapshot' >&2
+  exit 1
+fi
+grep -q 'Use make local-repository-up' "$work/result"
+if make local-repository-up >"$work/result" 2>&1; then
+  echo 'missing repository snapshot passed' >&2
+  exit 1
+fi
+grep -q 'manifest.json and source/' "$work/result"
+mkdir -p "$SWITCHBACK_REPOSITORY_BUNDLE/source"
+manifest="$SWITCHBACK_REPOSITORY_BUNDLE/manifest.json"
+for bad in '{}' '{"schema":"switchback.repository-replay.v1"}'; do
+  printf '%s\n' "$bad" > "$manifest"
+  if make local-repository-up >"$work/result" 2>&1; then
+    echo 'a missing or replay schema passed' >&2
+    exit 1
+  fi
+  grep -q 'Invalid repository snapshot manifest' "$work/result"
+done
+printf '{"schema":"switchback.repository-snapshot.v1","commit":"%040d","source_sha256":"%064d"}\n' 1 2 > "$manifest"
+python3 -I -B deploy/local/provider-files.py --launch local-repository-up
+printf "export SWITCHBACK_REPOSITORY_BUNDLE='%s'\n" "$SWITCHBACK_REPOSITORY_BUNDLE" >> deploy/local/.env
+unset SWITCHBACK_REPOSITORY_BUNDLE
+if make local-up >"$work/result" 2>&1; then
+  echo 'local-up silently ignored a snapshot in .env' >&2
+  exit 1
+fi
+grep -q 'Use make local-repository-up' "$work/result"
+
+# Intercept Engine operations only. Render the exact arguments used for up.
+export REAL_CLI
+REAL_CLI=$(command -v docker)
+export TEST_IMAGE
+TEST_IMAGE=$(printf 'sha256:%064d' 3)
+mkdir "$work/bin"
+cat > "$work/bin/docker" <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$*" in
+  'image inspect switchback-worker:local '*) echo "$TEST_IMAGE" ;;
+  *' --profile image-build build '*) exit 0 ;;
+  *' run --rm --no-deps -T assistant-litellm --check-keys') exit "${CHECK_EXIT:-0}" ;;
+  *' run --rm --no-deps -T --user postgres --entrypoint /bin/sh postgres -ec '*)
+    # Run the actual mount checks against a temporary directory, without PostgreSQL.
+    check=${!#}
+    check=${check//\/opt\/switchback/pg}
+    exec /bin/sh -ec "${check//\/docker-entrypoint-initdb.d/.}" ;;
+  *' up -d') "$REAL_CLI" "${@:1:$#-2}" config --format json > effective.json ;;
+  *' down') "$REAL_CLI" "${@:1:$#-1}" config --format json > stopped.json ;;
+  *) exec "$REAL_CLI" "$@" ;;
+esac
+SH
+chmod 700 "$work/bin/docker"
+export PATH="$work/bin:$PATH"
+printf 'keep\n' > deploy/local/.env.tmp
+cp deploy/local/.env before-pin
+if CHECK_EXIT=1 make local-repository-up >"$work/result" 2>&1; then
+  echo 'up ignored a failed key check' >&2
+  exit 1
+fi
+grep -q -- '--check-keys' "$work/result"
+cmp before-pin deploy/local/.env
+test ! -e effective.json
+mkdir -p pg/migrations
+touch pg/migrate-postgres.sh pg/migrations/000001_test.sql
+for missing in init executable migrations; do
+  case $missing in
+    init) chmod 700 pg/migrate-postgres.sh ;;
+    executable) touch pg/10-switchback-init.sh; chmod 600 pg/migrate-postgres.sh ;;
+    migrations) chmod 700 pg/migrate-postgres.sh; mv pg/migrations/000001_test.sql pg/ ;;
+  esac
+  if make local-repository-up >"$work/result" 2>&1; then
+    echo "up ignored missing PostgreSQL $missing" >&2
+    exit 1
+  fi
+  grep -q 'Check PostgreSQL bind mounts' "$work/result"
+  cmp before-pin deploy/local/.env
+  test ! -e effective.json
+done
+mv pg/000001_test.sql pg/migrations/
+for setting in 'export SWITCHBACK_WORKER_IMAGE=' 'SWITCHBACK_WORKER_IMAGE = ' 'SWITCHBACK_WORKER_IMAGE: '; do
+  printf "%s'sha256:%064d'\n" "$setting" 4 >> deploy/local/.env
+  make local-repository-up local-repository-down >"$work/result"
+  python3 -I -B - <<'PY'
+import json
+import os
+
+for path in ("effective.json", "stopped.json"):
+    with open(path) as stream:
+        backend = json.load(stream)["services"]["switchback-backend"]
+    assert backend["environment"]["SWITCHBACK_WORKER_IMAGE"] == os.environ["TEST_IMAGE"]
+    assert backend["environment"]["SWITCHBACK_REPOSITORY_SNAPSHOT"] == "/opt/switchback/workspace-source"
+PY
+done
+test "$(cat deploy/local/.env.tmp)" = keep
+echo 'Local Compose provider paths, capabilities, pins and workspace mounts verified.'
