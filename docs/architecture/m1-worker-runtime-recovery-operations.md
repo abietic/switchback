@@ -28,7 +28,7 @@ stateDiagram-v2
     open --> exhausted: "lifecycle preemption"
     fencing --> exhausted: "fence unproven"
     provisioning --> exhausted: "single replacement failed"
-    reattaching --> exhausted: "continuity unproven"
+    reattaching --> exhausted: "AgentSession identity or capability unproven"
     verifying --> exhausted: "health regression"
 ```
 
@@ -66,8 +66,10 @@ SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0 make local-up
 在独立验收库和原 Engine 上启动专用 Backend，保留原 WorkingCopy、Agent 状态和容量预留。先停止旧 Backend，确认旧 Worker 已退出。不要将这个入口用于常驻多 Session 服务。默认 Compose 不传递这个开关。
 
 - 在 Backend 显式设置 `SWITCHBACK_RELAY_CODEX_RECOVERY_SESSION` 为目标 `worker-session-<32 位小写十六进制>`，并启用 `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=1`。使用已验证的仓库快照、固定 Engine 和隔离 relay 的 token 文件。关闭 YHC 和 Assistant，不挂载供应商密钥。
-- 只恢复 `deepseek-codex-first-report-v1` 中发起人匹配、当前 Run 和 Turn 已结算、仍为手动 `delivered` 的任务。没有活动 Turn 时才允许恢复。返工缺少独立快照时，最多沿同一 Task、Session、Runtime 和 AgentProfile 的 64 条连续返工关系追溯初始摘要。显式无效摘要或断链均禁止替换。
-- 专用 Backend 不派发排队任务或新 Turn。检查原通道已被隔离、新 generation 使用新进程身份、仅恢复原 AgentSession，且任务版本、两版产物、评审回执和 relay 计数不变。验收仍由发起人执行。
+- 仅处理指定 Session 下发起人、当前 Task、Run、原 Engine 预留和仓库快照均匹配的 `deepseek-codex-first-report-v1` 手动验收任务。专用 Backend 不派发排队任务或新 Turn。
+- 已交付场景要求当前 Run 和 Turn 均已结算，Task 仍为 `delivered`。返工缺少独立快照时，最多沿同一 Task、Session、Runtime 和 AgentProfile 的 64 条连续返工关系追溯初始摘要。核对任务版本、产物和评审回执不变。
+- 活跃场景要求当前 Run 有自己的工作副本基线，Task 和 Run 均为 `running`，原 Turn 已 `consumed`、未到期且未进入结算。ACP 恢复原 AgentSession 后，若无法确认旧请求的执行结果，保留健康的新 Runtime，原 Turn 以 `recovery_continuity_unproven` 终止。Task、Run 和 Session 一起进入 `waiting_user`。此时 incident 的 `recovered` 只表示 Runtime 已恢复，`continuity_status` 仍为 `unproven`。由发起人核对已有改动和外部副作用后再决定后续操作。
+- 两种场景均须核对原通道已被隔离、generation 只增加一次、原 AgentSession 身份不变，且没有重发 prompt、重复工具调用、增加 relay 请求或再次预留容量。
 - 等目标 incident 收敛后，停止专用 Backend 并移除 Session 变量，再按原配置启动普通 Backend。开关不改变数据表或原有连续性配额。
 
 ## 运行检查

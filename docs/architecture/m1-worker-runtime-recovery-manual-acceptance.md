@@ -11,7 +11,7 @@ _目标：证明 Runtime generation 可以安全替换一次，同时逻辑执�
 - Runtime 从 generation 1 变为 generation 2，ChannelEpoch 与 SecretLease 更新
 - 旧容器和旧 secret volume 在 replacement 获得写权限前已确认清理
 - 恢复不会自动重放 generation 1 的 prompt 或 Tool 调用
-- replacement 健康与 continuity 未证明前，incident 不得标记 recovered
+- 标记 `recovered` 前须确认 replacement 健康、原 AgentSession 已恢复，并单独记录原 Turn 的连续性结论
 - deadline/absolute expiry 可以抢占恢复，且不会被重置
 - 恢复耗尽时进入可操作的 waiting-user 状态，不启动 generation 3
 - 旧 generation 不能发布当前 Artifact 或 Display mutation
@@ -74,6 +74,16 @@ docker volume ls --filter label=com.switchback.worker-session-id=<worker-session
 
 禁止把 `docker start` 旧容器、复制旧 secret、修改数据库 generation 或重发旧 prompt 当作验收步骤。
 
+## 隔离 relay 的活跃 Turn 中断
+
+此项只验证 [指定 Codex Session 的恢复路径](m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)，不改变默认开关或完整验收门禁。
+
+1. 使用独立 Engine、空数据库和无外部路由的本地假上游。创建一个手动验收的编码 Task。让工具执行一次可计数的文件追加并运行测试，假上游收到工具结果后挂起最终响应。
+2. 核对 Turn 为 `consumed`，记录原身份、deadline、文件摘要、请求数、工具执行次数、连续性配额与 revision、Engine 预留数。只对该测试 Worker 发送 SIGKILL，确认原容器以 137 退出。
+3. 按运行手册切到指定 Session 的恢复 Backend。确认旧通道已隔离，只有一次替换，ACP 仅恢复原 AgentSession。观察至少 105 秒，覆盖心跳超时阈值和健康稳定窗口。
+4. 核对原 Turn 以 `recovery_continuity_unproven` 终止。Task、WorkerRun 和 Session 同时处于 `waiting_user`。确认只有一条启动命令、一次 prompt 和一次文件追加，文件摘要、请求数、配额及预留均未变化。
+5. 切回普通 Backend，确认同一 replacement 进程重连，ACK 和心跳继续推进。再次核对 Task 状态与身份，不提交新的 Turn 或 Accept。
+
 ## 负向矩阵
 
 | 场景 | 注入方式 | 预期 |
@@ -88,7 +98,8 @@ docker volume ls --filter label=com.switchback.worker-session-id=<worker-session
 | 无效或边界 journal heartbeat | 分别写入无法严格解码的 heartbeat payload，以及 `created_at == unhealthy_due_at` 的合法 payload | 两者都不能 satisfy watchdog 或创建 observation；T+90 仍按原 anchor 收敛为 unhealthy/recovery |
 | fencing 无法证明 | 让精确 cleanup 返回未确认 | incident exhausted，不创建 replacement，durable cleanup/reconciliation 可见 |
 | replacement provision 失败 | 在 generation 2 容器创建处失败 | attempt=1，Session/Run/Task waiting_user，不创建 generation 3 |
-| ACP continuity 不可证明 | replacement 无法 resume/load exact AgentSession 或旧 active Turn effect 未知 | `recovery_continuity_unproven`，不重放 prompt |
+| ACP 无法恢复 | replacement 无法 resume/load 原 AgentSession | incident `exhausted`，不重放 prompt |
+| 隔离 Codex 活跃 Turn 结果未知 | 原 AgentSession 已恢复，无法确认在途请求的结果 | 健康稳定后 incident `recovered`，Turn 连续性仍为 `unproven`，等待用户操作 |
 | stability window 内退化 | replacement heartbeat 失效或 runtime 非 active | incident exhausted，不再尝试 |
 | deadline 抢占 | 把服务端时间推进至原 AgentTurn deadline | Turn/Run `timed_out:agent_turn_deadline`，Session/Task waiting_user |
 | absolute expiry 抢占 | 把服务端时间推进至 Session absolute expiry | Session expired，Task 依 expiry contract 收敛，恢复资源被 fencing |

@@ -12,6 +12,7 @@ import (
 
 	"github.com/abietic/switchback/internal/platform/config"
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
+	"github.com/abietic/switchback/internal/workerruntime/domain"
 )
 
 const runtimeRecoveryStabilityWindow = 30 * time.Second
@@ -71,7 +72,7 @@ func (effects localRuntimeRecoveryEffects) FenceReplacementRuntime(
 	if effects.runner == nil {
 		return nil
 	}
-	if err := effects.checkRelayOwner(ctx, state); err != nil {
+	if err := effects.checkRelayAuthority(ctx, state, true); err != nil {
 		return err
 	}
 	target := state
@@ -139,8 +140,8 @@ func (effects localRuntimeRecoveryEffects) FenceLateProvisionedRuntime(
 	return errors.Join(fenceErr, cleanupErr)
 }
 
-// Check the same settled delivery during discovery and before each external
-// effect. Even another completed Run of the same Session cannot authorize it.
+// Discovery and recovery effects must refer to the same current Run. A
+// settled delivery and an interrupted prompt have distinct proof requirements.
 const codexRecoveryDeliverySQL = `
   SELECT a.agent_session_id
   FROM tasks t
@@ -160,8 +161,61 @@ const codexRecoveryDeliverySQL = `
     AND a.worker_run_id=w.worker_run_id AND a.worker_session_id=w.worker_session_id
     AND a.agent_session_id=x.agent_session_id AND a.agent_session_id<>''`
 
+// A consumed prompt can authorize restoring its Session, never replaying
+// the prompt. Pending settlement and deadline authority take precedence.
+const codexTurnBindingSQL = `
+  SELECT a.agent_turn_id, a.agent_session_id
+  FROM tasks t
+  JOIN worker_runs w ON w.task_id=t.task_id AND w.worker_run_id=t.current_worker_run_id
+  JOIN agent_turns a ON a.worker_run_id=w.worker_run_id AND a.worker_session_id=w.worker_session_id
+  WHERE t.tenant_id=session.tenant_id AND t.initiator_user_id=session.user_id
+    AND t.worker_session_id=session.worker_session_id AND t.task_id=session.bound_task_id
+    AND t.acceptance_mode='manual'
+    AND w.worker_run_id=session.active_worker_run_id AND w.worker_session_id=session.worker_session_id
+    AND w.agent_profile_id='` + config.DeepSeekFirstReportV1 + `'
+    AND runtime.worker_session_id=session.worker_session_id AND runtime.worker_run_id=w.worker_run_id
+    AND a.mode IN ('prompt','queue') AND a.agent_session_id<>''`
+
+const codexInterruptedTurnSQL = codexTurnBindingSQL + `
+    AND t.status='running' AND w.status='running'
+    AND w.start_snapshot->>'working_copy_checkpoint_digest'<>''
+    AND a.status='consumed'
+    AND a.terminal_at IS NULL AND a.deadline_at>clock_timestamp()
+    AND NOT EXISTS (SELECT 1 FROM worker_turn_settlements x WHERE x.agent_turn_id=a.agent_turn_id)`
+
 const recoveryCandidateScopeSQL = `
-  AND ($3::text='' OR (session.worker_session_id=$3 AND EXISTS (` + codexRecoveryDeliverySQL + `)))`
+  AND ($3::text='' OR (session.worker_session_id=$3 AND
+       (EXISTS (` + codexRecoveryDeliverySQL + `) OR EXISTS (` + codexInterruptedTurnSQL + `))))`
+
+// Before fencing, the failed Runtime still owns the Session. After reservation
+// the Session points to the replacement but the incident pins the predecessor.
+const checkCodexIncidentSQL = `
+SELECT EXISTS (
+ SELECT 1 FROM worker_sessions session
+ JOIN runtime_instances runtime USING(worker_session_id)
+ JOIN runtime_recovery_incidents i ON i.failed_runtime_instance_id=runtime.runtime_instance_id
+   AND i.worker_session_id=session.worker_session_id AND i.tenant_id=session.tenant_id
+ WHERE session.tenant_id=$1 AND session.worker_session_id=$2 AND session.user_id=$3
+   AND runtime.runtime_instance_id=$4 AND runtime.generation=$5 AND runtime.worker_run_id=$6
+   AND i.incident_id=$9 AND i.worker_run_id=$6 AND i.agent_turn_id=$8
+   AND i.failed_generation=$5 AND i.failed_channel_epoch=runtime.control_channel_epoch
+   AND i.phase=$10 AND i.revision=$11
+   AND session.active_runtime_instance_id=COALESCE(i.replacement_runtime_instance_id,i.failed_runtime_instance_id)
+`
+
+const checkInterruptedCodexSQL = checkCodexIncidentSQL + `
+   AND session.status='recovering' AND i.phase IN ('fencing','provisioning','reattaching')
+   AND ($8::text,$7::text) IN (` + codexInterruptedTurnSQL + `)
+)`
+
+// Exhaustion has already paused the Task and failed the Turn. This proof
+// permits cleanup of the pinned lost Runtime only, never a new attachment.
+const checkExhaustedCodexSQL = checkCodexIncidentSQL + `
+   AND session.status='waiting_user' AND i.phase='exhausted'
+   AND ($8::text,$7::text) IN (` + codexTurnBindingSQL + `
+     AND t.status='waiting_user' AND w.status='waiting_user'
+     AND a.status='failed' AND a.terminal_reason='runtime_recovery_failed' AND a.terminal_at IS NOT NULL)
+)`
 
 const checkCodexRecoverySQL = `
 SELECT EXISTS (
@@ -175,17 +229,25 @@ SELECT EXISTS (
 // The reservation belongs to the Session's original dispatch, even after Rework.
 // Check the physical Engine before cleanup and again before replacement after a restart.
 func (effects localRuntimeRecoveryEffects) checkRelayOwner(ctx context.Context, state workerapp.RuntimeRecoveryState) error {
+	return effects.checkRelayAuthority(ctx, state, false)
+}
+
+func (effects localRuntimeRecoveryEffects) checkRelayAuthority(ctx context.Context, state workerapp.RuntimeRecoveryState, cleanup bool) error {
 	runner := effects.runner
 	if runner.configuration.RelayTokenFile == "" && !config.UsesIsolatedRelay(state.AgentProfileID) {
 		return nil
 	}
 	codex := runner.configuration.CodexRecoverySession != ""
 	allowed := state.AgentProfileID == config.DeepSeekYHCFirstReportV1 && runner.configuration.YHCAgentProfileEnabled
+	exhausted := cleanup && state.Phase == domain.RecoveryExhausted && state.TaskStatus == "waiting_user"
+	interrupted := (state.TaskStatus == "running" || exhausted) && state.WorkerRunID != "" &&
+		state.WorkerRunID == state.RuntimeWorkerRunID && state.AgentTurnID != "" && state.Trigger.Eligible()
 	if codex {
+		settled := state.TaskStatus == "delivered" && state.WorkerRunID == "" && state.AgentTurnID == ""
 		allowed = runner.configuration.RuntimeRecoveryEnabled && state.AgentProfileID == config.DeepSeekFirstReportV1 &&
 			state.WorkerSessionID == runner.configuration.CodexRecoverySession && state.AgentSessionID != "" &&
-			state.WorkerRunID == "" && state.AgentTurnID == "" && state.RuntimeWorkerRunID != "" &&
-			state.TaskStatus == "delivered" && state.WorkingCopyCheckpointDigest == "sha256:"+runner.configuration.repositoryDigest
+			(settled || interrupted) && state.RuntimeWorkerRunID != "" &&
+			state.WorkingCopyCheckpointDigest == "sha256:"+runner.configuration.repositoryDigest
 	}
 	if runner.configuration.RelayTokenFile == "" || !allowed ||
 		state.TenantID != runner.configuration.Profile.TenantID || !runner.configuration.allowsActor(state.UserID) {
@@ -193,13 +255,22 @@ func (effects localRuntimeRecoveryEffects) checkRelayOwner(ctx context.Context, 
 	}
 	if codex {
 		var ok bool
-		err := runner.pool.QueryRow(ctx, checkCodexRecoverySQL, state.TenantID, state.WorkerSessionID, state.UserID,
-			state.FailedRuntimeInstanceID, state.FailedGeneration, state.RuntimeWorkerRunID, state.AgentSessionID).Scan(&ok)
+		query := checkCodexRecoverySQL
+		args := []any{state.TenantID, state.WorkerSessionID, state.UserID, state.FailedRuntimeInstanceID,
+			state.FailedGeneration, state.RuntimeWorkerRunID, state.AgentSessionID}
+		if interrupted {
+			query = checkInterruptedCodexSQL
+			if exhausted {
+				query = checkExhaustedCodexSQL
+			}
+			args = append(args, state.AgentTurnID, state.IncidentID, state.Phase, state.IncidentRevision)
+		}
+		err := runner.pool.QueryRow(ctx, query, args...).Scan(&ok)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return fmt.Errorf("Codex recovery requires the current settled manual delivery")
+			return fmt.Errorf("Codex recovery lacks the current manual Task and Turn binding")
 		}
 	}
 	sample, err := runner.provisioner.SampleFirstReportCapacity(ctx, runner.configuration.FirstReportEngineID)
@@ -319,6 +390,15 @@ WHERE agent_turn_id=$1 AND worker_session_id=$2 AND worker_run_id=$3`,
 			// The pinned ACP stack can reattach Session state, but it does not prove
 			// the lost prompt/Tool effect. Never resend the prompt automatically.
 			attachment.ContinuityProven = false
+		}
+		if effects.runner.configuration.CodexRecoverySession != "" {
+			if turnStatus != "consumed" {
+				return workerapp.RuntimeRecoveryAttachmentEvidence{}, fmt.Errorf("interrupted Codex Turn no longer current")
+			}
+			if err := effects.checkRelayOwner(ctx, state); err != nil {
+				return workerapp.RuntimeRecoveryAttachmentEvidence{}, err
+			}
+			attachment.SessionOnly = true
 		}
 	}
 	if err := processWorkerControlEvent(
