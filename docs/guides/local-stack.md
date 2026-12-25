@@ -4,7 +4,7 @@
 
 ## 先检查配置
 
-在仓库根目录准备 Make、OpenSSL、Bash 和带 Compose 插件的 Docker CLI。先确认当前终端能找到插件。只检查配置无需启动 Engine。
+在仓库根目录准备 Make、OpenSSL 和带 Compose 插件的 Docker CLI。只检查配置无需启动 Engine。检查密钥挂载和启动服务还需要 Python 3，以及支持 `config --format json --no-path-resolution` 的 Compose。
 
 ```sh
 docker compose version && docker context show
@@ -44,12 +44,14 @@ make local-config
 
 | 当前条件 | 初始化结果 |
 | --- | --- |
-| `deploy/local/.env` 已有对应的 `变量名=` 行 | 保留设置。路径空缺或不可用时手动修正 |
+| `deploy/local/.env` 已有对应赋值，包括 `export` 前缀、等号两侧空白或冒号分隔 | 保留设置。路径空缺或不可用时手动修正 |
 | 备用路径不存在 | 以 `0600` 创建空占位文件，写入路径 |
 | 已有空的普通文件 | 只登记路径，保留文件权限和时间 |
 | 备用文件有内容，或路径是符号链接、目录等 | 在解析配置前提示核对路径。首次生成的基础配置可能已经存在 |
 
 确认归属后在 `deploy/local/.env` 填入**文件的绝对路径**。Kimi Code 用 `SWITCHBACK_KIMI_KEY_FILE`，DeepSeek 用 `SWITCHBACK_DEEPSEEK_KEY_FILE`。默认文件分别是 `.switchback/local/provider/kimi.key` 和 `.switchback/local/provider/deepseek.key`。仅在 shell 导出变量不会补上脚本检查的配置行。
+
+手填路径含 `#`、`$` 或空格且不含单引号时，用单引号包住路径，例如 `SWITCHBACK_KIMI_KEY_FILE='/opt/keys/team #1/$local/kimi.key'`。不要在路径中使用换行。
 
 ### 检查实际文件
 
@@ -59,7 +61,9 @@ make local-config
 make local-key-check
 ```
 
-这条命令包含 `make local-config`。[文件检查](../../deploy/local/provider-files.sh)按 Compose 最终插值检查两个路径，要求它们都是非空的普通文件，拒绝符号链接。它只检查宿主文件属性。[Assistant 入口](../../images/assistant-litellm/entrypoint.sh)还要求容器内 `10001:10001` 能读取文件，且内容不全是空白。遇到 `requires a readable` 时核对挂载与该身份的读权限，保持最小授权。这两步都没有验证模型是否接受密钥。
+这条命令包含 `make local-config`。[文件检查](../../deploy/local/provider-files.py)核对 Backend 和 Assistant 各自的只读挂载。对每个提供方，两边必须使用同一条绝对路径，指向非空普通文件，拒绝符号链接。检查只读宿主文件属性。
+
+[Assistant 入口](../../images/assistant-litellm/entrypoint.sh)还要求容器内 `10001:10001` 能读取文件，且内容不全是空白。遇到 `requires a readable` 时核对挂载与该身份的读权限，保持最小授权。这两步都没有验证模型是否接受密钥。
 
 ## 启动默认栈
 

@@ -1,4 +1,5 @@
 """Exercise local initialization and the Assistant key checks without Docker or a model."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -22,7 +23,7 @@ class BootstrapTests(unittest.TestCase):
         self.env = self.root / "deploy/local/.env"
         self.env.parent.mkdir(parents=True)
         shutil.copy(REPO / "deploy/local/bootstrap-env.sh", self.env.parent)
-        shutil.copy(REPO / "deploy/local/provider-files.sh", self.env.parent)
+        shutil.copy(REPO / "deploy/local/provider-files.py", self.env.parent)
         shutil.copy(REPO / "Makefile", self.root)
         self.provider = self.root / ".switchback/local/provider"
         self.provider.mkdir(parents=True)
@@ -48,11 +49,17 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, output)
         return self.env.read_text() if self.env.exists() else ""
 
+    def assert_path(self, config, name, path):
+        value, = [line.split("=", 1)[1] for line in config.splitlines() if line.startswith(name + "=")]
+        if value.startswith('"'):
+            value = json.loads(value).replace("$$", "$")
+        self.assertEqual(value, str(path))
+
     def test_fresh_install_then_repeat_after_populating_keys(self):
         self.provider.rmdir()
         config = self.bootstrap()
         for name, path in [(KIMI, self.kimi), (DEEPSEEK, self.deepseek)]:
-            self.assertIn(f"{name}={path}\n", config)
+            self.assert_path(config, name, path)
             self.assertEqual(path.read_bytes(), b"")
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
             path.write_bytes(MARKER)
@@ -86,6 +93,19 @@ class BootstrapTests(unittest.TestCase):
                 if not ready:
                     self.assertIn(b"DeepSeek" if kimi.strip() else b"Kimi", result.stderr)
 
+    def test_recording_preflight_stops_before_guest_or_evidence_creation(self):
+        output = self.root / "recording"
+        cmd = [REPO / "scripts/run-yhc-report-review-browser", output, self.root / "docker",
+               "demo", "/guest/runner", self.root / "missing.mjs"]
+        for args, reason in [(["--output-parent", "/tmp"], b"--output-parent"),
+                             (["--output-parent=/var/lib/switchback-engine"], b"LIMA_HOME")]:
+            result = subprocess.run(cmd + args, cwd=self.root, capture_output=True, timeout=10,
+                                    env={"PATH": os.defpath, "HOME": str(self.root)})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(reason, result.stderr)
+            self.assertFalse(output.exists())
+            self.assertFalse((self.root / "docker-ran").exists())
+
     def test_missing_compose_plugin_does_not_initialize_or_build(self):
         (self.root / "docker").write_text("#!/bin/sh\nexit 125\n")
         for target in ("local-config", "local-up"):
@@ -101,8 +121,11 @@ class BootstrapTests(unittest.TestCase):
         subprocess.run(["sh", "deploy/local/bootstrap-env.sh"], check=True, cwd=directory,
                        capture_output=True, timeout=15)
         config = (directory / "deploy/local/.env").read_text()
-        for name in ("SWITCHBACK_HOST_DATA_ROOT", KIMI, DEEPSEEK):
-            self.assertTrue(f'{name}="{self.root}/checkout #1 $$VAR \\"quoted\\"/.switchback/' in config)
+        data = directory / ".switchback/local"
+        self.assertIn('checkout #1 $$VAR \\"quoted\\"/', config)
+        self.assert_path(config, "SWITCHBACK_HOST_DATA_ROOT", data)
+        self.assert_path(config, KIMI, data / "provider/kimi.key")
+        self.assert_path(config, DEEPSEEK, data / "provider/deepseek.key")
 
     def test_local_up_checks_effective_files_before_building(self):
         self.bootstrap()
@@ -112,12 +135,22 @@ class BootstrapTests(unittest.TestCase):
         docker.write_text(
             '#!/bin/sh\ncase "$*" in\n'
             '  "compose version"|*"config --quiet") exit 0 ;;\n'
-            '  *"config --environment") cat overrides; exit "$(cat status)" ;;\n'
+            '  *"config --format json --no-path-resolution") cat overrides; exit "$(cat status)" ;;\n'
             '  *) touch docker-ran; exit 42 ;;\nesac\n'
         )
         override = self.root / "shell override = #1"
         settings = self.root / "overrides"
-        settings.write_text(f"OTHER={MARKER.decode()}{KIMI}={self.kimi}\n{DEEPSEEK}={override}\n")
+        def mount(provider, path):
+            return {"target": f"/run/switchback-provider/{provider}.key", "type": "bind",
+                    "read_only": True, "source": str(path).replace("$", "$$")}
+
+        def configure(second):
+            settings.write_text(json.dumps({"other": MARKER.decode(), "services": {
+                "assistant-litellm": {"volumes": [mount("kimi", self.kimi), mount("deepseek", override)]},
+                "switchback-backend": {"volumes": [mount("kimi", self.kimi), second]},
+            }}))
+
+        configure(mount("deepseek", override))
         status = self.root / "status"
         status.write_text("0")
         self.bootstrap("local-up", blocked=DEEPSEEK)
@@ -129,14 +162,20 @@ class BootstrapTests(unittest.TestCase):
         override.unlink()
         override.write_bytes(MARKER)
         self.bootstrap("local-key-check")
-        result = subprocess.run(["bash", "deploy/local/provider-files.sh", "--source", DEEPSEEK],
-                                cwd=self.root, env={"PATH": str(self.root) + os.pathsep + os.defpath},
+        result = subprocess.run(["python3", "-I", "-B", "deploy/local/provider-files.py", "--source", DEEPSEEK],
+                                cwd=self.root, env={"PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
                                 capture_output=True, timeout=10, check=True)
         self.assertEqual(result.stdout, os.fsencode(override) + b"\n")
-        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(MARKER.strip(), result.stderr)
+        self.assertNotIn(os.fsencode(override), result.stderr)
+        configure(mount("deepseek", self.deepseek))
+        self.bootstrap("local-up", blocked=DEEPSEEK)
+        configure(dict(mount("deepseek", override), read_only=False))
+        self.bootstrap("local-up", blocked=DEEPSEEK)
         # Even complete-looking output from a failed Compose process must block startup.
+        configure(mount("deepseek", override))
         status.write_text("1")
-        self.bootstrap("local-up", blocked=KIMI)
+        self.bootstrap("local-up", blocked="config --format json")
 
     def test_lost_env_does_not_erase_or_silently_adopt_existing_keys(self):
         for path in (self.kimi, self.deepseek):
@@ -169,6 +208,16 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.bootstrap(), config)
         for path in (self.kimi, self.deepseek):
             self.assertEqual(path.read_bytes(), MARKER)
+
+    def test_compose_assignment_syntax_does_not_duplicate_operator_settings(self):
+        original = (f"export {KIMI}='/operator/kimi.key'\n"
+                    f"  {DEEPSEEK} = '/operator/deepseek.key'\n"
+                    "  SWITCHBACK_ASSISTANT_LITELLM_PROXY_KEY = keep\n"
+                    "SWITCHBACK_GRAFANA_PASSWORD: preserve\n")
+        self.env.write_text(original)
+        self.assertTrue(self.bootstrap() == original, "operator settings changed")
+        self.assertFalse(self.kimi.exists())
+        self.assertFalse(self.deepseek.exists())
 
     def test_real_provider_requires_explicit_keys_before_docker(self):
         scripts = self.root / "scripts"
@@ -233,14 +282,14 @@ class BootstrapTests(unittest.TestCase):
         self.env.write_text(f"{KIMI}={self.kimi}")
         config = self.bootstrap()
         self.assertIn(f"{KIMI}={self.kimi}\n", config)
-        self.assertIn(f"{DEEPSEEK}={self.deepseek}\n", config)
+        self.assert_path(config, DEEPSEEK, self.deepseek)
         self.assertEqual(self.kimi.read_bytes(), MARKER)
         self.assertEqual(self.bootstrap(), config)
 
     def test_existing_empty_file_is_reused_without_opening_for_write(self):
         self.kimi.touch(mode=0o400)
         os.utime(self.kimi, (1000, 1000))
-        self.assertIn(f"{KIMI}={self.kimi}\n", self.bootstrap())
+        self.assert_path(self.bootstrap(), KIMI, self.kimi)
         self.assertEqual(self.kimi.stat().st_mtime, 1000)
         self.assertEqual(stat.S_IMODE(self.kimi.stat().st_mode), 0o400)
 

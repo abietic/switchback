@@ -16,14 +16,24 @@ named_reports=false
 api_migration=false
 close_session=false
 recover_worker=false
+output_parent=
+previous=
 for option in "$@"; do
+  if [[ "$previous" == --output-parent ]]; then output_parent=$option; fi
   case "$option" in
+    --output-parent=*) output_parent=${option#*=} ;;
     --named-reports) named_reports=true ;;
     --recover-worker) recover_worker=true ;;
     --close-session) close_session=true ;;
     --api-migration) api_migration=true ;;
   esac
+  previous=$option
 done
+# Match record-browser.mjs before starting the privileged guest runner.
+if [[ "${output_parent%/}" != /var/lib/switchback-engine ]]; then
+  echo 'Browser recording requires --output-parent /var/lib/switchback-engine on the guest.' >&2
+  exit 2
+fi
 [[ "$vm" =~ ^[a-zA-Z0-9_-]+$ && "$runner" = /* && "$lima" = /* && "$playwright" = /* ]]
 unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -74,8 +84,9 @@ for ((i=0; i<listen_attempts; i++)); do
 done
 gate=$(sed -n 's/^browser-gate //p' "$log" | jq -ce 'select(.stage=="listen")')
 web_ip=$(jq -er .web_ip <<< "$gate")
-guest_evidence=$(jq -er .guest_evidence <<< "$gate")
-[[ "$guest_evidence" =~ ^/[a-zA-Z0-9_/-]+/switchback-first-report-stub-[a-z0-9_]+$ ]]
+reported_path=$(jq -er .guest_evidence <<< "$gate")
+[[ "$reported_path" =~ ^/var/lib/switchback-engine/switchback-first-report-stub-[a-z0-9_]+$ ]]
+guest_evidence=$reported_path
 port=$(python3 - "$web_ip" <<'PY'
 import ipaddress
 import socket

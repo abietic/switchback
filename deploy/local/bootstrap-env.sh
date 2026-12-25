@@ -50,8 +50,13 @@ append_setting() {
   setting "$1" "$2" >> "$env_file"
 }
 
+has_setting() {
+  # Detect Compose assignments without sourcing the operator's file.
+  grep -Eq "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[:=]" "$env_file"
+}
+
 ensure_value() {
-  if ! grep -q "^$1=" "$env_file"; then
+  if ! has_setting "$1"; then
     append_setting "$1" "$2"
   fi
 }
@@ -60,7 +65,7 @@ configure_key() {
   phase=$1
   name=$2
   fallback=$3
-  if grep -q "^${name}=" "$env_file"; then
+  if has_setting "$name"; then
     return 0
   fi
 

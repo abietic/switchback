@@ -49,7 +49,9 @@ Switchback 订阅单的基线和后续候选保留在 [#23](https://github.com/a
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   candidate=b29e34675745352bbd22124af29ed05c99851535
-  git diff --binary --no-ext-diff --no-textconv "$candidate^" "$candidate" > "$work/change.patch"
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git diff --binary --no-ext-diff --no-textconv --no-color -U3 \
+      --src-prefix=a/ --dst-prefix=b/ "$candidate^" "$candidate" > "$work/change.patch"
   python3 -B scripts/repository_workspace.py replay --repo . \
     --commit 29ca2ea186ff34aabf76e0e27c8d163854654d4a --output "$work/replay" \
     --patch "$work/change.patch" \
@@ -76,7 +78,9 @@ Switchback 订阅单的基线和后续候选保留在 [#23](https://github.com/a
 
 ## YHC 作为编码执行器
 
-公开复核可从 [YHC #346 合并版](https://github.com/abietic/yhc/commit/c243234abc7340fb2b13f29ac526f864d0995135) 查 `internal/buildinfo` 的最终改动。下表的 `18f76a95`、`6c2f0d22`、`92e13aae` 是当时的中间版本，默认克隆和该 PR 中都没有找到。下文的二进制、测试数量和 Task 结果来自当时的验收记录。
+从 [YHC #346 合并版](https://github.com/abietic/yhc/commit/c243234abc7340fb2b13f29ac526f864d0995135) 可以核对 `internal/buildinfo`。以 `4b643f49` 为起点，在临时副本中将 `buildinfo.go` 和 `buildinfo_test.go` 的改动按依赖替换、CGO JSON 字段、CGO 文本输出依次应用。每一步先用 `git diff --binary` 取差异，再暂存这两个文件。三份差异的摘要分别与订阅单、下表首单和第二单相符。
+
+下表的 `18f76a95`、`6c2f0d22`、`92e13aae` 是当时的中间版本，默认克隆和该 PR 中都没有找到。匹配两份文件的改动无法验证当时的完整源码树。下文的二进制、测试数量和 Task 结果来自当时的验收记录。
 
 旧版 YHC 在 Switchback 的正式 Task 中修改了自己的候选源码。从验收后的提交构建的新版 YHC 接下第二单，完成了第二个补丁。两单使用 `deepseek-yhc-coding-v1` 和 `deepseek-v4-pro`。Switchback 通过 ACP 驱动 YHC，模型代理经宿主网络访问 DeepSeek。两单共用专用 Linux Engine，各自使用独立的服务栈、数据库和 Session。
 

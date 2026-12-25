@@ -72,12 +72,15 @@ and install full Chromium. Recording opens a visible browser and needs a display
 Node.js, jq, SSH, curl and Python 3. Set `LIMA_HOME` if the selected VM's
 `ssh.config` lives outside the default `~/.lima`. The host command opens a
 loopback-only SSH forward and follows the same guest checks as the API smoke.
+The [recorder](record-browser.mjs) only signals runs directly under
+`/var/lib/switchback-engine`. Verify that this directory exists on the guest
+outside the checkout. Run the following from the desktop checkout root.
 
 ```sh
 playwright_module_path="$PWD/web/node_modules/playwright/index.mjs"
 ./scripts/run-yhc-report-review-browser "$new_private_output_dir" "$limactl_path" "$vm" \
   "$guest_checkout/scripts/run-yhc-report-review-acceptance" "$playwright_module_path" \
-  --engine-id "$engine_id" --output-parent "$guest_evidence_parent" \
+  --engine-id "$engine_id" --output-parent /var/lib/switchback-engine \
   --worker-image "$worker_image" --backend-image "$backend_image" \
   --web-image "$web_image" --postgres-image "$postgres_image" \
   --argus-binary "$guest_argus_binary" --argus-sha256 "$argus_sha256" \

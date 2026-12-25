@@ -95,18 +95,24 @@ runtime-recovery-acceptance:
 failure-acceptance:
 	./scripts/run-failure-acceptance
 
-local-env:
-	./deploy/local/bootstrap-env.sh
-
 .PHONY: local-key-check
-local-config:
+# Share one bootstrap even for "make -j local-env local-config". Running
+# local-env on its own still works without Docker.
+local-env:
+ifneq ($(filter local-key-check local-up,$(MAKECMDGOALS)),)
+	@command -v python3 >/dev/null || { echo 'python3 is required to check Compose mounts.' >&2; exit 1; }
+endif
+ifneq ($(filter local-config local-key-check local-up,$(MAKECMDGOALS)),)
 	@docker compose version >/dev/null 2>&1 || { \
 		echo 'Before initializing deploy/local/.env, check that docker compose version works in this shell.' >&2; exit 1; }
+endif
 	./deploy/local/bootstrap-env.sh
+
+local-config: local-env
 	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml config --quiet
 
 local-key-check: local-config
-	bash deploy/local/provider-files.sh
+	python3 -I -B deploy/local/provider-files.py
 
 local-up: local-key-check
 	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml --profile image-build build switchback-web switchback-backend assistant-litellm worker-image

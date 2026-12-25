@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise real Compose interpolation without contacting an Engine or a model.
 set -euo pipefail
+umask 077
 unset CDPATH
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
@@ -9,12 +10,13 @@ work=$(cd "$work" && pwd -P)
 root="$work/"'checkout #1 $UNSET_PATH'
 mkdir -p "$root/deploy/local"
 cp Makefile "$root/"
-cp deploy/local/{bootstrap-env.sh,compose.yaml,provider-files.sh} "$root/deploy/local/"
+cp deploy/local/{bootstrap-env.sh,compose.yaml,provider-files.py} "$root/deploy/local/"
 cd "$root"
 unset DOCKER_CONTEXT SWITCHBACK_HOST_DATA_ROOT SWITCHBACK_KIMI_KEY_FILE SWITCHBACK_DEEPSEEK_KEY_FILE
 export DOCKER_HOST="unix://$work/no-engine.sock"
 docker compose version
-make local-config
+make -j2 local-env local-config >"$work/init"
+[[ $(grep -c '^Local environment is ready:' "$work/init") == 1 ]]
 provider="$root/.switchback/local/provider"
 if make local-key-check >"$work/result" 2>&1; then
   echo "empty provider files passed" >&2
@@ -24,7 +26,7 @@ grep -q SWITCHBACK_KIMI_KEY_FILE "$work/result"
 printf '%s\n' example > "$provider/kimi.key"
 printf '%s\n' example > "$provider/deepseek.key"
 make local-key-check
-[[ $(bash deploy/local/provider-files.sh --source SWITCHBACK_KIMI_KEY_FILE) == "$provider/kimi.key" ]]
+[[ $(python3 -I -B deploy/local/provider-files.py --source SWITCHBACK_KIMI_KEY_FILE) == "$provider/kimi.key" ]]
 export SWITCHBACK_DEEPSEEK_KEY_FILE="$work/alternate = location"
 if make local-key-check >"$work/result" 2>&1; then
   echo "missing shell override passed" >&2
@@ -32,5 +34,20 @@ if make local-key-check >"$work/result" 2>&1; then
 fi
 grep -q SWITCHBACK_DEEPSEEK_KEY_FILE "$work/result"
 printf '%s\n' alternate > "$SWITCHBACK_DEEPSEEK_KEY_FILE"
-[[ $(bash deploy/local/provider-files.sh --source SWITCHBACK_DEEPSEEK_KEY_FILE) == "$SWITCHBACK_DEEPSEEK_KEY_FILE" ]]
+[[ $(python3 -I -B deploy/local/provider-files.py --source SWITCHBACK_DEEPSEEK_KEY_FILE) == "$SWITCHBACK_DEEPSEEK_KEY_FILE" ]]
+for suffix in $'\n' $'\n-suffix'; do
+  if SWITCHBACK_DEEPSEEK_KEY_FILE="$provider/deepseek.key$suffix" make local-key-check >"$work/result" 2>&1; then
+    echo 'a truncated source path was accepted' >&2
+    exit 1
+  fi
+  grep -q SWITCHBACK_DEEPSEEK_KEY_FILE "$work/result"
+done
+unset SWITCHBACK_DEEPSEEK_KEY_FILE
+# A manually configured single-quoted path must survive another initialization.
+sed '/^SWITCHBACK_KIMI_KEY_FILE=/d; /^SWITCHBACK_DEEPSEEK_KEY_FILE=/d' deploy/local/.env > "$work/edited"
+printf "export SWITCHBACK_KIMI_KEY_FILE='%s'\n  SWITCHBACK_DEEPSEEK_KEY_FILE = '%s'\n" \
+  "$provider/kimi.key" "$provider/deepseek.key" >> "$work/edited"
+cp "$work/edited" deploy/local/.env
+make local-key-check
+cmp "$work/edited" deploy/local/.env
 echo 'Local Compose provider paths verified.'
