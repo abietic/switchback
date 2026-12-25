@@ -1,15 +1,34 @@
-# 单用户 Codex 订阅连接
+# Codex 订阅连接与故障验收
 
-M1 操作员在部署选定的 Docker Engine 上管理自己的 Codex 登录。正式镜像内的 Codex 固定为 0.144.1。管理容器只挂本用户专用的 named volume，按 tenant、actor 和 harness 区分。关闭管理容器会保留该卷。控制面私有目录的权限为 0700，原生进程继承独立 HOME、CODEX_HOME 和固定 PATH。并发登录、登出和状态操作共用排他锁。设备码只在交互终端显示，Docker 日志驱动关闭。
+在已有多用户部署中，优先从[用户连接页](#用户自助连接-codex)操作本人的订阅。部署维护者可按[单用户 Task 配置](#正式-task-部署)或[多用户认证配置](#同一个-backend-的两名订阅用户)选择入口。演练故障使用[隔离的测试账号](#一条命令复验三种订阅故障)。
+
+## 管理单用户账号卷
+
+在部署选定的 Docker Engine 上管理自己的 Codex 登录。正式镜像内的 Codex 固定为 0.144.1。管理容器只挂本用户专用的 named volume，按 tenant、actor 和 harness 区分。关闭管理容器会保留该卷。控制面私有目录的权限为 0700，原生进程继承独立 HOME、CODEX_HOME 和固定 PATH。并发登录、登出和状态操作共用排他锁。设备码只在交互终端显示，Docker 日志驱动关闭。
+
+`--image` 接受完整、已在 Engine 上受信任的镜像 ID。默认使用本地部署的 `tenant-local`、`user-local`。操作员可为另一个独立部署使用其服务端配置的 tenant 和 actor。账号命令有本机 Docker 管理权限，不能直接包装为接受客户端身份或镜像参数的 HTTP 接口。退出仅处理该连接。维护方保管账号卷，清理验收栈时保留它。
+
+`ENGINE_ID` 取部署的 Engine ID，`TRUSTED_WORKER_IMAGE_ID` 取本次核准的 Worker 镜像 ID。先查状态，管理脚本会创建或复用账号卷。
 
 ```sh
 python3 -B scripts/codex_account_container.py status --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
-python3 -B scripts/codex_account_container.py connect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
-python3 -B scripts/codex_account_container.py limits --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
-python3 -B scripts/codex_account_container.py disconnect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
 ```
 
-`--image` 接受完整、已在 Engine 上受信任的镜像 ID。默认使用本地部署的 `tenant-local`、`user-local`。操作员可为另一个独立部署使用其服务端配置的 tenant 和 actor。账号命令有本机 Docker 管理权限，不能直接包装为接受客户端身份或镜像参数的 HTTP 接口。退出仅处理该连接。维护方保管账号卷，清理验收栈时保留它。
+需要连接时运行以下命令。本人完成设备授权，随后再查状态或额度。不要分享设备码。
+
+```sh
+python3 -B scripts/codex_account_container.py connect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+```
+
+```sh
+python3 -B scripts/codex_account_container.py limits --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+```
+
+仅在决定退出这份连接后执行断开命令。它会影响后续任务。
+
+```sh
+python3 -B scripts/codex_account_container.py disconnect --engine-id "$ENGINE_ID" --image "$TRUSTED_WORKER_IMAGE_ID"
+```
 
 ### 已验的原生执行路径
 
@@ -27,7 +46,7 @@ python3 -B test/acceptance/repositorycoding/native_environment.py --worker-image
 
 在固定 tenant、actor 的独立 Linux Docker Engine 上启用 `codex-native-subscription-v1`。Backend 用服务端身份选择账号卷，Worker 内的非特权工具只接触 WorkingCopy。每个 runtime generation 都有独立的控制 socket。账号进程与 Worker 共用网络命名空间，OpenAI 请求经 Docker 网桥、Linux Engine 和宿主已有的网络出口发送。Docker Socket 仅挂给 Backend。两个真实任务均已通过这条出口读取账号状态并完成模型调用。
 
-准备独立数据根、固定提交快照和当前分支构建的 Backend 与 Worker 镜像。Engine 须支持经典 overlay2 和 XFS project quota。在 **Engine 所在机器** 执行，`SWITCHBACK_WORKER_IMAGE` 使用完整的可信镜像 ID。对 YHC 选择带仓库所需 Go 版本的镜像。以下 Compose 覆盖使用支持 `!override` 的 Compose 版本。
+先按[本地配置说明](../guides/local-stack.md#先检查配置)核对已有密钥路径。即使订阅覆盖文件移除了挂载，`make local-env` 仍会写入本地文件。按[仓库快照步骤](repository-coding.md#准备只读快照)准备 `RUN_DIR/base`，另备独立数据根和当前分支构建的 Backend 与 Worker 镜像。Engine 须支持经典 overlay2 和 XFS project quota。在 **Engine 所在机器** 执行，`SWITCHBACK_WORKER_IMAGE` 使用完整的可信镜像 ID。对 YHC 选择带仓库所需 Go 版本的镜像。以下 Compose 覆盖使用支持 `!override` 的 Compose 版本。
 
 ```sh
 make local-env
@@ -77,12 +96,6 @@ pair history
 
 ### 一条命令复验三种订阅故障
 
-从 Switchback checkout 根目录运行：
-
-```sh
-./scripts/run-subscription-fault-acceptance
-```
-
 入口从 `.switchback/subscription-faults.json` 读取专用引擎和四个受信任的本地镜像 ID。第一次使用时，准备待验版本的 Backend、原生 Worker、生产 Web 和项目支持的 PostgreSQL 镜像，使用 `docker image inspect --format '{{.Id}}' IMAGE` 取完整 ID。引擎需要 Linux、经典 overlay2、XFS 项目配额、Git、Python 3 和现有 first-report 验收所用的 Docker/XFS 工具。启动命令的机器需要 Python 3.9+、Node，以及在 `web/` 下执行过 `npm ci` 和 `npx playwright install chromium` 的浏览器环境。
 
 ```json
@@ -96,7 +109,13 @@ pair history
 }
 ```
 
-远程模式使用操作员的 SSH host 别名、非交互 `sudo -n` 和临时环回端口转发。可用 `ssh_config` 指定 SSH 配置文件。在 Linux 引擎本机执行时省略 `ssh_host`。可用 `state_root` 选择引擎上现有的私有回执父目录，默认 `/var/tmp`。每次运行都会创建新的数据库、租户、账号卷和无外网出口的网络。夹具在临时 Worker 镜像中模拟账号状态和回环 Responses，实际运行 Codex app-server 与 exec-server。
+确认测试环境归属和下列影响后，从 Switchback 仓库根目录运行。
+
+```sh
+./scripts/run-subscription-fault-acceptance
+```
+
+远程模式使用操作员的 SSH host 别名、非交互 `sudo -n` 和临时环回端口转发。可用 `ssh_config` 指定 SSH 配置文件。在 Linux 引擎本机执行时省略 `ssh_host`。可用 `state_root` 选择引擎上现有的私有回执父目录，默认 `/var/tmp`。每次运行都会创建新的数据库、租户、账号卷和无外网出口的网络。测试程序在临时 Worker 镜像中模拟账号状态和回环 Responses，实际运行 Codex app-server 与 exec-server。
 
 | 正式 Task 场景 | 必须通过的断言 |
 |---|---|
@@ -171,4 +190,4 @@ sudo python3 scripts/serve_subscription_account.py \
 
 Backend 按认证身份选择专用 Unix 套接字。每个连接进程仅挂自己的账号卷和控制目录，使用与原生 Turn 相同的账号目录锁；当前 Turn 占用账号时页面会提示稍后重试。登录完成后可关闭页面，新 Session 仍使用原卷。平台账号撤销会在 Backend 重新载入登记文件后生效。
 
-用一次性签发端验收时，运行 `./scripts/run-subscription-fault-acceptance --account-ui --config "$TEST_CONFIG"`。Codex 0.144.1 的发行构建固定了设备授权签发端。验收夹具模拟设备授权 RPC，登录状态读取、Task 运行和凭据使用仍调用原生 Codex。测试用 Web 页面为 A 发起重新登录，在设备授权等待期间让 B 完成并接下一单，再确认 A 的新任务使用新凭据；账号资料与设备码不写入回执。真实试点需要两位用户分别同意使用本人订阅，各自完成设备授权。
+用一次性签发端验收时，运行 `./scripts/run-subscription-fault-acceptance --account-ui --config "$TEST_CONFIG"`。Codex 0.144.1 的发行构建固定了设备授权签发端。验收程序模拟设备授权 RPC，登录状态读取、Task 运行和凭据使用仍调用原生 Codex。测试用 Web 页面为 A 发起重新登录，在设备授权等待期间让 B 完成并接下一单，再确认 A 的新任务使用新凭据；账号资料与设备码不写入回执。真实试点需要两位用户分别同意使用本人订阅，各自完成设备授权。

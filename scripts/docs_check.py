@@ -1,0 +1,209 @@
+"""Offline checks for Switchback Markdown, project skills and documentation examples."""
+
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path, PurePosixPath
+import posixpath
+import re
+import subprocess
+import sys
+from urllib.parse import unquote, urlsplit
+
+
+INDEX = "docs/README.md"
+BLOB = "https://github.com/abietic/switchback/blob/"
+SKILL = re.compile(r"\.agents/skills/([^/]+)/SKILL\.md")
+# Inline destinations, optionally in angle brackets or followed by a title.
+LINK = re.compile(r'\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"]*")?\s*\)')
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+)$")
+SHELLS = {"sh": "sh", "bash": "bash", "shell": "bash"}
+GUIDES = (
+    "docs/guides/", "docs/runbooks/", "docs/operations/", "docs/contributing/",
+    "docs/tooling/", ".agents/skills/",
+)
+ROOT_GUIDES = {"README.md", "AGENTS.md", "docs/agent-navigation.md", "docs/ci-public-snapshot.md"}
+
+
+def slug(title):
+    title = re.sub(r"\s+#+\s*$", "", title).lower()
+    return re.sub(r"[^\w -]", "", title).replace(" ", "-")
+
+
+def sections(text):
+    """Read prose one line at a time and each fenced example as a whole."""
+    fence = ""
+    for n, line in enumerate(text.splitlines(), 1):
+        marker = FENCE.match(line)
+        if not fence:
+            if marker:
+                fence, lang = marker.groups()
+                start, body = n, []
+            else:
+                yield n, line, None
+        elif marker and marker[1].startswith(fence) and not marker[2].strip():
+            yield start, "\n".join(body) + "\n", lang.strip()
+            fence = ""
+        else:
+            body.append(line)
+    if fence:
+        raise ValueError(f"unclosed code fence at line {start}")
+
+
+def example_error(lang, body):
+    if lang == "json":
+        try:
+            json.loads(body)
+        except json.JSONDecodeError as exc:
+            return f"invalid JSON: {exc}"
+    if lang in SHELLS:
+        # Parse stdin only. Do not source user startup files or run examples.
+        result = subprocess.run(
+            [SHELLS[lang], "-n"], input=body, text=True, capture_output=True, env={},
+        )
+        if result.returncode:
+            return "invalid shell example: " + result.stderr.strip().split("\n")[0]
+
+
+def make_errors(file, body, lang, targets):
+    # Only these pages assume the root Makefile. Spikes have their own targets.
+    if not (file in ROOT_GUIDES or file.startswith(GUIDES)
+            or file.endswith(("-operations.md", "-manual-acceptance.md", "-manual-capability-acceptance.md"))):
+        return
+    commands = body.splitlines() if lang else re.findall(r"`(make [^`]+)`", body)
+    for command in commands:
+        words = command.split()
+        if words[:1] != ["make"]:
+            continue
+        for name in words[1:]:
+            if not re.fullmatch("[a-z][a-z0-9-]*", name):
+                break
+            if name not in targets:
+                yield f"unknown make target {name}"
+
+
+def reachable(edges, start):
+    found = {start}
+    pending = [start]
+    while pending:
+        for target in edges.get(pending.pop(), ()):
+            if target not in found:
+                found.add(target)
+                pending.append(target)
+    return found
+
+
+def skill_errors(name, text):
+    parts = text.split("\n---\n", 1)
+    if not text.startswith("---\n") or len(parts) != 2:
+        return ["missing skill front matter"]
+    fields = dict(re.findall(r"^(name|description):[ \t]*(.*)$", parts[0], re.M))
+    errors = []
+    if fields.get("name") != name:
+        errors.append("skill name differs from directory")
+    if not fields.get("description", "").strip() or not parts[1].strip():
+        errors.append("empty skill description or instructions")
+    return errors
+
+
+def check(files, pages, makefile, history=False):
+    targets = set(re.findall(r"^([a-z][a-z0-9-]*):", makefile, re.M))
+    destinations = set(files)
+    for file in files:
+        destinations.update(str(parent) for parent in PurePosixPath(file).parents)
+    headings = defaultdict(set)
+    edges = defaultdict(set)
+    errors, local, pins = [], [], set()
+    if INDEX not in pages:
+        errors.append("missing " + INDEX)
+    for file, text in pages.items():
+        skill = SKILL.fullmatch(file)
+        if skill:
+            errors.extend(f"{file}: {error}" for error in skill_errors(skill[1], text))
+        if file.startswith("docs/history/") and "REQUIRED SUB-SKILL:" in text:
+            errors.append(f"{file}: an archived instruction still requires a skill")
+        h1 = 0
+        try:
+            for n, line, lang in sections(text):
+                origin = f"{file}:{n}"
+                if lang is not None:
+                    error = example_error(lang, line)
+                    if error:
+                        errors.append(f"{origin}: {error}")
+                    if lang not in SHELLS:
+                        continue
+                errors.extend(f"{origin}: {err}" for err in make_errors(file, line, lang, targets))
+                if lang is not None:
+                    continue
+                headings[file].update(re.findall(r"""<a\s+(?:id|name)=["']([^"']+)["']""", line))
+                title = HEADING.match(line)
+                if title:
+                    h1 += title[1] == "#"
+                    base = anchor = slug(title[2])
+                    index = 0
+                    while anchor in headings[file]:
+                        index += 1
+                        anchor = f"{base}-{index}"
+                    headings[file].add(anchor)
+                for match in LINK.finditer(re.sub(r"`[^`]*`", "", line)):
+                    href = match[1] or match[2]
+                    url = urlsplit(href)
+                    if href.startswith(BLOB):
+                        ref, _, path = url.path.split("/blob/", 1)[1].partition("/")
+                        if re.fullmatch("[0-9a-f]{40}", ref) and path:
+                            pins.add(ref + ":" + unquote(path))
+                        elif file.startswith("docs/history/"):
+                            errors.append(f"{origin}: history link needs a full commit ID: {href}")
+                    if url.scheme or url.netloc:
+                        continue
+                    target = file
+                    if url.path:
+                        target = posixpath.normpath(posixpath.join(posixpath.dirname(file), unquote(url.path)))
+                    local.append((origin, target, unquote(url.fragment)))
+                    if target in pages:
+                        edges[file].add(target)
+        except ValueError as exc:
+            errors.append(f"{file}: {exc}")
+        if (file.startswith("docs/") or skill) and h1 != 1:
+            errors.append(f"{file}: expected one H1, found {h1}")
+
+    for origin, path, fragment in local:
+        if path not in destinations:
+            errors.append(f"{origin}: missing {path}")
+        elif fragment and path in pages and fragment not in headings[path]:
+            errors.append(f"{origin}: missing anchor {path}#{fragment}")
+    required = {p for p in pages if p.startswith("docs/") or SKILL.fullmatch(p)}
+    for orphan in sorted(required - reachable(edges, INDEX)):
+        errors.append(f"{orphan}: unreachable from {INDEX}")
+    if INDEX not in reachable(edges, "README.md"):
+        errors.append(f"README.md: no path to {INDEX}")
+    if history and pins:
+        objects = sorted(pins)
+        types = subprocess.check_output(
+            ["git", "cat-file", "--batch-check=%(objecttype)"],
+            text=True, input="\n".join(objects) + "\n",
+        ).splitlines()
+        for obj, kind in zip(objects, types):
+            if kind != "blob":
+                errors.append(f"missing historical file {obj}")
+    return errors, len(local), len(pins)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--history", action="store_true", help="verify pinned sources against local Git history")
+    args = parser.parse_args()
+    names = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"], text=True)
+    files = {name for name in names.split("\0") if name and Path(name).is_file()}
+    pages = {p: Path(p).read_text(encoding="utf-8") for p in sorted(files) if p.endswith(".md")}
+    errors, links, pins = check(files, pages, Path("Makefile").read_text(encoding="utf-8"), args.history)
+    print(f"{len(pages)} Markdown files, {links} local links, {pins} pinned sources"
+          f" ({'checked' if args.history else 'not resolved'}), {len(errors)} errors")
+    for error in errors:
+        print(error, file=sys.stderr)
+    return int(bool(errors))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -54,7 +54,15 @@ python-check:
 openspec-check:
 	$(OPENSPEC) validate --all --strict
 
-verify: fmt-check migration-check generated-protocol-check worker-image-check unit race vet integration secret-scan publication-check python-check openspec-check
+.PHONY: docs-check docs-check-history
+docs-check:
+	python3 -B -m unittest discover -s scripts -p test_docs_check.py
+	python3 -B scripts/docs_check.py $(DOCS_CHECK_FLAGS)
+
+docs-check-history: DOCS_CHECK_FLAGS := --history
+docs-check-history: docs-check
+
+verify: docs-check fmt-check migration-check generated-protocol-check worker-image-check unit race vet integration secret-scan publication-check python-check openspec-check
 
 codegraph-init:
 	@if [ -d .codegraph ]; then \

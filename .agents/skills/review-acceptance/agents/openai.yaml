@@ -1,0 +1,3 @@
+interface:
+  display_name: "复核 Switchback 验收"
+  short_description: "按环境、版本和任务核对验收范围，区分通过、失败与未测"

@@ -1,6 +1,8 @@
 # PostgreSQL TaskSaga And Durable Wakeup Guide
 
-本文记录 Switchback P0 采用方案 A 的 TaskSaga durable execution 设计：PostgreSQL 保存权威 Task/TaskSaga 状态，状态迁移与 Outbox 同事务提交，重试、deadline 和延迟恢复由持久 SagaWakeup 与短租约 poller 驱动，不依赖进程内 timer，也不从 P0 引入 Temporal。
+> 历史方案。P0 改用[轻量 Task 与 WorkerSession](../adr/0048-make-workersession-primary-and-task-lightweight-in-p0.md)。下面的 TaskSaga 与 SagaWakeup 用来解释当时的事务设计。现行状态机见[源码](../../internal/taskorchestration/domain/state.go)。
+
+当时的方案 A 使用 TaskSaga 协调长流程。PostgreSQL 保存权威 Task/TaskSaga 状态，状态迁移与 Outbox 同事务提交，重试、deadline 和延迟恢复由持久 SagaWakeup 与短租约 poller 驱动，不依赖进程内 timer，也不从 P0 引入 Temporal。
 
 ## 决策摘要
 

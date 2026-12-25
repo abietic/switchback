@@ -1,4 +1,4 @@
-Sections 1–4 record implemented v2 groundwork. The approved 2026-09-11 supplement design was confirmed on 2026-09-13; section 6 implements that revision. Sections 5.1/5.2 closed on 2026-09-28 using the G controlled physical evidence and fresh final native gates. See `docs/superpowers/plans/2026-09-13-immutable-model-observation-supplements.md` and `.superpowers/sdd/supplements-closeout-2026-09-28.md` for scope and verification; older dated dispositions below remain historical evidence.
+Sections 1–4 record implemented v2 groundwork. The approved 2026-09-11 supplement design was confirmed on 2026-09-13; section 6 implements that revision. Sections 5.1/5.2 closed on 2026-09-28 using the G controlled physical evidence and fresh final native gates. See [implementation record](../../../docs/history/observability.md#9-月-13-日的实施顺序) and `.superpowers/sdd/supplements-closeout-2026-09-28.md` for scope and verification; older dated dispositions below remain historical evidence.
 
 ## 1. Reconstructable source evidence
 

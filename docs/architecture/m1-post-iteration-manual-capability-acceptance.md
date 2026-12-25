@@ -1,6 +1,6 @@
-# M1 本轮后人工能力验收指南
+# M1 本地部署人工验收
 
-_适用于 2026-07-26 本地 `SingleUserLocalProfile`：验证 Worker 真实交付、完整公网/私网直通、驻留会话和单次 Runtime 恢复。_
+这份清单针对 2026-07-26 的 `SingleUserLocalProfile`。下文列出当时的验收目标。较新版本查[验收记录](../status/README.md)，特别是[执行中与已交付的两次中断](../status/codex-recovery-2026-12-25.md)。
 
 ---
 
@@ -26,13 +26,7 @@ _适用于 2026-07-26 本地 `SingleUserLocalProfile`：验证 Worker 真实交�
 
 ## 📋 验收前准备
 
-所有命令都在仓库根目录执行：
-
-```bash
-cd /Users/example/Code/repos/switchback
-```
-
-本轮 Compose 已重建并启动。若之后需要重新启动，使用：
+从仓库根目录运行。先核对[密钥路径和部署归属](../guides/local-stack.md#先检查配置)。在独立的本机验收部署检查配置并启动服务。
 
 ```bash
 make local-config
@@ -319,20 +313,18 @@ SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0 make local-up
 - 最近 AgentTurn 的 `started_at`、`deadline_at` 和终态
 - 当前 WorkingCopy/Artifact checksum
 
-用 exact WorkerSession label 找容器：
+将 `SESSION_ID` 设为本轮的完整 WorkerSession ID。按标签查找容器，保留完整容器 ID。
 
 ```bash
-worker_session_id='<exact-worker-session-id>'
-
-docker ps \
-  --filter "label=com.switchback.worker-session-id=$worker_session_id" \
+docker ps --no-trunc \
+  --filter "label=com.switchback.worker-session-id=${SESSION_ID:?set the test Session ID}" \
   --format 'table {{.ID}}\t{{.Image}}\t{{.Names}}\t{{.Status}}'
 ```
 
-必须人工确认只匹配当前目标 Session。复制表格中精确容器 ID 后，再检查：
+仅当结果唯一且匹配本轮目标 Session 时，将完整 ID 赋给 `TEST_WORKER_ID`。检查 Session、Runtime、generation、镜像与所选 Engine 是否都和本轮记录一致。
 
 ```bash
-docker inspect <exact-container-id> | jq '.[0] | {
+docker inspect --type container "${TEST_WORKER_ID:?set the verified test container ID}" | jq '.[0] | {
   id: .Id,
   name: .Name,
   image: .Image,
@@ -343,10 +335,10 @@ docker inspect <exact-container-id> | jq '.[0] | {
 
 ### 注入一次 hard failure
 
-只停止已核对的精确容器：
+仅在取得本次停机授权、确认没有活跃 Turn 且上一步身份完全匹配后，才停止该测试容器。
 
 ```bash
-docker stop <exact-container-id>
+docker stop "${TEST_WORKER_ID:?set the verified test container ID}"
 ```
 
 不要使用 broad filter 自动拼接 `docker stop`，不要删除 Session 数据目录、secret volume 或数据库记录，也不要手工启动旧容器。
@@ -380,28 +372,16 @@ and SHA-256. Do not modify files.
 
 后续显式返工或 follow-up 可能按正常产品契约创建新 WorkerRun；这不等同于 Runtime recovery 自己创建了新 Run。判定时应以“故障发生到 replacement 健康之间是否产生了额外业务 identity”为准。
 
-可选地执行自动基线：
-
-```bash
-SWITCHBACK_DEEPSEEK_KEY_FILE=/absolute/path/to/deepseek.key \
-SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=1 \
-make runtime-recovery-acceptance
-```
-
-当前报告的 `outcome=passed` 只表示已执行的 deterministic tests 与
-`idle_between_turns_manual_replacement` fixed-image evidence 通过，并且没有 managed
-container/secret volume residue。它还必须诚实记录
-`production_recovery_path=false`、`enablement_ready=false` 和非空
-`missing_enablement_scenarios`；不得据此打开默认 recovery gate。
+[自动基线](m1-worker-runtime-recovery-manual-acceptance.md#自动基线)是另一项可选测试，会调用真实模型。`outcome=passed` 覆盖本轮集成测试和固定镜像下由测试程序手动替换的结果。核对 `production_recovery_path=false`、`enablement_ready=false` 和缺失场景，保持默认恢复开关关闭。
 
 ## 🔒 第五阶段：隔离、观测与最终收口
 
 ### 容器隔离
 
-对恢复后的精确 Worker 容器执行：
+按同一 Session 标签重新查询，核对新的 generation 和 Runtime。将新容器完整 ID 赋给 `REPLACEMENT_ID` 后，检查隔离配置。
 
 ```bash
-docker inspect <replacement-container-id> | jq '.[0] | {
+docker inspect --type container "${REPLACEMENT_ID:?set the replacement container ID}" | jq '.[0] | {
   privileged: .HostConfig.Privileged,
   network_mode: .HostConfig.NetworkMode,
   binds: .HostConfig.Binds,

@@ -1,6 +1,6 @@
 ## Context
 
-2026-09-13 用户确认 [不可变模型补充来源设计](../../../docs/superpowers/specs/2026-09-11-immutable-model-observation-supplements-design.md)。本文件是 active change 的当前 v3 设计；旧 v2 设计、实现与物理失败证据保留在 Git 历史和 [运行记录](../../../docs/operations/durable-observability-projection.md)。v2 的本地过程门禁不证明本修订完成。
+2026-09-13 用户确认 [不可变模型补充来源设计](../../../docs/architecture/observability/model-sources.md)。本文件是 active change 的当前 v3 设计；旧 v2 设计、实现与物理失败证据保留在 Git 历史和 [运行记录](../../../docs/operations/durable-observability-projection.md)。v2 的本地过程门禁不证明本修订完成。
 
 真实 Docker smoke 已证明：terminal seq 7 后合法 model seq 8 晚到约 4.196 ms，旧 terminal-cut source 冻结为 source_incomplete；Langfuse 恢复不能修改该来源。另有 waiter 按当前 Turn 排除迟到模型、idle 没有模型消费者的接收问题。需要来源契约和单 owner 接收同时修复。
 
@@ -62,7 +62,7 @@ Coverage 描述一个明确 accepted source snapshot，不称所有请求均回�
 
 ## Migration Plan
 
-按 [2026-09-13 实现计划](../../../docs/superpowers/plans/2026-09-13-immutable-model-observation-supplements.md)执行：纯契约/编译器、安全 ledger、模型接收、basis 原子封存、清理、后台发布投影、v3 装配、确定性集成、真实采证。增量 migration 从当前 000023 后顺延，保留旧 bytes/state；down migration 明确拒绝删除证据。旧数据不隐式补投。
+按 [2026-09-13 实现计划](../../../docs/history/observability.md#9-月-13-日的实施顺序)执行：纯契约/编译器、安全 ledger、模型接收、basis 原子封存、清理、后台发布投影、v3 装配、确定性集成、真实采证。增量 migration 从当前 000023 后顺延，保留旧 bytes/state；down migration 明确拒绝删除证据。旧数据不隐式补投。
 
 ## Open Questions
 

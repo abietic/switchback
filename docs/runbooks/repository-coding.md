@@ -1,5 +1,11 @@
 # 固定仓库提交的编码任务
 
+只想看快照与重放结果时先跑[离线示例](../guides/first-run.md)。下面的流程面向要创建真实 Task 的部署维护者。
+
+## 准备只读快照
+
+在 Switchback 仓库根目录执行。`TARGET_REPO` 指向目标仓库，`RUN_DIR` 指向本次专用的绝对路径，父目录和 `RUN_DIR` 本身已存在，`base` 和 `replay` 子目录必须尚未创建。使用默认 Compose 验证配置前先按[本地配置说明](../guides/local-stack.md#先检查配置)生成 `deploy/local/.env`。示例选择目标仓库的当前提交，确认它就是约定基线后再导出。
+
 先选择一个独立本地部署，使用独立的 PostgreSQL、数据根和 Engine 资源。部署支持一个固定源快照。工具只需本地 Git 对象和 Python 3.10+，可以从有未提交改动的 checkout 准备已提交版本。在部署 Backend 的机器上运行下列命令，或把输出目录原样传到 Docker Engine 的 bind source 所在机器，保留文件模式。
 
 ```sh
@@ -11,16 +17,22 @@ docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml -f depl
 
 按该独立部署的启动流程同时加载两份 Compose 文件。Backend 从只读快照读取 commit 和树摘要，Web 创建选项中的 workspace revision 应为 `git-<完整 SHA>`。若历史任务仍在运行，保留其原部署和快照。普通文件与可执行文件按 Git blob 原样导出；M1 遇到符号链接和子模块会说明原因并停止。
 
-创建手动验收任务，明确改动范围、目标包、期望行为与测试命令。从 Worker 交付页下载冻结 patch，记录同一 Task、Run、Artifact 的 ID 与服务端 SHA-256。用同一固定提交重放：
+## 重放交付的补丁
+
+创建手动验收任务，明确改动范围、目标包、期望行为与测试命令。从 Worker 交付页下载冻结 patch，`DOWNLOADED_PATCH` 取本地文件路径，`ARTIFACT_SHA256` 取同一 Task、Run 和 Artifact 对应的服务端补丁摘要，可保留 `sha256:` 前缀。下面从最初保存的可信清单读取完整提交和干净树摘要，即使当前 HEAD 已发生变化也仍使用原基线。`--expect-source-sha256` 是可选的额外检查，只接受清单中不带前缀的 `source_sha256`。
 
 ```sh
+manifest="$RUN_DIR/base/manifest.json"
+base=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$manifest")
+source_digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_sha256"])' "$manifest")
 python3 scripts/repository_workspace.py replay --repo "$TARGET_REPO" --commit "$base" \
-  --patch "$DOWNLOADED_PATCH" --sha256 "${ARTIFACT_SHA256#sha256:}" --output "$RUN_DIR/replay"
+  --expect-source-sha256 "$source_digest" --patch "$DOWNLOADED_PATCH" \
+  --sha256 "$ARTIFACT_SHA256" --output "$RUN_DIR/replay"
 ```
 
-在隔离的匹配工具链中将 `$RUN_DIR/replay/source` 作为项目根，执行该任务约定的测试。保存实际命令、退出码、镜像摘要及复测输出，验收人读过 diff 后在 Web Accept。每次 prepare/replay 都要求新的输出目录，失败时回收本次目录。运行人员负责回收该部署的临时资源。
+核对 `replay/manifest.json` 的 `commit`、`source_sha256` 和 `patch_sha256`。若摘要不符，先核实原始回执和下载内容，停止本次验收。成功后在隔离的匹配工具链中将 `$RUN_DIR/replay/source` 作为项目根，执行该任务约定的测试。保存实际命令、退出码、镜像摘要及复测输出，发起人读过 diff 后在 Web [验收并刷新原 Task](../guides/delivery.md)，确认 `completed`。每次 prepare/replay 都要求新的输出目录，失败时回收本次目录。运行人员负责回收该部署的临时资源。
 
-### 用固定上游检查两种真实仓库
+## 用固定上游检查两种真实仓库
 
 在空闲、启用了 XFS project quota 的独立 Linux Engine 上执行。以下入口经过 Web 同源 API 创建和接受 Task，调用正式 Codex ACP、冻结补丁，在新容器重放并复测。模型响应由测试程序提供。Worker 镜像应使用正式 Codex ACP 1.1.2 和对应 Go 工具链。部署可用 `images/worker/Dockerfile.toolchain` 在受信任 Worker 基础镜像上替换 Go。两个输入镜像使用同架构的固定镜像身份。
 

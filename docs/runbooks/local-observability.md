@@ -55,7 +55,7 @@ Langfuse navigation is deliberately absent: the legacy, durable and fragment pro
 
 Grafana/Langfuse are local operator tools with their own authentication. Generated links authorize the Switchback target read; they are not row-level authorization inside Grafana. Do not expose these loopback operator interfaces as a multi-tenant product surface. The UI opens links with `noopener noreferrer` and no referrer, rejects unsafe external destinations, and immediately discards links when Session/Run/Turn changes. Native query results, alerts, Langfuse correlation, all-services-absent cold start and physical retention expiry remain separate acceptance work.
 
-Run `make local-env` first. Bootstrap adds `SWITCHBACK_GRAFANA_PASSWORD` to the ignored local `.env` only when absent; an existing password is preserved. Grafana consumes it only when initially creating its admin account. Changing the environment later does not reset an existing Grafana database password.
+Check the [local key paths](../guides/local-stack.md#先检查配置) before running `make local-env`. The bootstrap script writes to the local provider directory when a key path is missing. Bootstrap adds `SWITCHBACK_GRAFANA_PASSWORD` to the ignored local `.env` only when absent; an existing password is preserved. Grafana consumes it only when initially creating its admin account. Changing the environment later does not reset an existing Grafana database password.
 
 ```sh
 docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml config --quiet
@@ -135,15 +135,14 @@ Run/Turn semantic events are read every five seconds from committed terminal row
 
 `switchback_telemetry_worker_readers` and `switchback_telemetry_worker_authority_current` show admission/authority health. `switchback_telemetry_worker_gaps_total` uses only `authority`, `capacity`, `stream`, `frame`, `shutdown`, `lifecycle_overflow`, `lifecycle`, `unavailable`; each value counts a collection gap, not lost bytes. Expected cancellations can count stream gaps. Sender queue/drop/timestamp measurements remain separate. The existing sender remains 1,024 events, 4 KiB/event, 64/request, one-second HTTP timeout, no spool and no retry/backfill guarantee. An empty successful discovery means no eligible readers, not proof that every process is covered.
 
-Controlled native verification (explicit opt-in; ordinary test runs skip it):
+For the opt-in native test, set `SWITCHBACK_TEST_DATABASE_URL` to an isolated test database and `DOCKER_HOST` to the local test Engine. Confirm both are dedicated to this run. Start the Alloy and Loki services described below before testing.
 
 ```sh
-SWITCHBACK_TEST_DATABASE_URL='<owned-test-database-url>' \
+SWITCHBACK_TEST_DATABASE_URL="${SWITCHBACK_TEST_DATABASE_URL:?set a dedicated test database}" \
 SWITCHBACK_TEST_WORKER_TELEMETRY_DOCKER=1 \
 SWITCHBACK_TEST_WORKER_ALLOY_URL=http://127.0.0.1:59632/loki/api/v1/push \
 SWITCHBACK_TEST_WORKER_LOKI_URL=http://127.0.0.1:59631 \
-DOCKER_HOST='<local-docker-endpoint>' \
-GOCACHE=/private/tmp/Switchback-supplements-go-build \
+DOCKER_HOST="${DOCKER_HOST:?set the dedicated local Engine}" \
 go test -race -tags=integration ./internal/localproduct -run '^TestTelemetryWorkerDockerNative' -count=1 -v
 ```
 

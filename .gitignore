@@ -1,5 +1,14 @@
 # OS and editor state
 .agents/
+!/.agents/
+/.agents/**
+!/.agents/skills/
+!/.agents/skills/write-docs/
+!/.agents/skills/human-agent-docs/
+!/.agents/skills/review-acceptance/
+!/.agents/skills/*/SKILL.md
+!/.agents/skills/*/agents/
+!/.agents/skills/*/agents/openai.yaml
 .codex/
 .codegraph/
 .superpowers/
