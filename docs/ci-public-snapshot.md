@@ -24,7 +24,9 @@ go test -count=1 ./test/acceptance/observabilitygroups
 
 [公开内容检查](../scripts/check-publication-ready)针对受跟踪文件查旧产品名、特定私有邮箱与路径、环境文件、密钥文件和超过 1 MiB 的文件。[凭据扫描](../scripts/check-secrets)还检查隐藏及忽略路径，排除 Git 元数据。命中时只显示文件名与固定提示，遍历或扫描失败也会阻断。发布前仍需人工审阅私有信息和运行材料。
 
-[Python 入口](../scripts/test-python-suites)依次运行 [LiteLLM 回调](../images/worker/litellm/)、[首报](../test/acceptance/firstreport/)和[仓库编码](../test/acceptance/repositorycoding/)三个目录。[执行器](../scripts/run-python-suite.py)拒绝空发现、跳过、导入错误与测试失败。CI 使用 Python 3.12 标准库。不要套用旧版的测试数量。
+`make python-check` 运行的目录与顺序以[套件入口](../scripts/test-python-suites)为准。CI 使用 Python 3.12 标准库，[执行器](../scripts/run-python-suite.py)遇到空发现、跳过、导入错误或测试失败都会报错。
+
+排查具体失败时，可以直接查[初始化与密钥保护](../test/acceptance/localbootstrap/test_bootstrap_env.py)、[仓库快照和文档示例](../test/acceptance/repositorycoding/test_repository_workspace.py)或[候选晋级](../test/acceptance/repositorycoding/test_candidate_release.py)的回归测试。
 
 ## 观测测试清单如何更新
 
