@@ -29,31 +29,55 @@ if [ ! -f "$env_file" ]; then
   } > "$env_file"
 fi
 
-ensure_value() {
-  name=$1
-  value=$2
-  if grep -q "^${name}=" "$env_file"; then
-    return
+append_setting() {
+  # An operator-edited .env may not end in a newline.
+  if [ -n "$(tail -c 1 "$env_file")" ]; then
+    printf '\n' >> "$env_file"
   fi
-  printf '%s=%s\n' "$name" "$value" >> "$env_file"
+  printf '%s=%s\n' "$1" "$2" >> "$env_file"
 }
 
-ensure_key_path() {
-  name=$1
-  preferred=$2
-  fallback=$3
-  if grep -q "^${name}=" "$env_file"; then
-    return
+ensure_value() {
+  if ! grep -q "^$1=" "$env_file"; then
+    append_setting "$1" "$2"
   fi
+}
+
+configure_key() {
+  phase=$1
+  name=$2
+  preferred=$3
+  fallback=$4
+  if grep -q "^${name}=" "$env_file"; then
+    return 0
+  fi
+
   if [ ! -f "$preferred" ]; then
-    : > "$fallback"
+    if [ -e "$fallback" ] || [ -L "$fallback" ]; then
+      if [ -L "$fallback" ] || [ ! -f "$fallback" ] || [ -s "$fallback" ]; then
+        printf 'Review %s before use. Set %s explicitly in deploy/local/.env.\n' "$fallback" "$name" >&2
+        return 1
+      fi
+    elif [ "$phase" = write ]; then
+      # Do not truncate a file created between the existence check and open.
+      (set -C; : > "$fallback")
+    fi
     preferred=$fallback
   fi
-  printf '%s=%s\n' "$name" "$preferred" >> "$env_file"
+
+  if [ "$phase" = write ]; then
+    append_setting "$name" "$preferred"
+  fi
 }
 
+configure_keys() {
+  configure_key "$1" SWITCHBACK_KIMI_KEY_FILE "$kimi_key" "$provider_root/kimi.key"
+  configure_key "$1" SWITCHBACK_DEEPSEEK_KEY_FILE "$deepseek_key" "$provider_root/deepseek.key"
+}
+
+# Validate both choices before appending settings, then check again at use.
+configure_keys check
 ensure_value SWITCHBACK_ASSISTANT_LITELLM_PROXY_KEY "sk-switchback-assistant-$(hex 24)"
 ensure_value SWITCHBACK_GRAFANA_PASSWORD "$(hex 24)"
-ensure_key_path SWITCHBACK_KIMI_KEY_FILE "$kimi_key" "$provider_root/kimi.key"
-ensure_key_path SWITCHBACK_DEEPSEEK_KEY_FILE "$deepseek_key" "$provider_root/deepseek.key"
+configure_keys write
 printf '%s\n' "Local environment is ready: $env_file"

@@ -1,0 +1,140 @@
+"""Exercise the public Make targets in a disposable checkout, without Docker."""
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+
+REPO = Path(__file__).resolve().parents[3]
+KIMI = "SWITCHBACK_KIMI_KEY_FILE"
+DEEPSEEK = "SWITCHBACK_DEEPSEEK_KEY_FILE"
+MARKER = b"test-only-provider-content\n"
+
+
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="bootstrap test ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.env = self.root / "deploy/local/.env"
+        self.env.parent.mkdir(parents=True)
+        shutil.copy(REPO / "deploy/local/bootstrap-env.sh", self.env.parent)
+        shutil.copy(REPO / "Makefile", self.root)
+        self.provider = self.root / ".switchback/local/provider"
+        self.provider.mkdir(parents=True)
+        self.kimi = self.provider / "kimi.key"
+        self.deepseek = self.provider / "deepseek.key"
+        docker = self.root / "docker"
+        docker.write_text("#!/bin/sh\ntouch docker-ran\nexit 42\n")
+        docker.chmod(0o700)
+
+    def bootstrap(self, target="local-env", blocked=None):
+        result = subprocess.run(
+            ["make", target], cwd=self.root, capture_output=True, timeout=15,
+            env={"PATH": str(self.root) + os.pathsep + os.environ["PATH"]},
+        )
+        output = result.stdout + result.stderr
+        self.assertNotIn(MARKER.strip(), output)
+        self.assertFalse((self.root / "docker-ran").exists())
+        if blocked:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(blocked.encode(), result.stderr)
+            self.assertIn(b"deploy/local/.env", result.stderr)
+        else:
+            self.assertEqual(result.returncode, 0, output)
+        return self.env.read_text() if self.env.exists() else ""
+
+    def test_fresh_install_then_repeat_after_populating_keys(self):
+        self.provider.rmdir()
+        config = self.bootstrap()
+        for name, path in [(KIMI, self.kimi), (DEEPSEEK, self.deepseek)]:
+            self.assertIn(f"{name}={path}\n", config)
+            self.assertEqual(path.read_bytes(), b"")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            path.write_bytes(MARKER)
+        self.assertEqual(self.bootstrap(), config)
+        for path in (self.kimi, self.deepseek):
+            self.assertEqual(path.read_bytes(), MARKER)
+
+    def test_lost_env_does_not_erase_or_silently_adopt_existing_keys(self):
+        for path in (self.kimi, self.deepseek):
+            path.write_bytes(MARKER)
+        config = self.bootstrap("local-config", blocked=KIMI)
+        for path in (self.kimi, self.deepseek):
+            self.assertEqual(path.read_bytes(), MARKER)
+        self.assertNotIn(KIMI + "=", config)
+        self.assertNotIn(DEEPSEEK + "=", config)
+        # The operator can explicitly authorize these paths and retry.
+        with self.env.open("a") as stream:
+            stream.write(f"{KIMI}={self.kimi}\n{DEEPSEEK}={self.deepseek}\n")
+        self.assertIn("SWITCHBACK_POSTGRES_PASSWORD=", self.bootstrap())
+
+    def test_missing_second_setting_blocks_startup_without_partial_edits(self):
+        self.deepseek.write_bytes(MARKER)
+        self.env.write_text("EXISTING=unchanged\n")
+        config = self.bootstrap("local-up", blocked=DEEPSEEK)
+        self.assertEqual(self.deepseek.read_bytes(), MARKER)
+        self.assertEqual(config, "EXISTING=unchanged\n")
+        self.assertFalse(self.kimi.exists())
+
+    def test_explicit_and_preferred_paths_still_win(self):
+        preferred = self.root / "spikes/worker-runtime/.spike-data/variants/deepseek-openai/env/upstream-model.key"
+        preferred.parent.mkdir(parents=True)
+        preferred.write_bytes(MARKER)
+        for path in (self.kimi, self.deepseek):
+            path.write_bytes(MARKER)
+        self.env.write_text(f"{KIMI}=/operator/selected.key\n")
+        config = self.bootstrap()
+        self.assertIn(f"{KIMI}=/operator/selected.key\n", config)
+        self.assertIn(f"{DEEPSEEK}={preferred}\n", config)
+        self.assertEqual(self.bootstrap(), config)
+        for path in (self.kimi, self.deepseek, preferred):
+            self.assertEqual(path.read_bytes(), MARKER)
+
+    def test_explicit_last_line_without_newline_survives_appends(self):
+        self.kimi.write_bytes(MARKER)
+        self.env.write_text(f"{KIMI}={self.kimi}")
+        config = self.bootstrap()
+        self.assertIn(f"{KIMI}={self.kimi}\n", config)
+        self.assertIn(f"{DEEPSEEK}={self.deepseek}\n", config)
+        self.assertEqual(self.kimi.read_bytes(), MARKER)
+        self.assertEqual(self.bootstrap(), config)
+
+    def test_existing_empty_file_is_reused_without_opening_for_write(self):
+        self.kimi.touch(mode=0o400)
+        os.utime(self.kimi, (1000, 1000))
+        self.assertIn(f"{KIMI}={self.kimi}\n", self.bootstrap())
+        self.assertEqual(self.kimi.stat().st_mtime, 1000)
+        self.assertEqual(stat.S_IMODE(self.kimi.stat().st_mode), 0o400)
+
+    def test_never_follow_a_fallback_symlink(self):
+        outside = self.root / "outside"
+        self.kimi.symlink_to(outside)
+        self.bootstrap(blocked=KIMI)
+        self.assertFalse(outside.exists())
+        outside.write_bytes(MARKER)
+        self.bootstrap(blocked=KIMI)
+        self.assertEqual(outside.read_bytes(), MARKER)
+        self.assertTrue(self.kimi.is_symlink())
+
+    def test_late_file_is_not_taken_as_a_new_placeholder(self):
+        self.env.write_text("EXISTING=unchanged\n")
+        # Simulate a file appearing during the generation of other settings.
+        openssl = self.root / "openssl"
+        openssl.write_text(
+            "#!/bin/sh\n"
+            "printf 'test-only-provider-content\\n' > .switchback/local/provider/kimi.key\n"
+            "printf 'generated-test-value\\n'\n"
+        )
+        openssl.chmod(0o700)
+        config = self.bootstrap(blocked=KIMI)
+        self.assertEqual(self.kimi.read_bytes(), MARKER)
+        self.assertNotIn(KIMI + "=", config)
+
+    def test_reject_non_regular_fallback(self):
+        self.deepseek.mkdir()
+        self.bootstrap(blocked=DEEPSEEK)
+        self.assertTrue(self.deepseek.is_dir())
