@@ -1,6 +1,25 @@
 import { expect, test } from "@playwright/test";
 import type { HomeDashboardData } from "../src/api/homeContracts";
-import { demoHomeDashboard, homeSnapshot, mockFrontier } from "./frontierMock";
+import { demoHomeDashboard, homeSnapshot, installFrontierEventHarness, mockFrontier } from "./frontierMock";
+
+test("the Task form shows the full server revision on desktop and mobile", async ({ page }) => {
+  await installFrontierEventHarness(page);
+  await mockFrontier(page);
+  const revision = "git-" + "abcdef01".repeat(8);
+  await page.route("**/api/v1/tasks/create-options", (route) => route.fulfill({ json: {
+    project_id: "project-local", workspace_id: "workspace-local", workspace_revision_id: revision,
+    agent_profiles: [{ id: "deepseek-codex-openai-v1", label: "Codex · DeepSeek" }],
+  } }));
+  await page.goto("/tasks");
+  await page.getByRole("button", { name: "Create task" }).click();
+  const form = page.getByRole("form", { name: "Create task" });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(form.getByText(revision, { exact: true })).toBeVisible();
+    expect(await form.evaluate((el) => el.scrollWidth <= el.clientWidth &&
+      el.getBoundingClientRect().right <= document.documentElement.clientWidth + 1)).toBe(true);
+  }
+});
 
 test("Home renders authoritative states and canonical deep links", async ({ page }) => {
   await mockFrontier(page);

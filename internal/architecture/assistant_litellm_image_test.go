@@ -64,7 +64,8 @@ func TestAssistantLiteLLMImagePinsTheProxyAndKeepsProviderCredentialFileScoped(t
 		t.Fatal(err)
 	}
 	if !strings.Contains(entrypoint, "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY_FILE") ||
-		!strings.Contains(entrypoint, "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY=$(cat \"$kimi_code_key_file\")") ||
+		!strings.Contains(entrypoint, `SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY=$(read_key "$kimi_code_key_file" Kimi)`) ||
+		!strings.Contains(entrypoint, `SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY=$(read_key "$deepseek_key_file" DeepSeek)`) ||
 		!strings.Contains(entrypoint, "SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY_FILE") ||
 		!strings.Contains(entrypoint, "exec litellm") {
 		t.Fatal("Assistant LiteLLM entrypoint does not load the mounted provider credential")

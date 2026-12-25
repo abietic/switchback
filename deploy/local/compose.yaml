@@ -1,5 +1,8 @@
 name: switchback-m1
 
+# Keep the operator's intent visible to preflight even when it comes from .env.
+x-switchback-repository-requested: "${SWITCHBACK_REPOSITORY_BUNDLE:+yes}"
+
 x-langfuse-depends-on: &langfuse-depends-on
   postgres:
     condition: service_healthy
@@ -76,6 +79,8 @@ services:
     user: "0:0"
     read_only: true
     cap_drop: [ALL]
+    # Read private mounts, write the host data root and hand copies to UID 10002.
+    cap_add: [CHOWN, DAC_OVERRIDE]
     security_opt: [no-new-privileges:true]
     depends_on:
       switchback-migrate:

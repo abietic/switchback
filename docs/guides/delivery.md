@@ -12,7 +12,7 @@
 | Goal | 阅读 `scripts/repository_workspace.py`，报告补丁摘要与源码摘要允许的格式。各给一条会被拒绝的输入，标明校验函数。只读，不改文件。 |
 | Agent | 从当前部署提供的选项中选择有权使用的执行器 |
 
-这个表单使用手动验收。工作区及版本取自服务端[创建选项](../runbooks/repository-coding.md#准备只读快照)。在 Goal 中填写另一个分支名不会切换快照。
+表单使用手动验收。提交前核对「工作区版本」与[快照清单](../runbooks/repository-coding.md#启动和停止快照栈)的完整提交号。版本在打开表单时加载，切换部署后重新打开。在 Goal 中填另一个分支名不会切换快照。
 
 选择 **Create**。`Task accepted` 表示创建请求已受理。列表还没更新时保留响应中的 [`view_ref`](../agent-navigation.md#建单成功后为什么还没开始执行)，等新行出现后记下 Task ID。分配会话后，点这一行右侧的箭头进入 Worker 详情。
 

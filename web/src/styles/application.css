@@ -139,6 +139,10 @@
 .create-task-form { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(260px, 1.5fr) 150px; gap: 12px; margin-bottom: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
 .create-task-form header, .create-task-form footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .create-task-form header strong { font-size: 13px; }.create-task-form header .icon-button { width: 28px; height: 28px; }
+.task-workspace-revision { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px; color: var(--muted-foreground); font-size: 12px; }
+.task-workspace-revision svg { align-self: center; flex: none; }
+.task-workspace-revision span { white-space: nowrap; }
+.task-workspace-revision code { color: var(--foreground); overflow-wrap: anywhere; user-select: all; }
 .create-task-form label { display: flex; flex-direction: column; gap: 6px; color: var(--muted-foreground); font-size: 11px; font-weight: 600; }
 .create-task-form input, .create-task-form textarea, .create-task-form select { width: 100%; min-height: 34px; border: 1px solid var(--border); border-radius: 5px; padding: 7px 9px; color: var(--foreground); background: var(--surface); }
 .create-task-form textarea { min-height: 66px; resize: vertical; }.create-task-form footer span { color: var(--muted-foreground); font-size: 11px; }

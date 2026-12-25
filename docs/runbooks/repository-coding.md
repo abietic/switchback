@@ -25,13 +25,30 @@
 
 **先看整段退出码。** 导出失败会跳过 Compose。遇到 `File exists` 时保留原件，换新的 `RUN_DIR`。即便旧目录能通过 Compose 检查，也不能用它代表刚选的提交。若只收到快照回执，仍要确认 Compose 解析是否成功。
 
-上面设置的 `SWITCHBACK_REPOSITORY_BUNDLE` 只用于该次检查。部署时也要指定同一快照绝对路径和两份 Compose 文件，独立使用数据库、数据根和 Engine 资源。旧任务仍在用的部署保留原快照。
+## 启动和停止快照栈
 
-**提交前核对版本。** 在浏览器开发者工具中查看「创建任务」发出的 `GET /api/v1/tasks/create-options`。对照响应的 `workspace_revision_id` 和 `base/manifest.json`，期望值是 `git-` 加清单中的完整 `commit`。表单不会显示这个字段。若不一致，先查[快照装载](../../internal/localproduct/repository_snapshot.go)和[服务端选项](../../internal/gateway/adapter/postgres/commands.go)，不要提交。
+下面用于 Kimi Code 和 DeepSeek 直连。订阅部署走[专用流程](codex-subscription.md#正式-task-部署)。已有任务的部署保留原快照。另用空闲 Engine、独立数据库和数据根，先完成[密钥检查](../guides/local-stack.md#检查实际文件)，核对[端口与镜像](../guides/local-stack.md#启动默认栈)。
+
+在 Switchback 根目录沿用上面的 `RUN_DIR`。前面的临时变量只用于解析配置，这里重新指定同一个目录。启动和停止都加载 `compose.yaml` 与 `compose.repository.yaml`。普通 `make local-up` 只适用于测试仓库。
+
+```sh
+export SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base"
+make local-repository-up &&
+  docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml \
+    -f deploy/local/compose.repository.yaml ps -a
+```
+
+启动前检查只读挂载、`manifest.json` 和 `source/`。Backend 启动时还要[核对清单和源码摘要](../../internal/localproduct/repository_snapshot.go)。等[三个健康请求](../guides/local-stack.md#启动默认栈)都返回 `200`，再[创建任务](../guides/delivery.md#创建任务)。
+
+**提交前核对版本。** 重新打开「创建任务」，「工作区版本」应为 `git-` 加 `base/manifest.json` 中完整的 `commit`。看到 `workspace-revision-local-v1` 或其他提交时先停下。查同一工作台的 `GET /api/v1/tasks/create-options` 返回的 [`workspace_revision_id`](../../internal/gateway/adapter/postgres/commands.go)，再核对启动目录和挂载。
+
+收尾时先[核对归属并关闭空闲会话](../guides/local-stack.md#停止自己启动的默认栈)。恢复原目录、Engine、`COMPOSE_PROJECT_NAME` 和快照路径。**停止命令按项目找服务**，只恢复路径可能误停默认项目。先用上面的 `ps -a` 核对，再运行 `make local-repository-down` 并回查。命名卷、宿主目录和镜像仍会保留。
 
 ## 重放交付的补丁
 
-从 Worker 详情下载要验收的冻结补丁。`DOWNLOADED_PATCH` 填文件路径，`ARTIFACT_SHA256` 取同一 Task、WorkerRun 和 Artifact 的服务端摘要。保留上一步的 `TARGET_REPO`、`RUN_DIR` 和可信的 `base/manifest.json`。分支前进后仍然从原清单取基线。
+从原 Task 进入 Worker 详情，在「Diff」选择交付版本。展开「产物溯源」核对 WorkerRun 和 Turn，把 `checksum` 填入 `ARTIFACT_SHA256`。「下载产物」链接中的 `/api/v1/artifacts/<id>/content` 给出 Artifact ID。下载该版冻结补丁，路径填入 `DOWNLOADED_PATCH`。
+
+在 Switchback 根目录运行。沿用[准备快照](#准备只读快照)时的 `TARGET_REPO`、`RUN_DIR` 和可信的 `base/manifest.json`。缺原清单时先找交付方补齐，不能用当前分支的 `HEAD` 重建基线。
 
 ```sh
 (

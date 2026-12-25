@@ -12,7 +12,7 @@
 
 ## 从本地复核
 
-从仓库根目录开始。只检查当前文档和技能，装好 Git、Make、Python 3 和 shell 后运行 `make docs-check`。`pinned sources (not resolved)` 表示还没核对固定版本的文件。
+从仓库根目录开始。只检查当前文档和技能，准备 Git、Make、Python 3、`sh` 和 Bash，运行 `make docs-check`。`pinned sources (not resolved)` 表示还没核对固定版本的文件。
 
 **浅克隆先补历史。** 运行 `git rev-parse --is-shallow-repository`。只在结果为 `true` 且 `origin` 是 Switchback 公共仓库时运行下面这段。它会联网，保留当前分支和工作区改动。看到 `false` 再做历史检查。使用 fork 时把 `origin` 换成指向公共仓库的远端。
 
@@ -31,7 +31,7 @@ make docs-check-history &&
   go test -count=1 ./test/acceptance/observabilitygroups
 ```
 
-改了本地编排或密钥路径时，再用 Docker CLI 和 Compose 插件运行 `bash scripts/test-local-compose`。它在临时副本用测试文件核对路径与 shell 覆盖，无需启动 Engine。
+改了本地编排或密钥路径时，用 Docker CLI 和 Compose 插件运行 `bash scripts/test-local-compose`。它在临时副本用真实 Compose 核对路径、权限、快照和镜像 ID，拦截 Engine 操作。实际挂载能否读写还要在[独立部署](guides/local-stack.md)验证。
 
 改了 YHC 录屏入口时，安装 `jq` 后运行 `bash scripts/test-yhc-report-review-browser`。它用替身检查无效参数、证据目录和清理通知。macOS 上请用系统的 `/bin/bash` 复测，无需 Lima 或浏览器。
 

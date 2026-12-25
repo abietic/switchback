@@ -10,6 +10,7 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 看到的证据 | 还要核对什么 |
 | --- | --- |
 | 实跑提交在新克隆里找不到 | 先查浅克隆，再找[公开 PR 的候选提交](../../../docs/status/README.md#复核公开候选)。分别核对实跑版、PR 最后提交和合并版。源码相同、补丁字节相同、重新实跑要分开写 |
+| 快照准备成功 | 用原清单的完整提交核对[工作区版本](../../../docs/runbooks/repository-coding.md#启动和停止快照栈)和该次请求。配置能解析、进程挂载正确、Task 确实使用它，各查一份证据 |
 | 请求返回 `202`，列表没更新 | 用原请求的 `view_ref` 查同一 Task。由受理到执行还要看会话分配和 Run，结果未知时勿另建 |
 | 文件、快照或补丁存在 | 对齐 Task、交付 revision、Run、Artifact 与[可信摘要](../../../docs/runbooks/repository-coding.md#重放交付的补丁)。区分旧文件、本次重放与独立测试。验收后读回同一 Task 的 `completed` |
 | Worker 回到 `waiting_user` | 对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |

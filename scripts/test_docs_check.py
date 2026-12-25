@@ -89,6 +89,11 @@ class DocsCheckTests(unittest.TestCase):
         self.pages["README.md"] += "\n`make docs-check`\n```sh\nmake unit removed\n```"
         self.assertIn("unknown make target removed", self.errors()[0])
 
+    def test_shared_recipes_are_targets_but_assignments_are_not(self):
+        self.makefile += "tool := make\nlocal-up local-repository-up: unit\n\t@true\n"
+        self.pages["README.md"] += "\n`make local-up local-repository-up tool`"
+        self.assertEqual([error.split()[-1] for error in self.errors()], ["tool"])
+
     def test_make_options_and_assignments_do_not_hide_obsolete_targets(self):
         self.pages["README.md"] += "\n`make -n stale`\n```sh\nmake GO=go unit \\\n  retired\nmake -C web other\n```"
         self.assertEqual([error.split()[-1] for error in self.errors()], ["stale", "retired"])

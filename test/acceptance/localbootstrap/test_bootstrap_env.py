@@ -74,24 +74,36 @@ class BootstrapTests(unittest.TestCase):
         proxy.write_text("#!/bin/sh\ntouch proxy-started\n")
         proxy.chmod(0o700)
         env = {
-            "PATH": str(self.root) + os.pathsep + os.defpath,
+            "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
             "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY_FILE": str(self.kimi),
             "SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY_FILE": str(self.deepseek),
         }
         entrypoint = REPO / "images/assistant-litellm/entrypoint.sh"
-        for kimi, deepseek in ((b"", b""), (MARKER, b""), (b"", MARKER), (b" \t\n", MARKER),
-                               (MARKER, b"\n"), (MARKER, MARKER)):
-            with self.subTest(kimi_present=bool(kimi), deepseek_present=bool(deepseek)):
+        for kimi, deepseek, rejected in (
+                (b"", b"", b"Kimi"), (MARKER, b"", b"DeepSeek"), (b"", MARKER, b"Kimi"),
+                (b" \t\n", MARKER, b"Kimi"), (MARKER, b"\n", b"DeepSeek"),
+                (MARKER + b"\n", MARKER, b"Kimi"), (MARKER, MARKER + b"second", b"DeepSeek"),
+                (MARKER, b"key\r\n", b"DeepSeek"), (b"key\x00", MARKER, b"Kimi"),
+                (b" " + MARKER, MARKER, b"Kimi"), (MARKER, "\u3000".encode(), b"DeepSeek"),
+                (b"x" * 4097, MARKER, b"Kimi"), (b"x" * 4096, MARKER, None), (MARKER, MARKER, None)):
+            with self.subTest(kimi=repr(kimi[:32]), deepseek=repr(deepseek[:32])):
+                called.unlink(missing_ok=True)
                 self.kimi.write_bytes(kimi)
                 self.deepseek.write_bytes(deepseek)
+                check = subprocess.run(["sh", str(entrypoint), "--check-keys"], env=env, cwd=self.root,
+                                       capture_output=True, timeout=10)
+                self.assertEqual(check.returncode == 0, rejected is None)
+                self.assertFalse(called.exists())
+                self.assertEqual(check.stdout, b"")
+                self.assertNotIn(MARKER.strip(), check.stderr)
                 result = subprocess.run(["sh", str(entrypoint)], env=env, cwd=self.root,
                                         capture_output=True, timeout=10)
                 self.assertNotIn(MARKER.strip(), result.stdout + result.stderr)
-                ready = bool(kimi.strip() and deepseek.strip())
-                self.assertEqual(result.returncode == 0, ready)
-                self.assertEqual(called.exists(), ready)
-                if not ready:
-                    self.assertIn(b"DeepSeek" if kimi.strip() else b"Kimi", result.stderr)
+                self.assertEqual(result.returncode == 0, rejected is None)
+                self.assertEqual(called.exists(), rejected is None)
+                if rejected:
+                    self.assertIn(rejected, result.stderr)
+                    self.assertIn(rejected, check.stderr)
 
     def test_recording_preflight_stops_before_guest_or_evidence_creation(self):
         output = self.root / "recording"
@@ -108,7 +120,7 @@ class BootstrapTests(unittest.TestCase):
 
     def test_missing_compose_plugin_does_not_initialize_or_build(self):
         (self.root / "docker").write_text("#!/bin/sh\nexit 125\n")
-        for target in ("local-config", "local-up"):
+        for target in ("local-config", "local-up", "local-repository-up"):
             with self.subTest(target=target):
                 self.bootstrap(target, blocked="docker compose version")
                 self.assertFalse(self.env.exists())
@@ -161,6 +173,14 @@ class BootstrapTests(unittest.TestCase):
         self.bootstrap("local-up", blocked=DEEPSEEK)
         override.unlink()
         override.write_bytes(MARKER)
+        for mode in (0o000, 0o200, 0o640, 0o604):
+            override.chmod(mode)
+            self.bootstrap("local-up", blocked=DEEPSEEK)
+        override.chmod(0o600)
+        override.write_bytes(b"x" * 4097)
+        self.bootstrap("local-up", blocked=DEEPSEEK)
+        override.write_bytes(MARKER)
+        override.chmod(0o400)
         self.bootstrap("local-key-check")
         result = subprocess.run(["python3", "-I", "-B", "deploy/local/provider-files.py", "--source", DEEPSEEK],
                                 cwd=self.root, env={"PATH": str(self.root) + os.pathsep + os.environ["PATH"]},

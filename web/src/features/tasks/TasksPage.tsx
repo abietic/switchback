@@ -199,6 +199,11 @@ function CreateTaskForm({
   const editingDisabled = !enabled || submitting || Boolean(unknownRequest);
   return <form className="create-task-form" aria-labelledby="create-task-heading" onSubmit={submit}>
     <header><strong id="create-task-heading">Create task</strong><button type="button" className="icon-button" aria-label="Close task form" disabled={submitting || Boolean(unknownRequest)} onClick={onClose}><X size={16} /></button></header>
+    {options && <div className="task-workspace-revision">
+      <GitBranch size={14} aria-hidden="true" />
+      <span>工作区版本</span>
+      <code>{options.workspace_revision_id}</code>
+    </div>}
     <label>Title<input ref={titleInput} disabled={editingDisabled} required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <label>Goal<textarea disabled={editingDisabled} required value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
     <label>Agent<select disabled={editingDisabled || !optionsReady} value={profile} onChange={(event) => setProfile(event.target.value)}>
