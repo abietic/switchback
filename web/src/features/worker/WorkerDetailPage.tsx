@@ -531,7 +531,16 @@ function ExecutionStatus({ worker }: { worker: WorkerDetailData }) {
 
 function RuntimeRecoveryStatus({ worker }: { worker: WorkerDetailData }) {
   const recovery = worker.runtime_recovery;
-  if (!recovery || recovery.status === "runtime_recovered") return null;
+  if (!recovery) return null;
+  // A healthy replacement can still leave the interrupted turn's result unknown.
+  const recovered = recovery.status === "runtime_recovered";
+  if (recovered && (
+    recovery.continuity_status !== "unproven" ||
+    recovery.outcome_reason !== "recovery_continuity_unproven" ||
+    recovery.replacement_generation !== worker.runtime_generation ||
+    worker.waiting_user?.reason !== "worker_waiting_user"
+  )) return null;
+  const outcome = recovered ? "Turn result unknown" : recovery.outcome_reason && recoveryOutcome(recovery.outcome_reason);
   return <section
     aria-label="Runtime recovery"
     className={`recovery-status ${recovery.status}`}
@@ -539,7 +548,8 @@ function RuntimeRecoveryStatus({ worker }: { worker: WorkerDetailData }) {
   >
     <div><strong>{humanStatus(recovery.status)}</strong><span>{humanStatus(recovery.phase)}</span></div>
     <p>Generation {recovery.failed_generation}{recovery.replacement_generation ? ` → ${recovery.replacement_generation}` : ""} · Attempt {recovery.attempt_count}/1 · Continuity {humanStatus(recovery.continuity_status)}</p>
-    <small>Evidence {new Date(recovery.evidence_at).toLocaleString()}{recovery.outcome_reason ? ` · ${recoveryOutcome(recovery.outcome_reason)}` : ""}</small>
+    {recovered && <p>Check the interrupted turn for changes before repeating any action.</p>}
+    <small>Evidence {new Date(recovery.evidence_at).toLocaleString()}{outcome ? ` · ${outcome}` : ""}</small>
   </section>;
 }
 

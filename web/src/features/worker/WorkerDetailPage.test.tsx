@@ -111,6 +111,35 @@ describe("WorkerDetail", () => {
     expect(screen.queryByText(/after its single safe replacement attempt/)).not.toBeInTheDocument();
   });
 
+  it.each([
+    { status: "waiting_user", generation: 2, continuity: "proven" },
+    { status: "waiting_user", generation: 3, continuity: "unproven" },
+    { status: "running", generation: 2, continuity: "unproven" },
+  ] as const)("hides a resolved or outdated recovery for $status, generation $generation, $continuity", ({ status, generation, continuity }) => {
+    renderWorker({ worker: worker({
+      status,
+      runtime_generation: generation,
+      runtime_recovery: {
+        status: "runtime_recovered",
+        phase: "recovered",
+        failed_generation: 1,
+        replacement_generation: 2,
+        attempt_count: 1,
+        continuity_status: continuity,
+        outcome_reason: continuity === "proven" ? "replacement_runtime_stable" : "recovery_continuity_unproven",
+        evidence_at: "2026-07-26T09:00:00Z",
+      },
+      waiting_user: status === "waiting_user" ? {
+        reason: "worker_waiting_user",
+        message: "Worker needs input before it can continue.",
+        allowed_actions: ["reply", "cancel"],
+      } : undefined,
+    }), transient: [] });
+
+    expect(screen.queryByLabelText("Runtime recovery")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Execution status")).toHaveTextContent("RecoveryRuntime Recovered");
+  });
+
   it("renders failed recovery continuity without exposing an unsanitized outcome", () => {
     renderWorker({ worker: worker({
       status: "waiting_user",

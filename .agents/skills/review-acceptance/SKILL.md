@@ -11,7 +11,7 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | --- | --- |
 | 请求返回 `202`，列表没更新 | 用原请求的 `view_ref` 查同一 Task。由受理到执行还要看会话分配和 Run，结果未知时勿另建 |
 | 文件、快照或补丁存在 | 对齐 Task、交付 revision、Run、Artifact 与[可信摘要](../../../docs/runbooks/repository-coding.md#重放交付的补丁)。区分旧文件、本次重放与独立测试。验收后读回同一 Task 的 `completed` |
-| Worker 回到 `waiting_user` | 先对齐 Session、时间和代次，再看原 Turn 是否已结算、尝试次数和工具落点。[一次也没重建](../../../docs/status/codex-recovery-2026-12-25.md)不能证明续跑幂等 |
+| Worker 回到 `waiting_user` | 对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |
 | Trace 有记录 | 按 Run、Turn 与观测 ID 分开核对本地写入、投影、远端读回及页面。合成事件、假上游与真实模型调用分别报告 |
 
 写出最后一个确定动作、首个失败点和仍可用部分。未执行写未测，做过但无回执写结果未知，镜像相同只证明版本一致。只补查会改变判断的证据。

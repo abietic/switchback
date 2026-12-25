@@ -26,9 +26,10 @@
 | --- | --- | --- |
 | `Exhausted`、`Attempt 0/1`、`Failed Runtime fencing could not be proven` | 无法证明旧实例已经隔离，没有发起替换 | 请部署维护者先核对旧实例的写权限。旧版提示即使写着尝试过一次，也按 `Attempt` 读数判断 |
 | `Attempt 1/1` | 已尝试一次。出现新代次也不能证明原工具或 Turn 已完成 | 对照原 Run、工具记录和目标系统回执。结果不明时保留现场 |
-| `Continuity Unproven` | 页面显示的是 `continuity_status`，尚未证明原会话可以安全继续 | 不要从这个词推断旧实例是否已隔离。请维护者另查 `fence_status` |
-| 没有恢复提示或时间不符 | 无法据此判断。已恢复的提示会隐藏 | 交给维护者查对应时间段的事件。不要据此认定没有发生故障 |
+| `Runtime Recovered`、`Turn result unknown` | 新 Runtime 已恢复，原 Turn 的最终结果不明 | 先确认已有写入，再决定是否回复。不要再次提交原请求 |
+| `Continuity Unproven` | `continuity_status` 未确认原 Turn 的连续性 | 不要从这个词推断旧实例是否已隔离。请维护者另查 `fence_status` |
+| 没有恢复提示或时间不符 | 仅凭这一点无法判断。旧版即使原 Turn 结果未知也会隐藏已恢复的提示 | 记下「运行诊断」里的 `Recovery` 读数（如有），请维护者查对应时间段的事件 |
 
 **没有数据库权限时**，把部署版本、发生时间与时区、Task ID、上述字段和最后一个已确认的写入交给维护者。无需提供密钥、原始提示或模型输出。维护者按[运行检查](../architecture/m1-worker-runtime-recovery-operations.md#运行检查)区分原容器重连和新容器替换，再请目标系统维护者确认对象、写入次数和内容。已完成的部分不重做。
 
-[同版本两次实跑](../status/codex-recovery-2026-12-25.md)分别覆盖已结算交付和工具已写入的活跃 Turn。先核对部署与[隔离 relay 的条件](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)，再判断案例是否适用。
+[修复前后都出现了 `waiting_user`](../status/README.md#为什么两次都是-waiting_user)，一次尚未替换，另一次已恢复原 Session。先核对部署与[隔离 relay 的条件](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)，再判断案例是否适用。

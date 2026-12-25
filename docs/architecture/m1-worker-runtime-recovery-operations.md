@@ -1,6 +1,6 @@
 # M1 Worker Runtime 单次恢复运行手册
 
-> 隔离 Codex relay 有额外条件。先看[专用入口](#隔离-relay-的-codex-冷恢复)与[两次实跑](../status/codex-recovery-2026-12-25.md)。启用通用开关不保证活跃 Turn 可以续跑。
+> 隔离 Codex relay 有额外条件。先看[专用入口](#隔离-relay-的-codex-冷恢复)与[修复前后实跑](../status/README.md#为什么两次都是-waiting_user)。启用通用开关不保证活跃 Turn 可以续跑。
 
 _适用于 loopback-only `SingleUserLocalProfile`。该能力只替换失效的 Runtime generation，不创建新 Task、WorkerRun 或 AgentSession。_
 
@@ -93,7 +93,9 @@ docker volume ls --filter label=com.switchback.managed=runtime-secret
 
 核对故障前后的容器 ID、generation 和心跳。原容器、原代次重新接入属于热重连。若出现新容器，核对旧通道被拒、代次只增加一次、Session 与 Run 不变以及 AgentSession 连续性。对工具写入另查目标回执。
 
-[WorkerDetail 投影](../../internal/eventingprojection/adapter/postgres/materializer.go)只取 Session 最新事件，不返回 `incident_id`。[页面](../../web/src/features/worker/WorkerDetailPage.tsx)隐藏已恢复的提示。查历史事件时，在支持绑定参数的只读客户端把 `$1` 绑定到目标 Session ID，用发生时间、代次和 `evidence_at` 选中对应行，再取 `incident_id`、`trigger` 与 `fence_status`。不要把最新行直接配给旧轮次。
+[WorkerDetail 投影](../../internal/eventingprojection/adapter/postgres/materializer.go)只取 Session 最新事件，不返回 `incident_id`。[页面](../../web/src/features/worker/WorkerDetailPage.tsx)在当前代次恢复、原 Turn 结果未知且仍等待用户输入时保留提示。其他已恢复事件可在「运行诊断」查看最新状态。
+
+查历史事件时，在支持绑定参数的只读客户端把 `$1` 绑定到目标 Session ID，用发生时间、代次和 `evidence_at` 选中对应行，再取 `incident_id`、`trigger` 与 `fence_status`。不要把最新行直接配给旧轮次。
 
 ```sql
 SELECT incident_id, worker_session_id, opened_at, failed_runtime_instance_id,
