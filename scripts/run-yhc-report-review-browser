@@ -34,7 +34,10 @@ if [[ "${output_parent%/}" != /var/lib/switchback-engine ]]; then
   echo 'Browser recording requires --output-parent /var/lib/switchback-engine on the guest.' >&2
   exit 2
 fi
-[[ "$vm" =~ ^[a-zA-Z0-9_-]+$ && "$runner" = /* && "$lima" = /* && "$playwright" = /* ]]
+if ! [[ "$vm" =~ ^[a-zA-Z0-9_-]+$ && "$runner" = /* && "$lima" = /* && "$playwright" = /* ]]; then
+  echo 'Check the VM name and use absolute paths for LIMACTL, GUEST_RUNNER and PLAYWRIGHT_MODULE.' >&2
+  exit 2
+fi
 unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)
 ssh_config="${LIMA_HOME:-$HOME/.lima}/$vm/ssh.config"
@@ -82,11 +85,17 @@ for ((i=0; i<listen_attempts; i++)); do
   kill -0 "$runner_pid" 2>/dev/null || { cat "$log" >&2; exit 1; }
   sleep 0.25
 done
-gate=$(sed -n 's/^browser-gate //p' "$log" | jq -ce 'select(.stage=="listen")')
+# Validate the original JSON before shell substitution can strip a trailing
+# newline. Only a single matching listener may supply the cleanup directory.
+if ! gate=$(sed -n 's/^browser-gate //p' "$log" | jq -cse '
+  map(select(.stage=="listen")) | select(length == 1) | .[0] |
+  select(.guest_evidence | strings | test("^/var/lib/switchback-engine/switchback-first-report-stub-[a-z0-9_]+\\z"))
+'); then
+  echo 'Expected one browser listener with a valid guest_evidence directory.' >&2
+  exit 1
+fi
 web_ip=$(jq -er .web_ip <<< "$gate")
-reported_path=$(jq -er .guest_evidence <<< "$gate")
-[[ "$reported_path" =~ ^/var/lib/switchback-engine/switchback-first-report-stub-[a-z0-9_]+$ ]]
-guest_evidence=$reported_path
+guest_evidence=$(jq -er .guest_evidence <<< "$gate")
 port=$(python3 - "$web_ip" <<'PY'
 import ipaddress
 import socket

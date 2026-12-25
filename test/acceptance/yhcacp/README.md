@@ -74,7 +74,11 @@ Node.js, jq, SSH, curl and Python 3. Set `LIMA_HOME` if the selected VM's
 loopback-only SSH forward and follows the same guest checks as the API smoke.
 The [recorder](record-browser.mjs) only signals runs directly under
 `/var/lib/switchback-engine`. Verify that this directory exists on the guest
-outside the checkout. Run the following from the desktop checkout root.
+outside the checkout. The dedicated guest must already allow `sudo -n` for the
+runner, its control signals and summary read. Use absolute paths for `limactl`,
+the guest runner and the Playwright module. The host preflight checks local
+files and tools. It cannot confirm the display or guest privileges.
+Run the following from the desktop checkout root.
 
 ```sh
 playwright_module_path="$PWD/web/node_modules/playwright/index.mjs"

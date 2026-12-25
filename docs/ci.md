@@ -33,6 +33,8 @@ make docs-check-history &&
 
 改了本地编排或密钥路径时，再用 Docker CLI 和 Compose 插件运行 `bash scripts/test-local-compose`。它在临时副本用测试文件核对路径与 shell 覆盖，无需启动 Engine。
 
+改了 YHC 录屏入口时，安装 `jq` 后运行 `bash scripts/test-yhc-report-review-browser`。它用替身检查无效参数、证据目录和清理通知。macOS 上请用系统的 `/bin/bash` 复测，无需 Lima 或浏览器。
+
 [发布检查](../scripts/check-publication-ready)分两步。第一步 `make publication-check` 同时核对工作区里的受跟踪文件和暂存区。先把准备提交的新文件纳入 Git。暂存后又编辑过的文件会检查两个版本。[凭据扫描](../scripts/check-secrets)还检查隐藏和忽略的文件，排除 Git 元数据。
 
 首次提交前确认 Git 使用可公开的署名和邮箱，可用 `git config --local` 只为这个仓库设置 `user.name` 和 `user.email`。第二步在已有提交的功能分支上执行。下面从公共仓库取回 `master`，即使单分支克隆里没有 `origin/master` 也能用。
