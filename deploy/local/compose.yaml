@@ -200,8 +200,11 @@ services:
       TZ: UTC
       PGTZ: UTC
     healthcheck:
-      # The init server accepts Unix socket connections before the TCP listener starts.
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "switchback", "-d", "switchback"]
+      # The init server accepts sockets early. A TCP listener alone can also
+      # survive a failed init script without the application database.
+      test:
+        - CMD-SHELL
+        - 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -X -w -h 127.0.0.1 -U switchback -d switchback -c "SELECT 1" >/dev/null'
       interval: 3s
       timeout: 3s
       retries: 20

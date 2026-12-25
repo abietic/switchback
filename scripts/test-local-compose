@@ -68,6 +68,9 @@ for profile in ("default", "repository", "codex-subscription"):
         compose.extend(["-f", f"deploy/local/compose.{profile}.yaml"])
     services = json.loads(subprocess.check_output(
         [*compose, "--profile", "image-build", "config", "--format", "json"]))["services"]
+    health = services["postgres"]["healthcheck"]["test"]
+    assert health[0] == "CMD-SHELL" and 'PGPASSWORD="$$POSTGRES_PASSWORD"' in health[1], profile
+    assert 'psql -X -w -h 127.0.0.1 -U switchback -d switchback -c "SELECT 1"' in health[1], profile
     backend = services["switchback-backend"]
     caps = {"CHOWN", "DAC_OVERRIDE"}
     if profile == "codex-subscription":
@@ -133,6 +136,11 @@ case "$*" in
   'image inspect switchback-worker:local '*) echo "$TEST_IMAGE" ;;
   *' --profile image-build build '*) exit 0 ;;
   *' run --rm --no-deps -T assistant-litellm --check-keys') exit "${CHECK_EXIT:-0}" ;;
+  *' run --rm --no-deps -T --user postgres --entrypoint /bin/sh postgres -ec '*)
+    # Run the actual mount checks against a temporary directory, without PostgreSQL.
+    check=${!#}
+    check=${check//\/opt\/switchback/pg}
+    exec /bin/sh -ec "${check//\/docker-entrypoint-initdb.d/.}" ;;
   *' up -d') "$REAL_CLI" "${@:1:$#-2}" config --format json > effective.json ;;
   *' down') "$REAL_CLI" "${@:1:$#-1}" config --format json > stopped.json ;;
   *) exec "$REAL_CLI" "$@" ;;
@@ -149,6 +157,23 @@ fi
 grep -q -- '--check-keys' "$work/result"
 cmp before-pin deploy/local/.env
 test ! -e effective.json
+mkdir -p pg/migrations
+touch pg/migrate-postgres.sh pg/migrations/000001_test.sql
+for missing in init executable migrations; do
+  case $missing in
+    init) chmod 700 pg/migrate-postgres.sh ;;
+    executable) touch pg/10-switchback-init.sh; chmod 600 pg/migrate-postgres.sh ;;
+    migrations) chmod 700 pg/migrate-postgres.sh; mv pg/migrations/000001_test.sql pg/ ;;
+  esac
+  if make local-repository-up >"$work/result" 2>&1; then
+    echo "up ignored missing PostgreSQL $missing" >&2
+    exit 1
+  fi
+  grep -q 'Check PostgreSQL bind mounts' "$work/result"
+  cmp before-pin deploy/local/.env
+  test ! -e effective.json
+done
+mv pg/000001_test.sql pg/migrations/
 for setting in 'export SWITCHBACK_WORKER_IMAGE=' 'SWITCHBACK_WORKER_IMAGE = ' 'SWITCHBACK_WORKER_IMAGE: '; do
   printf "%s'sha256:%064d'\n" "$setting" 4 >> deploy/local/.env
   make local-repository-up local-repository-down >"$work/result"

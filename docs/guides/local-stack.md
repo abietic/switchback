@@ -10,6 +10,16 @@
 
 Ubuntu 24.04 的最小安装可能缺少这些命令。使用发行版软件源时核对 `git make openssl python3 curl docker.io docker-compose-v2 docker-buildx`。已用其他方式装 Docker 时，沿用对应的插件和 Engine。
 
+**Linux 首次检出**　PostgreSQL 和观测服务要以各自的容器用户读取宿主上的脚本、迁移和配置。如果终端使用 `umask 077`，可以把公开代码检出到只允许自己进入的父目录，仅在检出时切换权限掩码。
+
+```sh
+parent=$(mktemp -d "$HOME/.switchback-run.XXXXXX") &&
+  (umask 022; git clone https://github.com/abietic/switchback.git "$parent/switchback") &&
+  cd "$parent/switchback"
+```
+
+已有检出遇到[初始化权限错误](troubleshooting.md#postgresql-启动失败)时先核对数据卷。不要递归修改原目录或密钥的权限。
+
 ```sh
 docker compose version && docker context show
 ```
@@ -82,7 +92,12 @@ make local-key-check
 
 这条命令包含 `make local-config`。[文件检查](../../deploy/local/provider-files.py)只看宿主文件属性和挂载。对每个提供方，Backend 和 Assistant 必须用同一绝对路径只读挂载普通文件，大小为 1 至 4096 字节，仅所有者可读，组和其他用户无权限。拒绝符号链接。
 
-构建时，Web、Assistant 和 Worker 各自用运行用户检查镜像内的公开配置。构建后，[Assistant 入口](../../images/assistant-litellm/entrypoint.sh)在一次性容器里检查挂载密钥的可读性和格式。遇到 `requires a readable` 时检查[文件归属](#linux-上准备两份密钥)和换行。失败会在启动服务前停止，已构建的镜像和 Compose 网络可能保留。这些检查都不调用模型。
+构建时，Web、Assistant 和 Worker 各自用运行用户检查镜像内的公开配置。构建后，两个一次性容器检查实际挂载。
+
+- [Assistant 入口](../../images/assistant-litellm/entrypoint.sh)检查密钥。遇到 `requires a readable` 时检查[文件归属](#linux-上准备两份密钥)和换行。
+- `postgres` 用户检查初始化脚本和迁移，跳过数据库入口，不写入表或创建数据库。
+
+任一步失败都会在启动服务前停止，已构建的镜像、网络或空卷可能保留。这些检查都不调用模型。
 
 ## 启动默认栈
 

@@ -121,6 +121,11 @@ local-up local-repository-up: local-config
 	python3 -I -B deploy/local/provider-files.py --launch $@
 	$(local_compose) --profile image-build build switchback-web switchback-backend assistant-litellm worker-image
 	$(local_compose) run --rm --no-deps -T assistant-litellm --check-keys
+	$(local_compose) run --rm --no-deps -T --user postgres --entrypoint /bin/sh postgres -ec '\
+		cd /opt/switchback; test -x migrate-postgres.sh; \
+		for f in /docker-entrypoint-initdb.d/10-switchback-init.sh migrate-postgres.sh migrations/[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql; do \
+			test -f "$$f"; test -r "$$f"; \
+		done' || { echo 'Check PostgreSQL bind mounts and checkout permissions. See docs/guides/local-stack.md.' >&2; exit 1; }
 	./deploy/local/pin-worker-image.sh
 	$(local_compose) up -d
 
