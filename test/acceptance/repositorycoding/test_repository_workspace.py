@@ -62,6 +62,10 @@ class RepositoryWorkspaceTests(unittest.TestCase):
                 commands = [shlex.split(line) for line in re.findall(
                     r"^[ \t]*python3 (?:-B )?scripts/repository_workspace\.py (.+)$", text, re.M)]
                 self.assertEqual([cmd[0] for cmd in commands], ["prepare", "replay"])
+                if guide.startswith("runbooks/"):
+                    # A successful Compose check on an old directory must not mask a failed export.
+                    self.assertEqual(commands[0][-1], "&&")
+                    commands[0] = commands[0][:-1]
                 root = self.root / guide.split("/")[0]
                 root.mkdir()
                 values = {
@@ -81,6 +85,13 @@ class RepositoryWorkspaceTests(unittest.TestCase):
                 prepared = invoke(commands[0])
                 self.assertEqual(prepared.returncode, 0, prepared.stderr)
                 baseline = json.loads((root / "base/manifest.json").read_text())
+                self.assertEqual(json.loads(prepared.stdout), baseline)
+                self.assertEqual(baseline["schema"], "switchback.repository-snapshot.v1")
+                self.assertNotIn("patch_sha256", baseline)
+                duplicate = invoke(commands[0])
+                self.assertNotEqual(duplicate.returncode, 0)
+                self.assertEqual(duplicate.stdout, "")
+                self.assertEqual(json.loads((root / "base/manifest.json").read_text()), baseline)
                 if guide.startswith("runbooks/"):
                     values["$source_digest"] = "0" * 64
                     rejected = invoke(commands[1])
@@ -88,11 +99,24 @@ class RepositoryWorkspaceTests(unittest.TestCase):
                     self.assertIn("source tree SHA-256 mismatch", rejected.stderr)
                     self.assertFalse((root / "replay").exists())
                 values["$source_digest"] = baseline["source_sha256"]
+                # stdout from prepare can still be present when replay fails.
+                digest_arg = commands[1][commands[1].index("--sha256") + 1]
+                expected = values[digest_arg]
+                values[digest_arg] = "sha256:" + "0" * 64
+                mismatch = invoke(commands[1])
+                self.assertEqual(mismatch.returncode, 1)
+                self.assertEqual(mismatch.stdout, "")
+                self.assertIn("Artifact SHA-256 mismatch", mismatch.stderr)
+                self.assertFalse((root / "replay").exists())
+                values[digest_arg] = expected
                 replayed = invoke(commands[1])
                 self.assertEqual(replayed.returncode, 0, replayed.stderr)
                 self.assertEqual((root / "base/source/tracked.txt").read_text(), "before\n")
                 self.assertEqual((root / "replay/source/tracked.txt").read_text(), "after\n")
                 replay = json.loads((root / "replay/manifest.json").read_text())
+                self.assertEqual(json.loads(replayed.stdout), replay)
+                self.assertEqual(replay["schema"], "switchback.repository-replay.v1")
+                self.assertEqual(replay["commit"], baseline["commit"])
                 self.assertEqual(replay["source_sha256"], baseline["source_sha256"])
                 self.assertEqual(replay["patch_sha256"], values["$ARTIFACT_SHA256"])
 

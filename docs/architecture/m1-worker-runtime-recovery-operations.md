@@ -1,6 +1,6 @@
 # M1 Worker Runtime 单次恢复运行手册
 
-> 隔离 Codex relay 有额外条件。先看[专用入口](#隔离-relay-的-codex-冷恢复)与[两次实跑](../status/codex-recovery-2026-12-25.md)。启用通用开关不保证活跃 Turn 可以续跑。
+> 隔离 Codex relay 有额外条件。先看[专用入口](#隔离-relay-的-codex-冷恢复)与[修复前后实跑](../status/README.md#为什么两次都是-waiting_user)。启用通用开关不保证活跃 Turn 可以续跑。
 
 _适用于 loopback-only `SingleUserLocalProfile`。该能力只替换失效的 Runtime generation，不创建新 Task、WorkerRun 或 AgentSession。_
 
@@ -82,7 +82,7 @@ SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0 make local-up
 
 ## 运行检查
 
-先从公开视图和精确 identity 检查，不先读取原始 ACP/模型内容：
+先按[工作台的可见字段](../guides/troubleshooting.md#怎样判断恢复走到哪一步)取得 Session、Run 和故障时间。以下命令适用于维护者管理的默认栈。先确认 Engine 和项目，使用覆盖文件的栈沿用原清单。日志留在本地，避免复制凭据或原始请求。
 
 ```bash
 docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml ps
@@ -91,19 +91,21 @@ docker ps -a --filter label=com.switchback.managed=worker-runtime
 docker volume ls --filter label=com.switchback.managed=runtime-secret
 ```
 
-WorkerDetail 在恢复中应显示 `recovering_runtime`、incident id、phase、failed/replacement generation、attempt 与 evidence time，并隐藏会与恢复冲突的执行动作。投影断线重连必须从 durable snapshot/delta 收敛，不能由浏览器猜测状态。
+核对故障前后的容器 ID、generation 和心跳。原容器、原代次重新接入属于热重连。若出现新容器，核对旧通道被拒、代次只增加一次、Session 与 Run 不变以及 AgentSession 连续性。对工具写入另查目标回执。
 
-如需数据库诊断，在支持绑定参数的只读客户端把 `$1` 绑定到目标 Session ID。仅查标识、状态和证据引用，避免复制凭证和原始模型内容。
+[WorkerDetail 投影](../../internal/eventingprojection/adapter/postgres/materializer.go)只取 Session 最新事件，不返回 `incident_id`。[页面](../../web/src/features/worker/WorkerDetailPage.tsx)在当前代次恢复、原 Turn 结果未知且仍等待用户输入时保留提示。其他已恢复事件可在「运行诊断」查看最新状态。
+
+查历史事件时，在支持绑定参数的只读客户端把 `$1` 绑定到目标 Session ID。按发生时间、代次和 `evidence_at` 找到对应行，核对 `incident_id`、`trigger` 与 `fence_status`。用该行的 `worker_run_id`、`agent_turn_id` 追踪当时的执行记录。两列都[允许为空](../../migrations/000013_single_runtime_recovery.sql)，不要用工作台当前的 ID 补填。
 
 ```sql
-SELECT incident_id, worker_session_id, failed_runtime_instance_id,
-       failed_generation, replacement_runtime_instance_id,
+SELECT incident_id, worker_session_id, worker_run_id, agent_turn_id, opened_at,
+       failed_runtime_instance_id, failed_generation, replacement_runtime_instance_id,
        replacement_generation, trigger, phase, attempt_count,
        fence_status, continuity_status, outcome_reason,
        evidence_ref, evidence_at, revision, updated_at
 FROM runtime_recovery_incidents
 WHERE worker_session_id = $1
-ORDER BY opened_at DESC;
+ORDER BY opened_at DESC, incident_id DESC;
 ```
 
 ## 故障处置

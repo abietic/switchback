@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { demoArtifacts } from "../src/demo/data";
-import { mockFrontier } from "./frontierMock";
+import { mockFrontier, productionWorkerSnapshot } from "./frontierMock";
 
 async function keepEventStreamLive(page: Page) {
   await page.addInitScript(() => {
@@ -45,6 +45,84 @@ test("reviews a Worker patch from the Task index", async ({ page }) => {
   await expect(page.getByLabel("Changed files")).toBeVisible();
   await expect(page.getByRole("treeitem", { name: /counter\.go/ })).toBeVisible();
   await expect(page.getByText("1 files")).toBeVisible();
+});
+
+async function openRecoveryFromTask(page: Page, phase: "exhausted" | "recovered") {
+  await mockFrontier(page);
+  await keepEventStreamLive(page);
+  const session = "session-local-01";
+  const snapshot = productionWorkerSnapshot(session);
+  const recovered = phase === "recovered";
+  await page.route(`**/api/v1/views/worker_detail/${session}`, (route) => route.fulfill({
+    json: {
+      ...snapshot,
+      available_actions: [],
+      data: {
+        ...snapshot.data,
+        status: "waiting_user", status_tone: "waiting", task_status: "waiting_user",
+        task_status_label: "Waiting User", run_status: "waiting_user", turn_status: "failed",
+        runtime_generation: recovered ? 2 : 1,
+        runtime_recovery: {
+          status: recovered ? "runtime_recovered" : "runtime_recovery_failed",
+          phase, failed_generation: 1, replacement_generation: recovered ? 2 : null,
+          attempt_count: recovered ? 1 : 0, continuity_status: "unproven",
+          evidence_at: "2026-07-26T09:00:00Z",
+          outcome_reason: recovered ? "recovery_continuity_unproven" : "runtime_fencing_failed",
+        },
+        waiting_user: {
+          reason: recovered ? "worker_waiting_user" : "runtime_recovery_failed",
+          message: recovered
+            ? "Worker needs input before it can continue."
+            : "Runtime recovery stopped after its single safe replacement attempt.",
+          allowed_actions: ["reply", "cancel"],
+        },
+      },
+    },
+  }));
+
+  await page.goto("/tasks");
+  await page.getByLabel("Task filter").getByText("全部", { exact: true }).click();
+  await page.getByRole("searchbox", { name: "搜索任务" }).fill("task-switchback-counter");
+  await page.getByRole("row").filter({ hasText: "task-switchback-counter" }).getByRole("button").click();
+  await page.getByText("运行诊断", { exact: true }).click();
+  const metadata = page.locator("details[open] .metadata-list");
+  await expect(metadata.getByText(session, { exact: true })).toBeVisible();
+  await expect(metadata.getByText(snapshot.data.active_worker_run_id ?? "None", { exact: true })).toBeVisible();
+  await page.getByText("运行诊断", { exact: true }).click();
+  return page.getByLabel("Runtime recovery");
+}
+
+test("checks an exhausted recovery from a Task ID without assuming a replacement", async ({ page }) => {
+  const recovery = await openRecoveryFromTask(page, "exhausted");
+  await expect(recovery).toContainText("Attempt 0/1");
+  await expect(recovery).toContainText("Continuity Unproven");
+  await expect(recovery).toContainText("Failed Runtime fencing could not be proven");
+  await expect(page.getByText(/Check whether earlier actions took effect before continuing/)).toBeVisible();
+  await expect(page.getByText(/after its single safe replacement attempt/)).toHaveCount(0);
+});
+
+test("distinguishes a recovered Runtime from an interrupted turn with an unknown result", async ({ page }) => {
+  const recovery = await openRecoveryFromTask(page, "recovered");
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toContainText("Runtime Recovered");
+  await expect(recovery).toContainText("Generation 1 → 2");
+  await expect(recovery).toContainText("Attempt 1/1");
+  await expect(recovery).toContainText("Continuity Unproven");
+  await expect(recovery).toContainText("Turn result unknown");
+  await expect(recovery).toContainText("Check the interrupted turn");
+  await expect(page.getByText("Worker needs input before it can continue.")).toBeVisible();
+});
+
+test("finds recovery evidence again after checking the waiting message on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const recovery = await openRecoveryFromTask(page, "recovered");
+  const views = page.getByRole("navigation", { name: "Worker views" });
+  await views.getByRole("button", { name: "对话与过程" }).click();
+  await expect(page.getByText("Worker needs input before it can continue.")).toBeVisible();
+  await expect(recovery).toBeHidden();
+  await views.getByRole("button", { name: "交付产物" }).click();
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toContainText("Turn result unknown");
 });
 
 test("fails closed when Artifact detail authority does not match the requested Artifact", async ({ page }) => {
