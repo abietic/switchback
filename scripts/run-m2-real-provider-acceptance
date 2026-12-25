@@ -246,6 +246,13 @@ test "$assistant_config_alias_count" = 1 || {
   exit 1
 }
 
+verified_scan_source() {
+  python3 -I -B "$root_dir/deploy/local/provider-files.py" --source "$1" --verify-with "$assistant_container"
+}
+
+# Fail before the first billable command. Recheck both sources at publication.
+verified_scan_source SWITCHBACK_KIMI_KEY_FILE >/dev/null
+verified_scan_source SWITCHBACK_DEEPSEEK_KEY_FILE >/dev/null
 run_tag=$(date -u +%Y%m%dT%H%M%SZ)-$$
 post_json() {
   path=$1
@@ -865,7 +872,7 @@ jq -n \
   }' > "$summary_candidate"
 
 for credential_name in SWITCHBACK_KIMI_KEY_FILE SWITCHBACK_DEEPSEEK_KEY_FILE; do
-  credential_file=$(python3 -I -B "$root_dir/deploy/local/provider-files.py" --source "$credential_name")
+  credential_file=$(verified_scan_source "$credential_name")
   scan_provider_credential "$credential_file" "$data_root" "$work"
 done
 

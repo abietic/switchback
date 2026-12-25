@@ -105,6 +105,31 @@ class BootstrapTests(unittest.TestCase):
                     self.assertIn(rejected, result.stderr)
                     self.assertIn(rejected, check.stderr)
 
+    def test_proxy_gets_distinct_file_values_instead_of_inherited_keys(self):
+        self.bootstrap()
+        self.kimi.write_bytes(b"kimi-test=$a\n")
+        self.deepseek.write_bytes(b"deepseek-test=$b")
+        proxy = self.root / "litellm"
+        proxy.write_text("""#!/bin/sh
+set -eu
+test "$SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY" = 'kimi-test=$a'
+test "$SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY" = 'deepseek-test=$b'
+touch proxy-started
+""")
+        proxy.chmod(0o700)
+        env = {
+            "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+            "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY_FILE": str(self.kimi),
+            "SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY_FILE": str(self.deepseek),
+            "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY": "inherited-kimi",
+            "SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY": "inherited-deepseek",
+        }
+        result = subprocess.run(["sh", str(REPO / "images/assistant-litellm/entrypoint.sh")],
+                                env=env, cwd=self.root, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue((self.root / "proxy-started").is_file())
+        self.assertFalse(result.stdout or result.stderr)
+
     def test_recording_preflight_stops_before_guest_or_evidence_creation(self):
         output = self.root / "recording"
         cmd = [REPO / "scripts/run-yhc-report-review-browser", output, self.root / "docker",

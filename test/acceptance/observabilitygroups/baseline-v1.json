@@ -17,7 +17,7 @@
     },
     {
       "id": "internal/architecture/TestAssistantLiteLLMImagePinsTheProxyAndKeepsProviderCredentialFileScoped",
-      "sha256": "1ff6be3b96e2653590c2dbb3b34331953da96cd4d13b709bf5da9981ac09daee"
+      "sha256": "edca710feed62ffc871b227ad973e6ff818e70a641f89fa156dab87ab81a681d"
     },
     {
       "id": "internal/architecture/TestCIContract",

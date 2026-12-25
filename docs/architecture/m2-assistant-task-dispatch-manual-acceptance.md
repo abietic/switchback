@@ -17,6 +17,21 @@ not a substitute for deterministic assertions.
 - Check [all six local ports](../guides/local-stack.md#启动默认栈) before starting the stack.
 - The M1 fixture under `test/fixtures/m1/workspace-repository` is unchanged.
 
+On Linux, the operator may not be able to read the private files mounted for UID
+10001. For this gate, point the evidence scanner at the two owner-readable files
+used to make those [private copies](../guides/local-stack.md#linux-上准备两份密钥).
+Keep the same shell for the gate. These variables hold absolute paths only.
+
+```bash
+export SWITCHBACK_M2_KIMI_SCAN_FILE="${KIMI_SOURCE:?set KIMI_SOURCE}"
+export SWITCHBACK_M2_DEEPSEEK_SCAN_FILE="${DEEPSEEK_SOURCE:?set DEEPSEEK_SOURCE}"
+```
+
+Both originals must have owner-only permissions and match the live Assistant
+mounts byte for byte. The gate checks them before calling a model and again
+before publishing evidence. If verification fails, check the container and
+the source paths. Keep the mounted copies private.
+
 Do not export or print provider keys. Scripts use mounted files and emit only
 status, identity, checksum, and path metadata.
 
