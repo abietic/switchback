@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { demoArtifacts } from "../src/demo/data";
-import { mockFrontier } from "./frontierMock";
+import { mockFrontier, productionWorkerSnapshot } from "./frontierMock";
 
 async function keepEventStreamLive(page: Page) {
   await page.addInitScript(() => {
@@ -45,6 +45,49 @@ test("reviews a Worker patch from the Task index", async ({ page }) => {
   await expect(page.getByLabel("Changed files")).toBeVisible();
   await expect(page.getByRole("treeitem", { name: /counter\.go/ })).toBeVisible();
   await expect(page.getByText("1 files")).toBeVisible();
+});
+
+test("checks an exhausted recovery from a Task ID without assuming a replacement", async ({ page }) => {
+  await mockFrontier(page);
+  await keepEventStreamLive(page);
+  const session = "session-local-01";
+  const snapshot = productionWorkerSnapshot(session);
+  await page.route(`**/api/v1/views/worker_detail/${session}`, (route) => route.fulfill({
+    json: {
+      ...snapshot,
+      available_actions: [],
+      data: {
+        ...snapshot.data,
+        status: "waiting_user", status_tone: "waiting", task_status: "waiting_user",
+        task_status_label: "Waiting User", run_status: "waiting_user", turn_status: "failed",
+        runtime_generation: 1,
+        runtime_recovery: {
+          status: "runtime_recovery_failed", phase: "exhausted", failed_generation: 1,
+          replacement_generation: null, attempt_count: 0, continuity_status: "unproven",
+          evidence_at: "2026-07-26T09:00:00Z", outcome_reason: "runtime_fencing_failed",
+        },
+        waiting_user: {
+          reason: "runtime_recovery_failed",
+          message: "Runtime recovery stopped after its single safe replacement attempt.",
+          allowed_actions: ["reply", "cancel"],
+        },
+      },
+    },
+  }));
+
+  await page.goto("/tasks");
+  await page.getByLabel("Task filter").getByText("全部", { exact: true }).click();
+  await page.getByRole("searchbox", { name: "搜索任务" }).fill("task-switchback-counter");
+  await page.getByRole("row").filter({ hasText: "task-switchback-counter" }).getByRole("button").click();
+  await page.getByText("运行诊断", { exact: true }).click();
+  await expect(page.locator("details[open]").getByText(session, { exact: true })).toBeVisible();
+  await page.getByText("运行诊断", { exact: true }).click();
+  const recovery = page.getByLabel("Runtime recovery");
+  await expect(recovery).toContainText("Attempt 0/1");
+  await expect(recovery).toContainText("Continuity Unproven");
+  await expect(recovery).toContainText("Failed Runtime fencing could not be proven");
+  await expect(page.getByText(/Check whether earlier actions took effect before continuing/)).toBeVisible();
+  await expect(page.getByText(/after its single safe replacement attempt/)).toHaveCount(0);
 });
 
 test("fails closed when Artifact detail authority does not match the requested Artifact", async ({ page }) => {

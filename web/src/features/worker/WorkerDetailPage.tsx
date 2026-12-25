@@ -538,7 +538,7 @@ function RuntimeRecoveryStatus({ worker }: { worker: WorkerDetailData }) {
     role={recovery.status === "runtime_recovery_failed" ? "alert" : "status"}
   >
     <div><strong>{humanStatus(recovery.status)}</strong><span>{humanStatus(recovery.phase)}</span></div>
-    <p>Generation {recovery.failed_generation}{recovery.replacement_generation ? ` → ${recovery.replacement_generation}` : ""} · Attempt {recovery.attempt_count}/1 · {humanStatus(recovery.continuity_status)}</p>
+    <p>Generation {recovery.failed_generation}{recovery.replacement_generation ? ` → ${recovery.replacement_generation}` : ""} · Attempt {recovery.attempt_count}/1 · Continuity {humanStatus(recovery.continuity_status)}</p>
     <small>Evidence {new Date(recovery.evidence_at).toLocaleString()}{recovery.outcome_reason ? ` · ${recoveryOutcome(recovery.outcome_reason)}` : ""}</small>
   </section>;
 }
@@ -550,9 +550,13 @@ function canonicalTaskStatus(status?: string): string | undefined {
 function WaitingUser({ worker }: { worker: WorkerDetailData }) {
   const waiting = worker.waiting_user;
   if (!waiting) return null;
+  // The wire message assumes a replacement even when fencing stopped recovery at 0/1.
+  const message = waiting.reason === "runtime_recovery_failed"
+    ? "Recovery stopped. Check whether earlier actions took effect before continuing."
+    : waiting.message;
   return <section className="side-section attention-section">
     <div className="panel-title"><AlertCircle size={17} /><h2>Needs your input</h2></div>
-    <p className="stage-copy">{waiting.message}</p>
+    <p className="stage-copy">{message}</p>
     {waiting.reason === "subscription_login_required" && <SubscriptionLink />}
     <div className="reason-row"><span>{humanStatus(waiting.reason)}</span><small>{waiting.allowed_actions.map(humanStatus).join(" · ")}</small></div>
   </section>;
