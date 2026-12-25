@@ -1,4 +1,4 @@
-"""Exercise the public Make targets in a disposable checkout, without Docker."""
+"""Exercise local initialization and the Assistant key checks without Docker or a model."""
 import os
 from pathlib import Path
 import shutil
@@ -58,6 +58,28 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.bootstrap(), config)
         for path in (self.kimi, self.deepseek):
             self.assertEqual(path.read_bytes(), MARKER)
+
+    def test_empty_placeholders_are_not_enough_to_launch_assistant(self):
+        self.bootstrap()
+        called = self.root / "proxy-started"
+        proxy = self.root / "litellm"
+        proxy.write_text("#!/bin/sh\ntouch proxy-started\n")
+        proxy.chmod(0o700)
+        env = {
+            "PATH": str(self.root) + os.pathsep + os.defpath,
+            "SWITCHBACK_ASSISTANT_KIMI_CODE_API_KEY_FILE": str(self.kimi),
+            "SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY_FILE": str(self.deepseek),
+        }
+        entrypoint = REPO / "images/assistant-litellm/entrypoint.sh"
+        for kimi, deepseek in ((b"", b""), (MARKER, b""), (b"", MARKER), (MARKER, MARKER)):
+            with self.subTest(kimi_present=bool(kimi), deepseek_present=bool(deepseek)):
+                self.kimi.write_bytes(kimi)
+                self.deepseek.write_bytes(deepseek)
+                result = subprocess.run(["sh", str(entrypoint)], env=env, cwd=self.root,
+                                        capture_output=True, timeout=10)
+                self.assertNotIn(MARKER.strip(), result.stdout + result.stderr)
+                self.assertEqual(result.returncode == 0, bool(kimi and deepseek))
+                self.assertEqual(called.exists(), bool(kimi and deepseek))
 
     def test_lost_env_does_not_erase_or_silently_adopt_existing_keys(self):
         for path in (self.kimi, self.deepseek):

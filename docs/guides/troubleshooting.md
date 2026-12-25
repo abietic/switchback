@@ -10,14 +10,25 @@
 | `Artifact SHA-256 mismatch` | 当前下载的 patch 是否与同一版 Artifact 的摘要对应 | 回到[交付版本](delivery.md)核对原字节。确认前停止应用 |
 | Web 能打开，首页无数据 | 分别读 Web、Backend 的健康接口和首页 API | [检查服务](local-stack.md#启动默认栈)和迁移，再查[指标时效](../runbooks/local-observability.md#staleness-and-log-loss) |
 | 个人订阅无法继续 | 区分登录失效、用量窗口与执行进程故障 | 根据[账号状态与故障演练](../runbooks/codex-subscription.md#一条命令复验三种订阅故障)选处理方式。不要为试错断开现有连接 |
-| Worker 断线，原 Task 没动 | 核对容器是否还在、Turn 是否已结算、generation 和最近的心跳 | 看下方[三种结果](#怎样判断恢复走到哪一步) |
+| Worker 断线或显示 `waiting_user` | 先按 Task ID 找到对应 Session，核对时间和尝试次数 | [只有工作台时怎样查](#怎样判断恢复走到哪一步) |
 | 已验收但仍占用 Session 配额 | 核对 Session 状态、绑定、排队项及关闭回执 | [关闭空闲 Session](../operations/worker-session-close.md)。清理中断时沿用原请求 |
 | 本地 Trace 有记录，Langfuse 查不到 | 同一 Run、Turn 的来源、发布作业和导出状态 | 查[只读 SQL](../operations/durable-observability-projection.md#sql-diagnostics)。投影延迟本身不能证明模型没有执行 |
 
 ## 怎样判断恢复走到哪一步
 
-1. **原容器仍在。** 对比容器 ID、generation 和心跳。Backend 重启后原 Worker 重新接入属于热重连。
-2. **出现新容器。** 查原 Session、Run 与 AgentSession 的连续性，旧通道是否被拒绝，generation 是否只增加一次。另查原始工具写入及请求次数。
-3. **进入 `waiting_user`。** 查恢复事件的原因、`attempt_count` 和 Turn 终态。`heartbeat_unhealthy` 表示检测到了故障。即使执行次数没增加，也可能一次替换都没发生。
+**工具可能已经写入时，先别再发一次。** `waiting_user` 只表示需要用户处理。即使看到 `Reply` 或 `Cancel`，也要先查上一次操作的结果。
 
-[隔离 relay 的权限条件](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)与[同版本两次实跑](../status/codex-recovery-2026-12-25.md)解释了这个差别。外部效果未知时，先核对原系统记录，避免重放旧 prompt 或工具调用。
+1. 在「任务交付」选择「全部」，搜索完整的 Task ID。核对行内 ID，点 Worker 列箭头。找不到对应行或没有箭头时，保留 ID 和时间，先查[创建与分配](delivery.md#创建任务)。
+2. 选择当前轮次，展开「运行诊断」，记下 `Session`、`Run`、`Profile` 和 `Generation`。`Run` 显示 `None` 时照实记录。查看「对话与过程」中的 `Needs your input`，区分恢复失败、订阅和其他等待原因。
+3. 页面上方有恢复提示时，用 `Evidence` 时间对齐故障，记录阶段、`Attempt` 和原因。页面只反映这个 Session 的最新一次恢复，切到历史轮次也不会切换事件。
+
+| 工作台显示 | 能确定什么 | 下一步 |
+| --- | --- | --- |
+| `Exhausted`、`Attempt 0/1`、`Failed Runtime fencing could not be proven` | 无法证明旧实例已经隔离，没有发起替换 | 请部署维护者先核对旧实例的写权限。旧版提示即使写着尝试过一次，也按 `Attempt` 读数判断 |
+| `Attempt 1/1` | 已尝试一次。出现新代次也不能证明原工具或 Turn 已完成 | 对照原 Run、工具记录和目标系统回执。结果不明时保留现场 |
+| `Continuity Unproven` | 页面显示的是 `continuity_status`，尚未证明原会话可以安全继续 | 不要从这个词推断旧实例是否已隔离。请维护者另查 `fence_status` |
+| 没有恢复提示或时间不符 | 无法据此判断。已恢复的提示会隐藏 | 交给维护者查对应时间段的事件。不要据此认定没有发生故障 |
+
+**没有数据库权限时**，把部署版本、发生时间与时区、Task ID、上述字段和最后一个已确认的写入交给维护者。无需提供密钥、原始提示或模型输出。维护者按[运行检查](../architecture/m1-worker-runtime-recovery-operations.md#运行检查)区分原容器重连和新容器替换，再请目标系统维护者确认对象、写入次数和内容。已完成的部分不重做。
+
+[同版本两次实跑](../status/codex-recovery-2026-12-25.md)分别覆盖已结算交付和工具已写入的活跃 Turn。先核对部署与[隔离 relay 的条件](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)，再判断案例是否适用。

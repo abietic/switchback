@@ -17,7 +17,25 @@ docker compose version
 make local-config
 ```
 
-`local-env`、`local-config` 和 `local-up` 都会运行[初始化脚本](../../deploy/local/bootstrap-env.sh)。它可以创建数据目录和基础 `deploy/local/.env`。`local-config` 随后用 `docker compose config --quiet` 检查配置。成功只表示 Compose 可以解析。此时还没有验证模型凭据或启动服务。
+`local-env`、`local-config` 和 `local-up` 都会运行[初始化脚本](../../deploy/local/bootstrap-env.sh)，可能创建数据目录、基础 `deploy/local/.env` 和空密钥文件。`local-config` 接着跑 `docker compose config --quiet`。**两份密钥文件都为空时，配置也能通过。** [Assistant 的入口](../../images/assistant-litellm/entrypoint.sh)会在启动 LiteLLM 前拒绝空内容。
+
+### 脚本能据此放行什么
+
+退出 `0` 只代表初始化和 Compose 解析完成。`make local-config` 没有 JSON 回执。需要机器读取时，可用下面的包装替换上面的命令。`compose_config` 是本例定义的字段，错误信息仍走标准错误。
+
+```sh
+(
+  if make local-config >/dev/null; then
+    printf '%s\n' '{"compose_config":"passed"}'
+  else
+    rc=$?
+    printf '%s\n' '{"compose_config":"failed"}'
+    exit "$rc"
+  fi
+)
+```
+
+失败时保留配置，按提示修正后重试。通过后先核对两份文件的来源和内容是否已配置，再决定是否启动。[服务可用](#启动默认栈)、真实模型响应与[发布检查](../ci-public-snapshot.md)各自需要证据。
 
 ### 遇到备用密钥提示
 
@@ -38,19 +56,26 @@ make local-config
 `make local-up` 会构建镜像、写入 Worker 镜像 ID 并启动数据库和服务。仅对本次管理的部署执行。
 
 ```sh
-make local-up
+make local-up &&
 docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml ps
 ```
 
 等待服务就绪，再分别检查 Web、Backend 和经 Web 代理读取的首页。端口有调整时使用实际映射。
 
 ```sh
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4173/healthz
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/healthz
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4173/api/v1/views/home_dashboard/index
+(
+  result=0
+  for url in http://127.0.0.1:4173/healthz http://127.0.0.1:8080/healthz \
+             http://127.0.0.1:4173/api/v1/views/home_dashboard/index; do
+    code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$url") || result=1
+    printf '%s  %s\n' "$code" "$url"
+    [ "$code" = 200 ] || result=1
+  done
+  exit "$result"
+)
 ```
 
-三项均为 `200` 后打开[本地工作台](http://127.0.0.1:4173/)。第三项失败时查 Backend 和数据库迁移。三项健康检查均未向模型发请求。准备下单时核对[当前工作区、执行器和费用](delivery.md#创建任务)。
+三项请求都成功且均为 `200` 时整段退出 `0`，再打开[本地工作台](http://127.0.0.1:4173/)。单项失败时整段退出 `1`，仍列出其余结果。第三项失败时查 Backend 和数据库迁移。检查没有调用模型。准备下单时核对[当前工作区、执行器和费用](delivery.md#创建任务)。
 
 `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED` 默认为 `0`。若 `.env` 设为 `1`、shell 显式设为 `0`，Compose 为 Backend 解析出 `0`。已运行进程不会因配置解析自动更新。[隔离 relay 恢复](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)还有额外条件。
 
