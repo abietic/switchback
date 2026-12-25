@@ -303,20 +303,33 @@ function validateAction(
         throw new Error("Worker interrupt authority is invalid");
       }
       return;
-    case "task.continue":
+    case "task.continue": {
+      const recovery = data.runtime_recovery;
+      const resume = data.status === "waiting_user"
+        && data.task_status === "waiting_user"
+        && data.run_status === "waiting_user"
+        && data.turn_status === "failed"
+        && data.waiting_user?.reason === "worker_waiting_user"
+        && data.agent_profile === "deepseek-codex-first-report-v1"
+        && recovery?.phase === "recovered"
+        && recovery.outcome_reason === "recovery_continuity_unproven"
+        && recovery.continuity_status === "unproven"
+        && recovery.attempt_count === 1
+        && recovery.replacement_generation === data.runtime_generation
+        && recovery.failed_generation + 1 === data.runtime_generation;
       if (
         !sessionAllowsInteraction
-        || !terminalRunTurn
-        || data.task_status !== "delivered"
+        || (!resume && (!terminalRunTurn || data.task_status !== "delivered"))
         || data.bound_task_id === undefined
         || data.task_revision === undefined
         || action.target_id !== data.bound_task_id
         || action.expected_revision !== data.task_revision
-        || !isContinueMetadata(action.metadata)
+        || !isContinueMetadata(action.metadata, resume)
       ) {
         throw new Error("Task continuation authority is invalid");
       }
       return;
+    }
     case "task.accept":
     case "task.rework":
       requireNoMetadata(action);
@@ -692,9 +705,10 @@ function taskStatusLabel(status: string): string {
   )).join(" ");
 }
 
-function isContinueMetadata(value: Readonly<Record<string, unknown>> | undefined): boolean {
+function isContinueMetadata(value: Readonly<Record<string, unknown>> | undefined, resume: boolean): boolean {
   if (value === undefined || Reflect.ownKeys(value).length !== 1) return false;
   const kinds = value.interaction_kinds;
+  if (resume) return Array.isArray(kinds) && kinds.length === 1 && kinds[0] === "chat";
   return Array.isArray(kinds)
     && kinds.length === 2
     && new Set(kinds).size === 2
