@@ -29,7 +29,15 @@
 2. 对照 Goal 检查结果。上例中，`patch_digest` 接受带 `sha256:` 前缀的摘要，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制。若报告说两个参数都能带前缀，就有了明确的返工理由。
 3. 有代码改动时选择「下载产物」，用[冻结补丁和交付基线复测](../runbooks/repository-coding.md#重放交付的补丁)。Argus 意见要与这一版产物对应。缺少回执时，评审结果仍未知。
 
-**报告停在“准备运行测试”时**，先在 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。要确认退出码、通过数和失败原因，查同一轮的工具输出。查不到就把原结果记为未知，单列独立复测结果。若 Goal 要求报告结论，还要核对正文。
+### 查某一版交付的测试结果
+
+报告停在“准备运行测试”时，先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。`completed` 不能证明测试通过。
+
+1. 在 Worker 详情的「会话轮次」选中目标轮次。窄屏先点「任务与轮次」，选完会回到「交付产物」。展开该版「产物溯源」，记下 Run 和 Turn。
+2. 在「对话与过程」展开「执行详情」。核对 Run 和 Turn 都一致，避免把另一次返工的结果算到这一版。
+3. 点开[工具标题](../../web/src/features/worker/WorkerTimeline.tsx)查看输出。连续多步时先展开「N 个执行步骤」。多个工具都叫 `Run command` 时，不能只凭标题认定是哪条命令。
+
+只记录能确认的退出码、通过数和失败原因。输出缺失或显示 [`[truncated]`](../../internal/eventingprojection/application/acp_display.go) 时，把无法确认的项记为未知，提供 Task、Run、Turn 和脱敏后的命令给维护者核对。独立复测另列。若 Goal 要求报告结论，还要检查正文。
 
 ## 验收或返工
 

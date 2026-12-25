@@ -40,7 +40,9 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
     prompt: index ? "补齐各渠道样本与统计口径" : "分析各个渠道的首次响应表现，并输出可复查的报告。",
     parts: [
       displayPart({ part_id: `tool-${index}-1`, ordinal: 0, part_type: "tool", payload: { title: "读取渠道数据", duration_ms: 24 } }),
-      displayPart({ part_id: `tool-${index}-2`, ordinal: 1, part_type: "tool", payload: { title: "核对样本", duration_ms: 31 } }),
+      displayPart({ part_id: `tool-${index}-2`, ordinal: 1, part_type: "tool", payload: {
+        title: "核对样本", duration_ms: 31, output: index ? "当前样本已更新" : "历史样本已核对",
+      } }),
       displayPart({ part_id: `artifact-part-${index}`, ordinal: 2, part_type: "artifact", payload: {
         artifact_id: summary.artifact_id, type, label: "打开冻结产物",
       } }),
@@ -113,6 +115,26 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual((await page.viewportSize())!.width);
 }
 
+async function checkHistoricalOutput(page: Page, narrow = false) {
+  const provenance = page.getByText("产物溯源", { exact: true });
+  await provenance.click();
+  const artifact = page.locator(".workbench-provenance");
+  await expect(artifact.getByText("run-studio-old", { exact: true })).toBeVisible();
+  await expect(artifact.getByText("turn-studio-old", { exact: true })).toBeVisible();
+  await provenance.click();
+  if (narrow) await page.getByRole("button", { name: "对话与过程", exact: true }).click();
+  const timeline = page.getByLabel("Worker timeline");
+  await timeline.getByText("执行详情").click();
+  await expect(timeline.getByText("run-studio-old", { exact: true })).toBeVisible();
+  await expect(timeline.getByText("turn-studio-old", { exact: true })).toBeVisible();
+  await expect(timeline.getByText("核对样本")).toBeHidden();
+  await timeline.getByText("2 个执行步骤").click();
+  await expect(timeline.getByText("历史样本已核对")).toBeHidden();
+  await timeline.getByText("核对样本").click();
+  await expect(timeline.getByText("历史样本已核对")).toBeVisible();
+  await expect(timeline.getByText("当前样本已更新")).toHaveCount(0);
+}
+
 test("keeps the deliverable dominant at 1440 and locks historical decisions", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await installStudio(page);
@@ -128,11 +150,7 @@ test("keeps the deliverable dominant at 1440 and locks historical decisions", as
   await expect(page.getByText("历史交付 · 只读")).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept", exact: true })).toHaveCount(0);
   await expect(page.getByText("说明数据覆盖范围。")).toBeVisible();
-  const tools = page.getByText("2 个执行步骤");
-  await expect(tools).toBeVisible();
-  await expect(page.getByText("核对样本")).toBeHidden();
-  await tools.click();
-  await expect(page.getByText("核对样本")).toBeVisible();
+  await checkHistoricalOutput(page);
 
   await rounds.getByRole("button", { name: "Turn 2 Completed" }).click();
   await page.getByLabel("Compare with").selectOption("artifact-studio-1");
@@ -163,6 +181,11 @@ test("switches three views and shows the inline comparison at 390 without overfl
   await views.getByRole("button", { name: "任务与轮次" }).click();
   await expect(page.getByRole("navigation", { name: "Conversation turns" })).toBeVisible();
   await expectNoHorizontalOverflow(page);
+  await page.getByRole("button", { name: "Turn 1 Completed" }).click();
+  await expect(views.getByRole("button", { name: "交付产物" })).toHaveAttribute("aria-pressed", "true");
+  await checkHistoricalOutput(page, true);
+  await expectNoHorizontalOverflow(page);
+  await views.getByRole("button", { name: "任务与轮次" }).click();
   await page.getByRole("button", { name: "Turn 2 Completed" }).click();
   await page.getByLabel("Compare with").selectOption("artifact-studio-1");
   const compare = page.getByRole("region", { name: "Report version comparison" });

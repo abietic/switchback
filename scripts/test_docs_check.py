@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -119,9 +120,23 @@ class DocsCheckTests(unittest.TestCase):
         self.assertIn("invalid historical path", "\n".join(self.errors()))
 
     def test_untracked_index_cannot_link_to_ignored_file_or_symlink(self):
+        self.check_untracked_index()
+
+    def test_temporary_repo_ignores_callers_git_directory(self):
+        with tempfile.TemporaryDirectory() as caller:
+            git_dir = Path(caller) / ".git"
+            with patch.dict(os.environ, GIT_DIR=str(git_dir), GIT_WORK_TREE=caller):
+                self.check_untracked_index()
+            self.assertFalse(git_dir.exists())
+
+    def check_untracked_index(self):
+        # Even with a target directory, git init honors an inherited GIT_DIR.
+        # Keep initialization and the child checker in the same disposable repo.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         with tempfile.TemporaryDirectory() as root:
             work = Path(root)
-            subprocess.run(["git", "init", "-q", root], check=True)
+            subprocess.run(["git", "init", "-q", root], env=env, check=True)
             (work / "docs").mkdir()
             (work / "README.md").write_text(self.pages["README.md"])
             (work / "Makefile").write_text(self.makefile)
@@ -130,7 +145,7 @@ class DocsCheckTests(unittest.TestCase):
             (work / "docs/private.md").write_text("# Private")
             (work / "docs/linked.md").symlink_to("private.md")
             result = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("docs_check.py").resolve())],
-                                    cwd=root, text=True, capture_output=True)
+                                    cwd=root, env=env, text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing docs/private.md", result.stderr)
             self.assertIn("missing docs/linked.md", result.stderr)
