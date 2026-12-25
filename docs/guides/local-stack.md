@@ -82,7 +82,7 @@ make local-key-check
 
 这条命令包含 `make local-config`。[文件检查](../../deploy/local/provider-files.py)只看宿主文件属性和挂载。对每个提供方，Backend 和 Assistant 必须用同一绝对路径只读挂载普通文件，大小为 1 至 4096 字节，仅所有者可读，组和其他用户无权限。拒绝符号链接。
 
-启动命令构建镜像后，先用[Assistant 入口](../../images/assistant-litellm/entrypoint.sh)在一次性容器里检查可读性和内容格式。遇到 `requires a readable` 时检查[文件归属](#linux-上准备两份密钥)和换行。失败会在启动服务前停止，已构建的镜像和 Compose 网络可能保留。两步都不调用模型。
+构建时，Web、Assistant 和 Worker 各自用运行用户检查镜像内的公开配置。构建后，[Assistant 入口](../../images/assistant-litellm/entrypoint.sh)在一次性容器里检查挂载密钥的可读性和格式。遇到 `requires a readable` 时检查[文件归属](#linux-上准备两份密钥)和换行。失败会在启动服务前停止，已构建的镜像和 Compose 网络可能保留。这些检查都不调用模型。
 
 ## 启动默认栈
 

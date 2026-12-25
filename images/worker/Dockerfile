@@ -40,11 +40,16 @@ RUN mkdir -p /workspace /var/lib/switchback/agent-state /var/lib/switchback/trac
     && chown -R switchback-agent:switchback-agent /run/switchback-runtime \
     && chmod 0700 /run/switchback-runtime/app-server-logs /run/switchback-runtime/codex-sqlite \
     && chown -R litellm:litellm /var/lib/switchback-litellm \
-    && chmod 0755 /usr/local/bin/worker-shim \
+    && chmod 0755 /usr/local/bin/worker-shim /opt/switchback/litellm \
     && test "$(/opt/switchback/node_modules/.bin/codex-acp --version | awk '{print $NF}')" = '1.1.2' \
     && /usr/local/bin/worker-shim --build-info | grep -F '"litellm_version":"1.93.0"'
 COPY --chmod=0444 scripts/codex_account.py images/worker/native/holder.py images/worker/native/account_service.py /opt/switchback/native/
 RUN chmod 0755 /opt/switchback/native
+# COPY --chmod can also set the destination directory mode. Check as the proxy,
+# since the root shim can traverse directories that its children cannot.
+USER 10001:10001
+RUN test -r /opt/switchback/litellm/config.yaml && test -r /opt/switchback/litellm/switchback_callback.py
+USER 0:0
 ENV PATH="/usr/local/go/bin:/opt/switchback/node_modules/.bin:/usr/local/bin:/usr/bin:/bin"
 WORKDIR /workspace
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/worker-shim"]
