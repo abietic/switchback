@@ -288,10 +288,25 @@ SELECT session_revision FROM worker_sessions WHERE worker_session_id=$1`,
 }
 
 func TestRuntimeRecoveryAdvancesOneReplacementAndRestoresOriginalIdentity(t *testing.T) {
+	t.Run("proven", func(t *testing.T) { checkRecoveryReplacement(t, false) })
+	t.Run("interrupted Codex prompt", func(t *testing.T) { checkRecoveryReplacement(t, true) })
+}
+
+func checkRecoveryReplacement(t *testing.T, sessionOnly bool) {
+	t.Helper()
 	pool := postgrestest.Open(t)
 	ctx := context.Background()
 	base := time.Date(2026, 7, 26, 7, 0, 0, 0, time.UTC)
 	started, active := startActiveRecoveryFixture(t, pool, base)
+	continuity, reason := domain.RecoveryContinuityProven, "authenticated heartbeat and durable attachment proven"
+	if sessionOnly {
+		continuity, reason = domain.RecoveryContinuityUnproven, domain.RecoveryTurnUnproven
+		if _, err := pool.Exec(ctx, `UPDATE tasks SET acceptance_mode='manual';
+UPDATE worker_runs SET agent_profile_id='deepseek-codex-first-report-v1';
+UPDATE agent_turns SET status='consumed'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ids := &concurrentAllocationIDs{}
 	now := base.Add(6 * time.Minute)
 	service := workerapplication.RuntimeRecoveryService{
@@ -361,13 +376,19 @@ func TestRuntimeRecoveryAdvancesOneReplacementAndRestoresOriginalIdentity(t *tes
 		ContainerID:              "container-replacement-2",
 		IdempotencyKey:           "recovery/" + incident.IncidentID + "/provisioned",
 	})
-	verifying := advance(workerapplication.AdvanceRuntimeRecoveryCommand{
+	verify := workerapplication.AdvanceRuntimeRecoveryCommand{
 		TenantID: "tenant-local", WorkerSessionID: started.WorkerSessionID,
 		IncidentID: incident.IncidentID, TargetPhase: domain.RecoveryVerifying,
 		ExpectedIncidentRevision: reattaching.IncidentRevision,
-		ContinuityStatus:         domain.RecoveryContinuityProven,
+		ContinuityStatus:         continuity,
 		IdempotencyKey:           "recovery/" + incident.IncidentID + "/verifying",
-	})
+	}
+	var verifying workerapplication.RuntimeRecoveryState
+	if sessionOnly {
+		verifying = verifyWithConcurrentSessionLock(t, pool, service, verify, reattaching.ReplacementRuntimeInstanceID)
+	} else {
+		verifying = advance(verify)
+	}
 	if _, err := (workerapplication.RuntimeHeartbeatService{
 		Store: workerpostgres.NewRuntimeHeartbeatStore(pool), IDs: ids,
 	}).Observe(ctx, workerapplication.ObserveRuntimeHeartbeatCommand{
@@ -379,14 +400,38 @@ func TestRuntimeRecoveryAdvancesOneReplacementAndRestoresOriginalIdentity(t *tes
 	}); err != nil {
 		t.Fatal(err)
 	}
-	recovered := advance(workerapplication.AdvanceRuntimeRecoveryCommand{
+	complete := workerapplication.AdvanceRuntimeRecoveryCommand{
 		TenantID: "tenant-local", WorkerSessionID: started.WorkerSessionID,
 		IncidentID: incident.IncidentID, TargetPhase: domain.RecoveryRecovered,
 		ExpectedIncidentRevision: verifying.IncidentRevision,
-		ContinuityStatus:         domain.RecoveryContinuityProven,
-		OutcomeReason:            "authenticated heartbeat and durable attachment proven",
+		ContinuityStatus:         continuity,
+		OutcomeReason:            reason,
 		IdempotencyKey:           "recovery/" + incident.IncidentID + "/recovered",
-	})
+	}
+	if sessionOnly {
+		incorrect := complete
+		incorrect.ContinuityStatus = domain.RecoveryContinuityProven
+		incorrect.OutcomeReason = "replacement_runtime_stable"
+		if _, err := service.Advance(ctx, incorrect); !errors.Is(err, domain.ErrInvalidRuntimeRecoveryEvidence) {
+			t.Fatalf("unproven promoted: %v", err)
+		}
+		rejectRuntimeRecoveryOutbox(t, pool)
+		if _, err := service.Advance(ctx, complete); err == nil {
+			t.Fatal("expected outbox rollback")
+		}
+		var state string
+		if err := pool.QueryRow(ctx, `SELECT CONCAT_WS('/',s.status,w.status,a.status,t.status,i.phase)
+FROM worker_sessions s,worker_runs w,agent_turns a,tasks t,runtime_recovery_incidents i`).Scan(&state); err != nil || state != "recovering/running/consumed/running/verifying" {
+			t.Fatalf("partial recovery: %s %v", state, err)
+		}
+		if _, err := pool.Exec(ctx, `DROP TRIGGER switchback_test_reject_runtime_recovery_outbox ON outbox_events`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recovered := advance(complete)
+	if replay := advance(complete); replay.IncidentRevision != recovered.IncidentRevision {
+		t.Fatal("replayed recovery was not idempotent")
+	}
 	if recovered.Phase != domain.RecoveryRecovered ||
 		recovered.WorkerRunID != started.WorkerRunID ||
 		recovered.AgentTurnID != started.AgentTurnID {
@@ -409,8 +454,19 @@ WHERE session.worker_session_id=$1`,
 		&oldRuntimeStatus, &turnStartedAt, &turnDeadlineAt); err != nil {
 		t.Fatal(err)
 	}
-	if sessionStatus != "running" || activeRuntimeID != recovered.ReplacementRuntimeInstanceID ||
-		runStatus != "running" || turnStatus != "delivered" || taskStatus != "running" ||
+	wantStatus, wantTurn := "running", "delivered"
+	if sessionOnly {
+		wantStatus, wantTurn = "waiting_user", "failed"
+		var reason string
+		if err := pool.QueryRow(ctx, `SELECT a.terminal_reason FROM agent_turns a, tasks t, worker_sessions s
+WHERE a.terminal_reason=t.waiting_reason->>'code' AND s.active_worker_run_id=a.worker_run_id
+ AND t.current_worker_run_id=a.worker_run_id AND t.worker_session_id=s.worker_session_id
+ AND (SELECT count(*) FROM task_transitions WHERE trigger=a.terminal_reason)=1`).Scan(&reason); err != nil || reason != domain.RecoveryTurnUnproven {
+			t.Fatalf("reason=%q err=%v", reason, err)
+		}
+	}
+	if sessionStatus != wantStatus || activeRuntimeID != recovered.ReplacementRuntimeInstanceID ||
+		runStatus != wantStatus || turnStatus != wantTurn || taskStatus != wantStatus ||
 		oldRuntimeStatus != "lost" ||
 		!turnStartedAt.Equal(base.Add(4*time.Minute)) ||
 		!turnDeadlineAt.Equal(base.Add(4*time.Minute+24*time.Hour)) {
@@ -951,4 +1007,54 @@ EXECUTE FUNCTION switchback_test_reject_runtime_recovery_outbox()`); err != nil 
 DROP TRIGGER IF EXISTS switchback_test_reject_runtime_recovery_outbox ON outbox_events;
 DROP FUNCTION IF EXISTS switchback_test_reject_runtime_recovery_outbox()`)
 	})
+}
+
+// Heartbeat and control take Session before Runtime. A replacement may send
+// its first heartbeat as soon as ready is acknowledged.
+func verifyWithConcurrentSessionLock(t *testing.T, pool *pgxpool.Pool, service workerapplication.RuntimeRecoveryService,
+	command workerapplication.AdvanceRuntimeRecoveryCommand, runtimeID string) workerapplication.RuntimeRecoveryState {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	blocker, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(context.Background())
+	if _, err := blocker.Exec(ctx, `SELECT 1 FROM worker_sessions WHERE worker_session_id=$1 FOR UPDATE`, command.WorkerSessionID); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	var next workerapplication.RuntimeRecoveryState
+	go func() {
+		state, err := service.Advance(ctx, command)
+		next = state
+		done <- err
+	}()
+	for {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`,
+			blocker.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("verification bypassed session lock: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	_, lockErr := blocker.Exec(ctx, `SELECT 1 FROM runtime_instances WHERE runtime_instance_id=$1 FOR UPDATE NOWAIT`, runtimeID)
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if lockErr != nil {
+		t.Fatalf("verification locked Runtime before Session: %v", lockErr)
+	}
+	return next
 }

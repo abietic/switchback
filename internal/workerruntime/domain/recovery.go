@@ -72,6 +72,10 @@ const (
 	RecoveryFenceUnproven  RuntimeRecoveryFenceStatus = "unproven"
 )
 
+// RecoveryTurnUnproven is the terminal reason for an interrupted Turn
+// when its replacement Runtime is healthy but cannot certify the old effect.
+const RecoveryTurnUnproven = "recovery_continuity_unproven"
+
 type RuntimeRecoveryContinuityStatus string
 
 const (
@@ -229,12 +233,26 @@ func (incident RuntimeRecoveryIncident) validateTransition(
 			return ErrInvalidRuntimeRecoveryEvidence
 		}
 	}
-	if target == RecoveryVerifying && transition.ContinuityStatus != RecoveryContinuityProven {
-		return ErrInvalidRuntimeRecoveryEvidence
+	if target == RecoveryVerifying || target == RecoveryRecovered {
+		switch transition.ContinuityStatus {
+		case RecoveryContinuityProven:
+			if transition.OutcomeReason == RecoveryTurnUnproven {
+				return ErrInvalidRuntimeRecoveryEvidence
+			}
+		case RecoveryContinuityUnproven:
+			// Only a fenced replacement for a specific interrupted Turn may
+			// report Session-only recovery. Never promote it to proven on retry.
+			if incident.WorkerRunID == "" || incident.AgentTurnID == "" || incident.PreviousSessionStatus != SessionRunning ||
+				incident.FenceStatus != RecoveryFenceConfirmed || incident.AttemptCount != 1 ||
+				(target == RecoveryRecovered && transition.OutcomeReason != RecoveryTurnUnproven) {
+				return ErrInvalidRuntimeRecoveryEvidence
+			}
+		default:
+			return ErrInvalidRuntimeRecoveryEvidence
+		}
 	}
-	if target == RecoveryRecovered &&
-		(incident.AttemptCount != 1 || transition.ContinuityStatus != RecoveryContinuityProven ||
-			strings.TrimSpace(transition.OutcomeReason) == "") {
+	if target == RecoveryRecovered && (incident.AttemptCount != 1 ||
+		incident.ContinuityStatus != transition.ContinuityStatus || strings.TrimSpace(transition.OutcomeReason) == "") {
 		return ErrInvalidRuntimeRecoveryEvidence
 	}
 	if target == RecoveryExhausted && strings.TrimSpace(transition.OutcomeReason) == "" {

@@ -19,6 +19,8 @@ type RuntimeRecoveryFenceEvidence struct {
 
 type RuntimeRecoveryAttachmentEvidence struct {
 	ContinuityProven bool
+	// SessionOnly requires an exact ACP reattach and forbids Turn replay.
+	SessionOnly bool
 }
 
 type RuntimeRecoveryHealthEvidence struct {
@@ -162,12 +164,17 @@ func (coordinator RuntimeRecoveryCoordinator) Reconcile(
 			if err != nil && ctx.Err() != nil {
 				return state, err
 			}
-			if err != nil || !attachment.ContinuityProven {
-				return coordinator.exhaust(ctx, state, "recovery_continuity_unproven", err)
+			if err != nil || attachment.ContinuityProven == attachment.SessionOnly ||
+				(attachment.SessionOnly && (state.AgentTurnID == "" || state.WorkerRunID == "")) {
+				return coordinator.exhaust(ctx, state, domain.RecoveryTurnUnproven, err)
+			}
+			continuity := domain.RecoveryContinuityProven
+			if attachment.SessionOnly {
+				continuity = domain.RecoveryContinuityUnproven
 			}
 			next, err := coordinator.advance(ctx, state, AdvanceRuntimeRecoveryCommand{
 				TargetPhase:      domain.RecoveryVerifying,
-				ContinuityStatus: domain.RecoveryContinuityProven,
+				ContinuityStatus: continuity,
 			})
 			if err != nil {
 				return state, err
@@ -200,10 +207,14 @@ func (coordinator RuntimeRecoveryCoordinator) Reconcile(
 			if !health.Stable {
 				return state, nil
 			}
+			reason := "replacement_runtime_stable"
+			if state.ContinuityStatus == domain.RecoveryContinuityUnproven {
+				reason = domain.RecoveryTurnUnproven
+			}
 			next, err := coordinator.advance(ctx, state, AdvanceRuntimeRecoveryCommand{
 				TargetPhase:      domain.RecoveryRecovered,
-				ContinuityStatus: domain.RecoveryContinuityProven,
-				OutcomeReason:    "replacement_runtime_stable",
+				ContinuityStatus: state.ContinuityStatus,
+				OutcomeReason:    reason,
 			})
 			if err != nil {
 				return state, err

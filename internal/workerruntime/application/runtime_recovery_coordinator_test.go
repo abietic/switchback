@@ -456,13 +456,13 @@ func (store *coordinatorRecoveryStore) AdvanceRuntimeRecovery(
 		state.ReplacementGeneration = 2
 		state.ReplacementChannelEpoch = 3
 	}
-	if state.Phase == domain.RecoveryExhausted {
-		state.OutcomeReason = record.Command.OutcomeReason
-	}
+	state.ContinuityStatus = record.Command.ContinuityStatus
+	state.OutcomeReason = record.Command.OutcomeReason
 	return state, nil
 }
 
 type coordinatorEffects struct {
+	sessionOnly       bool
 	journal           *[]string
 	stable            bool
 	verifyErr         error
@@ -584,7 +584,7 @@ func (effects *coordinatorEffects) ReattachReplacementRuntime(
 	application.RuntimeRecoveryState,
 ) (application.RuntimeRecoveryAttachmentEvidence, error) {
 	*effects.journal = append(*effects.journal, "effect:reattach")
-	return application.RuntimeRecoveryAttachmentEvidence{ContinuityProven: true}, nil
+	return application.RuntimeRecoveryAttachmentEvidence{ContinuityProven: !effects.sessionOnly, SessionOnly: effects.sessionOnly}, nil
 }
 
 func (effects *coordinatorEffects) VerifyReplacementRuntime(
@@ -631,4 +631,33 @@ type coordinatorIDs struct {
 func (ids *coordinatorIDs) NewID(kind string) (string, error) {
 	ids.sequence++
 	return fmt.Sprintf("%s-%d", kind, ids.sequence), nil
+}
+
+func TestRuntimeRecoveryCoordinatorRetainsUnprovenTurnAcrossHealthChecks(t *testing.T) {
+	var journal []string
+	state := coordinatorRecoveryState()
+	state.Phase = domain.RecoveryReattaching
+	state.AttemptCount = 1
+	state.ReplacementRuntimeInstanceID = "runtime-2"
+	state.ReplacementGeneration = 2
+	state.ReplacementChannelEpoch = 3
+	makeCoordinator := func(stable bool) application.RuntimeRecoveryCoordinator {
+		return application.RuntimeRecoveryCoordinator{
+			Recovery:        application.RuntimeRecoveryService{Store: &coordinatorRecoveryStore{journal: &journal}, IDs: &coordinatorIDs{}, Now: time.Now},
+			DeadlineSources: &coordinatorDeadlineSources{journal: &journal},
+			Effects:         &coordinatorEffects{journal: &journal, sessionOnly: true, stable: stable},
+			Provisioner:     &coordinatorProvisioner{journal: &journal},
+		}
+	}
+	verifying, err := makeCoordinator(false).Reconcile(context.Background(), state)
+	if err != nil || verifying.Phase != domain.RecoveryVerifying || verifying.ContinuityStatus != domain.RecoveryContinuityUnproven {
+		t.Fatalf("verifying session: %+v, %v", verifying, err)
+	}
+	recovered, err := makeCoordinator(true).Reconcile(context.Background(), verifying)
+	if err != nil || recovered.Phase != domain.RecoveryRecovered || recovered.ContinuityStatus != domain.RecoveryContinuityUnproven || recovered.OutcomeReason != domain.RecoveryTurnUnproven {
+		t.Fatalf("recovered session: %+v, %v", recovered, err)
+	}
+	if !reflect.DeepEqual(journal, []string{"effect:reattach", "persist:verifying", "effect:verify", "effect:verify", "persist:recovered"}) {
+		t.Fatalf("unexpected replay: %v", journal)
+	}
 }

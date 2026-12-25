@@ -164,3 +164,38 @@ func advanceRecovery(
 	}
 	return next
 }
+
+func TestRuntimeRecoverySessionOnlyRequiresInterruptedTurnAndExplicitOutcome(t *testing.T) {
+	now := time.Now().UTC()
+	incident := openRecovery(t, now)
+	incident = advanceRecovery(t, incident, domain.RecoveryFencing, now, domain.RuntimeRecoveryTransition{})
+	incident = advanceRecovery(t, incident, domain.RecoveryProvisioning, now, domain.RuntimeRecoveryTransition{
+		FenceStatus: domain.RecoveryFenceConfirmed, MountFenceToken: 2,
+		ReplacementRuntimeInstanceID: "runtime-2", ReplacementGeneration: 2, ReplacementChannelEpoch: 3,
+	})
+	incident = advanceRecovery(t, incident, domain.RecoveryReattaching, now, domain.RuntimeRecoveryTransition{})
+	sessionOnly := domain.RuntimeRecoveryTransition{ContinuityStatus: domain.RecoveryContinuityUnproven}
+	for _, change := range []func(*domain.RuntimeRecoveryIncident){
+		func(i *domain.RuntimeRecoveryIncident) { i.AgentTurnID = "" },
+		func(i *domain.RuntimeRecoveryIncident) { i.WorkerRunID = "" },
+		func(i *domain.RuntimeRecoveryIncident) { i.FenceStatus = domain.RecoveryFencePending },
+		func(i *domain.RuntimeRecoveryIncident) { i.PreviousSessionStatus = domain.SessionIdle },
+	} {
+		invalid := incident
+		change(&invalid)
+		if _, err := invalid.Transition(domain.RecoveryVerifying, now, sessionOnly); !errors.Is(err, domain.ErrInvalidRuntimeRecoveryEvidence) {
+			t.Fatalf("invalid Session-only recovery: %v", err)
+		}
+	}
+	verifying := advanceRecovery(t, incident, domain.RecoveryVerifying, now, sessionOnly)
+	for _, continuity := range []domain.RuntimeRecoveryContinuityStatus{domain.RecoveryContinuityProven, domain.RecoveryContinuityUnproven} {
+		if _, err := verifying.Transition(domain.RecoveryRecovered, now, domain.RuntimeRecoveryTransition{ContinuityStatus: continuity, OutcomeReason: "replacement_runtime_stable"}); !errors.Is(err, domain.ErrInvalidRuntimeRecoveryEvidence) {
+			t.Fatalf("erased interrupted Turn: %v", err)
+		}
+	}
+	sessionOnly.OutcomeReason = domain.RecoveryTurnUnproven
+	result := advanceRecovery(t, verifying, domain.RecoveryRecovered, now, sessionOnly)
+	if result.ContinuityStatus != domain.RecoveryContinuityUnproven || result.AttemptCount != 1 {
+		t.Fatalf("result=%+v", result)
+	}
+}

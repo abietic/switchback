@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
+	"github.com/abietic/switchback/internal/platform/config"
 	platformpostgres "github.com/abietic/switchback/internal/platform/postgres"
 	"github.com/abietic/switchback/internal/workerruntime/application"
 	"github.com/abietic/switchback/internal/workerruntime/domain"
@@ -121,6 +122,19 @@ WHERE incident.incident_id=$1`, record.Command.IncidentID))
 		next, err := incident.Transition(record.Command.TargetPhase, record.Now, transition)
 		if err != nil {
 			return err
+		}
+		// Heartbeat/control lock Session before Runtime. Don't defer the Session
+		// lock to the idempotency row's FK check after updating the Runtime.
+		// Terminal transitions that also mutate a Task take its lock first.
+		switch next.Phase {
+		case domain.RecoveryProvisioning, domain.RecoveryReattaching, domain.RecoveryVerifying:
+			session, err := lockLifecycleSession(ctx, tx, current.WorkerSessionID)
+			if err != nil {
+				return err
+			}
+			if session.Status != string(domain.SessionRecovering) || session.Revision != current.SessionRevision {
+				return platformpostgres.ErrRevisionConflict
+			}
 		}
 		switch next.Phase {
 		case domain.RecoveryFencing:
@@ -364,12 +378,19 @@ WHERE heartbeat.runtime_instance_id=$1
 	if heartbeatCount != 1 {
 		return fmt.Errorf("replacement Runtime health evidence is incomplete")
 	}
+	status := current.PreviousSessionStatus
+	if next.ContinuityStatus == domain.RecoveryContinuityUnproven {
+		if err := pauseInterruptedCodexTurn(ctx, tx, current, record); err != nil {
+			return err
+		}
+		status = domain.SessionWaitingUser
+	}
 	tag, err := tx.Exec(ctx, `
 UPDATE worker_sessions
 SET status=$2,session_revision=session_revision+1,updated_at=$3
 WHERE worker_session_id=$1 AND session_revision=$4 AND status='recovering'
   AND active_runtime_instance_id=$5`,
-		current.WorkerSessionID, current.PreviousSessionStatus, record.Now,
+		current.WorkerSessionID, status, record.Now,
 		current.SessionRevision, current.ReplacementRuntimeInstanceID,
 	)
 	if err != nil {
@@ -379,6 +400,57 @@ WHERE worker_session_id=$1 AND session_revision=$4 AND status='recovering'
 		return platformpostgres.ErrRevisionConflict
 	}
 	return updateRecoveryIncident(ctx, tx, next)
+}
+
+// The replacement owns a healthy Session, not the unacknowledged external
+// effect. Close only the interrupted Turn under its outcome lock. The Task,
+// Run and Session pause atomically with the incident, with no new dispatch.
+func pauseInterruptedCodexTurn(ctx context.Context, tx platformpostgres.Tx, current application.RuntimeRecoveryState, record application.AdvanceRuntimeRecoveryRecord) error {
+	if current.AgentProfileID != config.DeepSeekFirstReportV1 || current.RuntimeWorkerRunID != current.WorkerRunID || current.AgentSessionID == "" {
+		return platformpostgres.ErrRevisionConflict
+	}
+	task, err := lockRuntimeTaskBeforeGraph(ctx, tx, current.WorkerSessionID)
+	if err != nil {
+		return err
+	}
+	if _, err = lockLifecycleSession(ctx, tx, current.WorkerSessionID); err != nil {
+		return err
+	}
+	if err = task.revalidate(ctx, tx, current.WorkerSessionID); err != nil {
+		return err
+	}
+	if task.Status != "running" || task.Revision != current.TaskRevision {
+		return platformpostgres.ErrRevisionConflict
+	}
+	tag, err := tx.Exec(ctx, `
+UPDATE worker_runs w SET status='waiting_user',revision=w.revision+1
+FROM tasks t,worker_sessions s
+WHERE w.worker_run_id=$1 AND w.revision=$2 AND w.status='running'
+ AND w.worker_session_id=$3 AND w.task_id=$4 AND s.worker_session_id=$3
+ AND s.active_worker_run_id=w.worker_run_id AND s.active_runtime_instance_id=$5
+ AND t.task_id=w.task_id AND t.current_worker_run_id=w.worker_run_id
+ AND t.initiator_user_id=s.user_id AND t.tenant_id=s.tenant_id AND t.acceptance_mode='manual'`,
+		current.WorkerRunID, current.RunRevision, current.WorkerSessionID, task.TaskID, current.ReplacementRuntimeInstanceID)
+	if err != nil {
+		return fmt.Errorf("pause interrupted WorkerRun: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return platformpostgres.ErrRevisionConflict
+	}
+	tag, err = tx.Exec(ctx, `
+UPDATE agent_turns a SET status='failed',revision=revision+1,terminal_at=$6,terminal_reason=$7
+WHERE a.agent_turn_id=$1 AND a.revision=$2 AND a.worker_run_id=$3
+ AND a.worker_session_id=$4 AND a.agent_session_id=$5
+ AND a.status='consumed' AND a.terminal_at IS NULL AND a.deadline_at>$6
+ AND NOT EXISTS (SELECT 1 FROM worker_turn_settlements x WHERE x.agent_turn_id=a.agent_turn_id)`,
+		current.AgentTurnID, current.TurnRevision, current.WorkerRunID, current.WorkerSessionID, current.AgentSessionID, record.Now, domain.RecoveryTurnUnproven)
+	if err != nil {
+		return fmt.Errorf("terminate interrupted AgentTurn: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return platformpostgres.ErrRevisionConflict
+	}
+	return persistRecoveryWaitingTask(ctx, tx, record, task.TaskID, task.Status, task.Revision, domain.RecoveryTurnUnproven)
 }
 
 func (store *RuntimeRecoveryStore) persistRecoveryExhausted(

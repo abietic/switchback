@@ -701,11 +701,15 @@
     },
     {
       "id": "internal/localproduct/TestCodexRelayRecoveryRechecksCurrentDelivery",
-      "sha256": "d7259b3d1b415a2e1d3689222d6777085e2bb7ce844e7c2b22107f903e4d6bc3"
+      "sha256": "45bcb973cf3949e8a8b1e546754d40c1a73d47e173f3a9d822530b9ffc3d506b"
     },
     {
       "id": "internal/localproduct/TestCodexRelayRecoveryRequiresExactSettledSession",
       "sha256": "41506eafaf59d092ec30ea3a465bf40c477f71c8b10ced54b31a14f76a09810a"
+    },
+    {
+      "id": "internal/localproduct/TestCodexRelayRecoveryScopesConsumedTurn",
+      "sha256": "255cb3baf9f0871bf40254c8314311690a118559d574e8bbb0afc85cef99acba"
     },
     {
       "id": "internal/localproduct/TestConfigRejectsNetworkProfileOutsideCurrentDeployment",
@@ -2455,6 +2459,7 @@
         "internal/localproduct/TestCodexRelayRecoveryNeverDispatchesQueuedWork",
         "internal/localproduct/TestCodexRelayRecoveryRechecksCurrentDelivery",
         "internal/localproduct/TestCodexRelayRecoveryRequiresExactSettledSession",
+        "internal/localproduct/TestCodexRelayRecoveryScopesConsumedTurn",
         "internal/localproduct/TestConfigRejectsNetworkProfileOutsideCurrentDeployment",
         "internal/localproduct/TestConfigValidateRejectsAssistantModelOutsideDeploymentScopeBeforeProviderValidation",
         "internal/localproduct/TestConfigValidateRejectsStaleOrTamperedKimiProfileBeforeProviderStartup",
