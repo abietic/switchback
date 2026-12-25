@@ -73,6 +73,20 @@ class PublicationTests(unittest.TestCase):
         (self.root / "scripts/check-secrets").write_text("#!/bin/sh\nexit 2\n")
         self.check("unable to read all inputs")
 
+    def test_missing_ripgrep_names_the_dependency(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        for name in ("python3", "git"):
+            (tools / name).symlink_to(shutil.which(name))
+        self.check("ripgrep (rg)", env=dict(ENV, PATH=str(tools)))
+
+    def test_user_search_filters_cannot_exclude_ignored_files(self):
+        config = self.root / "search.conf"
+        config.write_text("--glob=!**\n")
+        (self.root / ".gitignore").write_text(".local-data\n")
+        (self.root / ".local-data").write_text("sk-" + "a" * 32)
+        self.check("repository secret scan failed", env=dict(ENV, RIPGREP_CONFIG_PATH=str(config)))
+
     def test_signatures_use_synthetic_terms_including_split_literals(self):
         rules = runpy.run_path(str(self.audit))
         signature = rules["signature"]
@@ -157,6 +171,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_invalid_or_unrelated_base(self):
         base = self.commit()
+        self.check("empty commit range", base=base)
         for invalid in ("", "HEAD", "0"*40):
             self.check("base", base=invalid)
         self.git("checkout", "--orphan", "unrelated", "-q")

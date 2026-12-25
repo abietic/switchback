@@ -12,7 +12,7 @@
 | 快照与 relay 权限 | 下方定向测试 | 不启动 Worker，也不验证故障后的真实重连 |
 | 协议、迁移、镜像锁 | `make generated-protocol-check migration-check worker-image-check` | 迁移命名与段落检查不能替代升级旧库 |
 | Go 代码 | `make fmt-check unit race vet` | `unit` 使用 `-short`。竞态测试需相应工具链 |
-| Python 套件 | `make python-check` | [测试入口](../../scripts/test-python-suites)列出实际目录。零发现、跳过和失败均报错 |
+| Python 套件 | `make python-check` | [测试入口](../../scripts/test-python-suites)遇到零发现、跳过或失败会停。首报 relay 用 `127.0.0.1` 临时端口，禁止监听时后续套件也没跑 |
 | OpenSpec | `make openspec-check` | 使用锁定版本，首次运行可能需要 npm 下载 |
 | 公开发布 | `make publication-check`，提交后按[分支起点](../ci.md#从本地复核)运行 `make publication-check-history` | 分别查工作区与暂存区、本次新增的提交。后者需要完整历史 |
 
@@ -40,12 +40,23 @@ go test -count=1 ./internal/localproduct -run '^(TestRepositorySnapshotToolAndBa
 
 ## 生产 Web 与浏览器
 
-需要 Node.js、npm 和匹配的 Chromium。`npm ci` 会重装当前目录的依赖。首次使用 Playwright 时在 `web/` 执行 `npx playwright install chromium`。
+保留完整 Git 工作树。[跨模块测试](../../web/src/app/migrationCloseout.test.ts)要读编排、后端源码和手册，还会运行 `git grep`。仅复制 `web/` 会缺文件。先从仓库根目录安装锁定依赖并检查组件和构建。`npm ci` 会重装 `web/node_modules`。
 
 ```sh
 (
-  cd web && npm ci && npm test && npm run build && npm run test:browser
+  cd web && npm ci && npm test && npm run build
 )
 ```
 
-把组件测试、构建、浏览器用例和[实际部署验收](../status/README.md)分开报告。需要真实模型、隔离 Engine 或故障注入时，按[部署与操作入口](../guides/README.md)先核对范围。
+等 `npm ci` 成功再安装 Chromium。提前运行 `npx` 可能下载其他版本的 Playwright。首次下载需要联网，Linux 缺少系统库时参考 [CI](../../.github/workflows/ci.yml) 的 `--with-deps` 步骤。
+
+```sh
+(
+  cd web &&
+    unset PLAYWRIGHT_BASE_URL &&
+    npx playwright install chromium &&
+    npm run test:browser
+)
+```
+
+[浏览器测试](../../web/playwright.config.ts)自己启动 Vite，要求 `127.0.0.1:4174` 空闲。设置 `PLAYWRIGHT_BASE_URL` 会跳过自建服务，所以上例在子 shell 中清除它。[日常开发](../../web/vite.config.ts)默认用 `4173`，`/api` 代理到 `8080`。分别报告组件、构建、浏览器与[实际部署](../status/README.md)结果。

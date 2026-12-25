@@ -11,11 +11,10 @@ not a substitute for deterministic assertions.
 
 ## Prerequisites
 
-- Docker Engine and Compose are available.
-- Check [provider files](../guides/local-stack.md#先检查配置) before running `make local-env` to create or update `deploy/local/.env`.
-- Ignored Kimi Code and DeepSeek key files named by that environment file are
-  populated. Kimi Platform keys are unsupported.
-- Local ports `4173`, `8080`, and `3000` are available.
+- Follow the [local stack prerequisites](../guides/local-stack.md#先检查配置)
+  and run `make local-key-check` with the same shell overrides as the deployment.
+  The Kimi Code and DeepSeek files must both be populated. Kimi Platform keys are unsupported.
+- Check [all six local ports](../guides/local-stack.md#启动默认栈) before starting the stack.
 - The M1 fixture under `test/fixtures/m1/workspace-repository` is unchanged.
 
 Do not export or print provider keys. Scripts use mounted files and emit only

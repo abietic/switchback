@@ -3,6 +3,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from docs_check import check, INDEX, BLOB
 
@@ -73,6 +74,16 @@ class DocsCheckTests(unittest.TestCase):
         self.pages[path] = "---\nname: example\ndescription: Explain the status.\n---\n# Read"
         self.pages[INDEX] += f"[`example`](../{path})"
         self.assertEqual(self.errors(), [])
+
+    def test_missing_pins_in_shallow_clone_give_one_recovery_hint(self):
+        for name in ("one.md", "two.md"):
+            self.pages[INDEX] += f"[source]({BLOB}{'a' * 40}/{name})\n"
+        with patch("docs_check.subprocess.check_output", side_effect=["missing\nmissing\n", "true\n"]):
+            errors, _, pins = check(set(self.pages), self.pages, "", True)
+        self.assertEqual(pins, 2)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("shallow", errors[0])
+        self.assertIn("docs/ci.md", errors[0])
 
     def test_root_commands_and_multitarget_examples(self):
         self.pages["README.md"] += "\n`make docs-check`\n```sh\nmake unit removed\n```"

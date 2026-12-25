@@ -22,7 +22,22 @@
 | 是否重复执行 | 工具写入 1 次，未进入替换 | 原 Task 和 Run 不变。prompt 和工具写入各 1 次，假上游请求仍为 2 次，配额仍为 `1/10` |
 | 已结算交付 | 冷恢复及两次热重连通过 | 未重测该场景 |
 
-两轮均在隔离 Linux ARM64 Lima 中运行，真实模型请求为零。未验证用户确认后的新 Turn 或模型续答。[#46](https://github.com/abietic/switchback/pull/46) 合并版 [`51b94d8`](https://github.com/abietic/switchback/commit/51b94d81ed763022d0802551b6fdd011f16ae39d) 与 PR 的文件树一致，[主线 CI](https://github.com/abietic/switchback/actions/runs/51746623279) 六项通过。上述实跑未覆盖常驻部署。复测见[活跃 Turn 中断步骤](../architecture/m1-worker-runtime-recovery-manual-acceptance.md#隔离-relay-的活跃-turn-中断)。
+两轮均在隔离 Linux ARM64 Lima 中运行，真实模型请求为零。未验证用户确认后的新 Turn、模型续答或常驻部署。复测见[活跃 Turn 中断步骤](../architecture/m1-worker-runtime-recovery-manual-acceptance.md#隔离-relay-的活跃-turn-中断)。
+
+## 复核公开候选
+
+即使[补齐了主线历史](../ci.md#从本地复核)，squash 合并前的提交也可能只在 PR 中。以 [#46](https://github.com/abietic/switchback/pull/46) 为例，实跑用的是 [`82efeb2`](https://github.com/abietic/switchback/commit/82efeb2fbcf83347dfafb2b5182d9f582cd09dca)。它与合并版的 `cmd/`、`internal/`、`images/` 相同，整棵文件树有差异。与合并版 [`51b94d8`](https://github.com/abietic/switchback/commit/51b94d81ed763022d0802551b6fdd011f16ae39d) 文件树相同的是 PR 最后提交 [`430036f`](https://github.com/abietic/switchback/commit/430036fb1b261f5a19ebae7aedd16bcdec441784)。
+
+在 `origin` 指向本公共仓库的完整克隆中运行。`fetch` 联网取得对象并更新 `FETCH_HEAD`，不会切换分支。前两项比较都应无差异，最后一项列出实跑版到合并版的全部改动。
+
+```sh
+git fetch --no-tags origin refs/pull/46/head &&
+  git diff --exit-code 430036f 51b94d8 &&
+  git diff --exit-code 82efeb2 51b94d8 -- cmd internal images &&
+  git diff --shortstat 82efeb2 51b94d8
+```
+
+[主线 CI](https://github.com/abietic/switchback/actions/runs/51746623279) 六项通过。源码比较和 CI 都没有重跑中断场景。需要核对交付字节时，见[从公开提交重放补丁](repository-coding-2026-12-03.md#从公开提交重放补丁)。
 
 ## 查找历史问题
 

@@ -14,7 +14,7 @@ description: 新增、核实或迁移 Switchback 仓库说明。适用于命令�
 | 用户能看到或点击 | 从按钮的可用条件追到请求、投影和[页面渲染](../../../docs/agent-navigation.md)。核对可见文案、角色与版本。数据库里有字段，不代表页面展示 |
 | 字段必填或值已保存 | 对照版本定义、实际嵌套和读回。成功与拒绝都查同一对象前后状态，记录部分写入。单个缺字段样例不足以定契约 |
 
-例如，[初始化测试](../../../test/acceptance/localbootstrap/test_bootstrap_env.py)用假密钥覆盖了空文件和启动拒绝。要写 `make local-config` 的成功条件，还要在临时副本跑[真实 Compose 解析](../../../docs/guides/local-stack.md#脚本能据此放行什么)。不要读取真实密钥或为核实文档擅自启动部署。
+验证首次使用时，在独立克隆里隔离 HOME 和个人配置。先按文档跑，再只恢复一项依赖。例如 `bash scripts/test-local-compose` 用真实 Compose 比较[配置通过](../../../docs/guides/local-stack.md#脚本能据此放行什么)和[文件检查](../../../docs/guides/local-stack.md#检查实际文件)，[入口测试](../../../test/acceptance/localbootstrap/test_bootstrap_env.py)用假密钥核对拒绝启动。不要读取真实密钥或擅自启动部署。
 
 合并多页时保留独有结论和退路，查找旧路径在测试、OpenSpec 和技能里的引用。引用[固定版本原文](../../../docs/history/README.md)前，在公开仓库的完整克隆中用 `git show <提交>:<路径>` 核对内容。只有本机能读到的材料，写出结论和复测条件，省去路径与提交号。
 

@@ -22,13 +22,14 @@ class BootstrapTests(unittest.TestCase):
         self.env = self.root / "deploy/local/.env"
         self.env.parent.mkdir(parents=True)
         shutil.copy(REPO / "deploy/local/bootstrap-env.sh", self.env.parent)
+        shutil.copy(REPO / "deploy/local/provider-files.sh", self.env.parent)
         shutil.copy(REPO / "Makefile", self.root)
         self.provider = self.root / ".switchback/local/provider"
         self.provider.mkdir(parents=True)
         self.kimi = self.provider / "kimi.key"
         self.deepseek = self.provider / "deepseek.key"
         docker = self.root / "docker"
-        docker.write_text("#!/bin/sh\ntouch docker-ran\nexit 42\n")
+        docker.write_text('#!/bin/sh\nif [ "$*" = "compose version" ]; then exit 0; fi\ntouch docker-ran\nexit 42\n')
         docker.chmod(0o700)
 
     def bootstrap(self, target="local-env", blocked=None):
@@ -71,15 +72,71 @@ class BootstrapTests(unittest.TestCase):
             "SWITCHBACK_ASSISTANT_DEEPSEEK_API_KEY_FILE": str(self.deepseek),
         }
         entrypoint = REPO / "images/assistant-litellm/entrypoint.sh"
-        for kimi, deepseek in ((b"", b""), (MARKER, b""), (b"", MARKER), (MARKER, MARKER)):
+        for kimi, deepseek in ((b"", b""), (MARKER, b""), (b"", MARKER), (b" \t\n", MARKER),
+                               (MARKER, b"\n"), (MARKER, MARKER)):
             with self.subTest(kimi_present=bool(kimi), deepseek_present=bool(deepseek)):
                 self.kimi.write_bytes(kimi)
                 self.deepseek.write_bytes(deepseek)
                 result = subprocess.run(["sh", str(entrypoint)], env=env, cwd=self.root,
                                         capture_output=True, timeout=10)
                 self.assertNotIn(MARKER.strip(), result.stdout + result.stderr)
-                self.assertEqual(result.returncode == 0, bool(kimi and deepseek))
-                self.assertEqual(called.exists(), bool(kimi and deepseek))
+                ready = bool(kimi.strip() and deepseek.strip())
+                self.assertEqual(result.returncode == 0, ready)
+                self.assertEqual(called.exists(), ready)
+                if not ready:
+                    self.assertIn(b"DeepSeek" if kimi.strip() else b"Kimi", result.stderr)
+
+    def test_missing_compose_plugin_does_not_initialize_or_build(self):
+        (self.root / "docker").write_text("#!/bin/sh\nexit 125\n")
+        for target in ("local-config", "local-up"):
+            with self.subTest(target=target):
+                self.bootstrap(target, blocked="docker compose version")
+                self.assertFalse(self.env.exists())
+                self.assertFalse(self.kimi.exists())
+                self.assertFalse(self.deepseek.exists())
+
+    def test_compose_interpolation_characters_are_escaped_in_generated_paths(self):
+        directory = self.root / 'checkout #1 $VAR "quoted"'
+        shutil.copytree(self.env.parent, directory / "deploy/local")
+        subprocess.run(["sh", "deploy/local/bootstrap-env.sh"], check=True, cwd=directory,
+                       capture_output=True, timeout=15)
+        config = (directory / "deploy/local/.env").read_text()
+        for name in ("SWITCHBACK_HOST_DATA_ROOT", KIMI, DEEPSEEK):
+            self.assertTrue(f'{name}="{self.root}/checkout #1 $$VAR \\"quoted\\"/.switchback/' in config)
+
+    def test_local_up_checks_effective_files_before_building(self):
+        self.bootstrap()
+        self.kimi.write_bytes(MARKER)
+        self.deepseek.write_bytes(MARKER)
+        docker = self.root / "docker"
+        docker.write_text(
+            '#!/bin/sh\ncase "$*" in\n'
+            '  "compose version"|*"config --quiet") exit 0 ;;\n'
+            '  *"config --environment") cat overrides; exit "$(cat status)" ;;\n'
+            '  *) touch docker-ran; exit 42 ;;\nesac\n'
+        )
+        override = self.root / "shell override = #1"
+        settings = self.root / "overrides"
+        settings.write_text(f"OTHER={MARKER.decode()}{KIMI}={self.kimi}\n{DEEPSEEK}={override}\n")
+        status = self.root / "status"
+        status.write_text("0")
+        self.bootstrap("local-up", blocked=DEEPSEEK)
+        override.touch()
+        self.bootstrap("local-up", blocked=DEEPSEEK)
+        override.unlink()
+        override.symlink_to(self.deepseek)
+        self.bootstrap("local-up", blocked=DEEPSEEK)
+        override.unlink()
+        override.write_bytes(MARKER)
+        self.bootstrap("local-key-check")
+        result = subprocess.run(["bash", "deploy/local/provider-files.sh", "--source", DEEPSEEK],
+                                cwd=self.root, env={"PATH": str(self.root) + os.pathsep + os.defpath},
+                                capture_output=True, timeout=10, check=True)
+        self.assertEqual(result.stdout, os.fsencode(override) + b"\n")
+        self.assertEqual(result.stderr, b"")
+        # Even complete-looking output from a failed Compose process must block startup.
+        status.write_text("1")
+        self.bootstrap("local-up", blocked=KIMI)
 
     def test_lost_env_does_not_erase_or_silently_adopt_existing_keys(self):
         for path in (self.kimi, self.deepseek):

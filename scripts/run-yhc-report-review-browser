@@ -25,11 +25,29 @@ for option in "$@"; do
   esac
 done
 [[ "$vm" =~ ^[a-zA-Z0-9_-]+$ && "$runner" = /* && "$lima" = /* && "$playwright" = /* ]]
+unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)
+ssh_config="${LIMA_HOME:-$HOME/.lima}/$vm/ssh.config"
+test -x "$lima" || { echo 'Check the absolute path to limactl.' >&2; exit 1; }
+test -r "$ssh_config" || { echo 'Check LIMA_HOME and the selected VM ssh.config.' >&2; exit 1; }
+for tool in jq ssh curl python3 node; do
+  command -v "$tool" >/dev/null || { echo "Missing browser recording dependency: $tool" >&2; exit 1; }
+done
+# This recording is headed. Check the same module as the recorder before
+# creating an evidence directory or starting the guest acceptance runner.
+node --input-type=module - "$playwright" <<'JS'
+import { access, constants } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+try {
+  const { chromium } = await import(pathToFileURL(process.argv[2]).href);
+  await access(chromium.executablePath(), constants.X_OK);
+} catch {
+  console.error('Check PLAYWRIGHT_MODULE and install full Chromium from web/ after npm ci.');
+  process.exit(1);
+}
+JS
 mkdir "$out"
 out=$(cd "$out" && pwd)
-ssh_config="${LIMA_HOME:-$HOME/.lima}/$vm/ssh.config"
-test -r "$ssh_config"
 log="$out/lima-run.log"
 "$lima" shell --workdir / "$vm" sudo -n "$runner" --browser "$@" > "$log" 2>&1 &
 runner_pid=$!
@@ -50,7 +68,7 @@ trap 'exit 130' INT TERM
 listen_attempts=600
 if "$recover_worker"; then listen_attempts=1440; fi
 for ((i=0; i<listen_attempts; i++)); do
-  if rg -q '^browser-gate .*"stage":"listen"' "$log"; then break; fi
+  if grep -q '^browser-gate .*"stage":"listen"' "$log"; then break; fi
   kill -0 "$runner_pid" 2>/dev/null || { cat "$log" >&2; exit 1; }
   sleep 0.25
 done

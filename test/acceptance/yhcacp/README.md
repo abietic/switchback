@@ -66,12 +66,15 @@ The ACP smoke exercises a synthetic Responses endpoint. The next section covers 
 
 ### Browser recording
 
-Stage the checkout and the qualified images on the dedicated Lima VM. Install the
-locked Web dependencies and Playwright Chromium on the machine that runs the
-browser. The host command opens a loopback-only SSH forward, records Playwright
-Chromium, and follows the same isolated guest checks as the API-driven smoke.
+Stage the checkout and the qualified images on the dedicated Lima VM. On the
+desktop, use [the locked Web install](../../../docs/contributing/verification.md#生产-web-与浏览器)
+and install full Chromium. Recording opens a visible browser and needs a display,
+Node.js, jq, SSH, curl and Python 3. Set `LIMA_HOME` if the selected VM's
+`ssh.config` lives outside the default `~/.lima`. The host command opens a
+loopback-only SSH forward and follows the same guest checks as the API smoke.
 
 ```sh
+playwright_module_path="$PWD/web/node_modules/playwright/index.mjs"
 ./scripts/run-yhc-report-review-browser "$new_private_output_dir" "$limactl_path" "$vm" \
   "$guest_checkout/scripts/run-yhc-report-review-acceptance" "$playwright_module_path" \
   --engine-id "$engine_id" --output-parent "$guest_evidence_parent" \
@@ -96,8 +99,7 @@ checksums. Keep both JSON receipts and recordings in the private directory.
 `Switchback-lets-quant-mobile.webm` records history at 390×844 in a fresh
 context that permits only same-origin reads. It reopens the same Task without
 inheriting the desktop storage or submitting another command.
-Set `LIMA_HOME` for a non-default
-Lima installation. Supply `--market-fixture /absolute/guest/path` with the frozen
+Supply `--market-fixture /absolute/guest/path` with the frozen
 facts, three evidence CSVs and two fixture reports to use the market review
 profile. Use the Argus or YHC version pinned by the corresponding runbook.
 

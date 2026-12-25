@@ -98,10 +98,17 @@ failure-acceptance:
 local-env:
 	./deploy/local/bootstrap-env.sh
 
-local-config: local-env
+.PHONY: local-key-check
+local-config:
+	@docker compose version >/dev/null 2>&1 || { \
+		echo 'Before initializing deploy/local/.env, check that docker compose version works in this shell.' >&2; exit 1; }
+	./deploy/local/bootstrap-env.sh
 	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml config --quiet
 
-local-up: local-env
+local-key-check: local-config
+	bash deploy/local/provider-files.sh
+
+local-up: local-key-check
 	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml --profile image-build build switchback-web switchback-backend assistant-litellm worker-image
 	./deploy/local/pin-worker-image.sh
 	docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml up -d

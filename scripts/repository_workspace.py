@@ -19,7 +19,10 @@ def git(repo, *args):
 
 
 def git_environment():
-    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    # Removing GIT_* redirects alone would restore ~/.gitconfig and system policy.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
 
 
 def patch_digest(value):
@@ -132,8 +135,7 @@ def main():
                     staged.seek(0)
                     # Keep apply outside any enclosing Git worktree, even when output is
                     # inside one. The clean export is the apply root.
-                    env = dict(git_environment(), GIT_CEILING_DIRECTORIES=str(output),
-                               GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+                    env = dict(git_environment(), GIT_CEILING_DIRECTORIES=str(output))
                     subprocess.run(git(source, "apply", "--binary", *extra, "-"), stdin=staged,
                                    check=True, env=env)
             record.update(schema="switchback.repository-replay.v1", patch_sha256=args.sha256)

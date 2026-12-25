@@ -5,7 +5,7 @@
 ## 按任务找依据
 
 - 新任务从[源码导航](docs/agent-navigation.md)找入口，按[改动范围](docs/contributing/scenarios.md)核对领域约束与失败分支。判断现状查当前源码、测试、实际配置和对应 [OpenSpec](openspec/changes/)。计划、旧授权和历史实跑都不能替代本次证据。
-- 查符号、调用路径或影响范围，先 `make codegraph-status`，缺失或落后用 `make codegraph-init`。优先 MCP `codegraph_explore`，不可用再用 `codegraph explore`。精确文本和未索引文件用 `rg`。不要手改索引库。
+- 查符号、调用路径或影响范围，先 `make codegraph-status`。已安装 CodeGraph 但索引缺失或落后时，用 `make codegraph-init`。优先 MCP `codegraph_explore`，不可用再用 `codegraph explore`。没有 CLI 时按[源码导航](docs/agent-navigation.md#查调用路径)用 `git grep` 和测试核对。不要手改索引库。
 - 涉及新能力或协议时，先核对[贡献流程](docs/contributing/README.md)。改文档或核对验收时，按[任务选技能](docs/tooling/project-skills.md)，只读相关页面。
 
 ## 不能越过的边界

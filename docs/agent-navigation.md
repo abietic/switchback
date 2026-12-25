@@ -39,7 +39,13 @@
 
 ## 查调用路径
 
-先用 `make codegraph-status` 核对当前工作树，缺失或落后时运行 `make codegraph-init`。优先用 MCP `codegraph_explore` 并传本工作树的绝对路径。CLI 可用下面的查询。
+先用 `make codegraph-status` 核对当前工作树。若系统找不到 `codegraph`，初始化目标也无法安装它。全新克隆可以直接查 Git 跟踪的定义和调用点。例如查 Worker 在哪里接单，先运行下面的命令，再沿[交付路径](#沿一次交付定位)核对实际装配和拒绝分支。
+
+```sh
+git grep -n -e StartWorkerRunService -e IssueTaskPermit -- internal
+```
+
+已装 CodeGraph 但缺索引或索引落后时，运行 `make codegraph-init`。优先用 MCP `codegraph_explore` 并传本工作树的绝对路径。CLI 可用下面的查询。
 
 ```sh
 codegraph explore "CreateTask IssueTaskPermit StartWorkerRun internal/taskorchestration/application/session_dispatch.go"
@@ -47,4 +53,4 @@ codegraph explore "FenceFailedRuntime checkRelayOwner internal/localproduct/runt
 codegraph explore "ViewContinuityReader ReadSnapshot Resume internal/eventingprojection/application/view_continuity_reader.go"
 ```
 
-索引只帮助定位。精确字符串、Markdown、YAML、SQL、生成物和未索引内容用 `rg`。确认生产调用者和失败分支后，按[验证流程](contributing/verification.md)选择检查。
+索引只帮助定位。精确字符串和未索引内容可用 `rg` 搜索。按[验证流程](contributing/verification.md)选择检查。

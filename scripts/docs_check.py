@@ -210,9 +210,16 @@ def check(files, pages, makefile, history=False):
             ["git", "cat-file", "--batch-check=%(objecttype)"],
             text=True, input="\n".join(objects) + "\n",
         ).splitlines()
-        for obj, kind in zip(objects, types):
-            if kind != "blob":
-                errors.append(f"missing historical file {obj}")
+        if len(types) != len(objects):
+            errors.append("incomplete Git history check")
+        missing = [obj for obj, kind in zip(objects, types) if kind != "blob"]
+        if missing and subprocess.check_output(
+            ["git", "rev-parse", "--is-shallow-repository"], text=True
+        ).strip() == "true":
+            errors.append(f"shallow clone: {len(missing)} missing historical files. "
+                          "See docs/ci.md to fetch history or use make docs-check for current files.")
+        else:
+            errors.extend(f"missing historical file {obj}" for obj in missing)
     return errors, len(local), len(pins)
 
 
