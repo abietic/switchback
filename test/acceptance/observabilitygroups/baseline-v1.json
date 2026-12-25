@@ -797,7 +797,11 @@
     },
     {
       "id": "internal/localproduct/TestLoadStartupRuntimeCandidatesRestoresCurrentTurnFromOriginalBootstrapRun",
-      "sha256": "175755a8ed7c268486224812958b6e0734a186eb1fde3e72d0e46a579b107de0"
+      "sha256": "a903545d397a114d8d89e65fed0260cca2999e481dfa22b021f409889ef6b6c6"
+    },
+    {
+      "id": "internal/localproduct/TestLoadStartupRuntimeCandidatesRestoresReplacementBootstrap",
+      "sha256": "0993dde41fcb476c40f620057fdfbdbfbfe887bea75ca6124c8b222aea13e323"
     },
     {
       "id": "internal/localproduct/TestLocalScheduledDeadlineRequiresDurableSourceClaimHandler",
@@ -1542,6 +1546,10 @@
     {
       "id": "internal/localproduct/newExitedRuntimeProvisioner",
       "sha256": "54435c194c7232ad37e2183dca9eb87632d870677a7783a8bc5130439d7eb378"
+    },
+    {
+      "id": "internal/localproduct/newResidentStartupRunner",
+      "sha256": "866087f0d981f403423f6d0a30a4e8221507ee8de3a1f157011b5574ae28dd3e"
     },
     {
       "id": "internal/localproduct/newSupplementBarrier",
@@ -2470,6 +2478,7 @@
         "internal/localproduct/TestLoadConfigRequiresServerOwnedRuntimeInputsWhenExecutionIsEnabled",
         "internal/localproduct/TestLoadConfigResolvesTrustedFullNetworkFromDeploymentProfile",
         "internal/localproduct/TestLoadStartupRuntimeCandidatesRestoresCurrentTurnFromOriginalBootstrapRun",
+        "internal/localproduct/TestLoadStartupRuntimeCandidatesRestoresReplacementBootstrap",
         "internal/localproduct/TestLocalScheduledDeadlineRequiresDurableSourceClaimHandler",
         "internal/localproduct/TestLocalScheduledDeadlineRoutesToDurableSourceWithoutLiveRuntime",
         "internal/localproduct/TestNativeSubscriptionFailureReasons",

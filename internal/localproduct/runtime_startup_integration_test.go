@@ -15,11 +15,10 @@ import (
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
-func TestLoadStartupRuntimeCandidatesRestoresCurrentTurnFromOriginalBootstrapRun(t *testing.T) {
+func newResidentStartupRunner(t *testing.T, now time.Time, checkpoint string) *runtimeRunner {
+	t.Helper()
 	pool := postgrestest.Open(t)
 	ctx := context.Background()
-	now := time.Date(2026, 7, 26, 12, 0, 0, 0, time.UTC)
-	checkpoint := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	profile, ok := platformconfig.ProductionProfileRegistry().Agent(
 		platformconfig.DeepSeekCodexOpenAIV1,
 	)
@@ -102,12 +101,20 @@ VALUES
 		t.Fatal(err)
 	}
 
-	runner := &runtimeRunner{
+	return &runtimeRunner{
 		pool: pool,
 		configuration: Config{Profile: platformconfig.SingleUserLocalProfile{
 			TenantID: "tenant-local", ActorUserID: "user-local",
 		}},
 	}
+}
+
+func TestLoadStartupRuntimeCandidatesRestoresCurrentTurnFromOriginalBootstrapRun(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 7, 26, 12, 0, 0, 0, time.UTC)
+	checkpoint := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	runner := newResidentStartupRunner(t, now, checkpoint)
+	pool := runner.pool
 	candidates, err := runner.loadStartupRuntimeCandidates(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -321,5 +328,82 @@ WHERE runtime.runtime_instance_id='runtime-1'`).Scan(
 		ReceivedAt: time.Now().UTC(),
 	}); err == nil {
 		t.Fatal("late heartbeat revived a fenced unhealthy Runtime")
+	}
+}
+
+func TestLoadStartupRuntimeCandidatesRestoresReplacementBootstrap(t *testing.T) {
+	// run-1 owns the WorkingCopy digest. Generation 2 was provisioned for run-2.
+	// A subsequent turn in that generation can move the current Run to run-3.
+	const checkpoint = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const recovered = `
+UPDATE agent_turns SET status='completed',terminal_at=now() WHERE agent_turn_id='turn-2';
+UPDATE worker_runs SET status='completed',terminal_at=now() WHERE worker_run_id='run-2';
+UPDATE runtime_instances SET status='lost',cleanup_confirmed=true,ended_at=now()
+WHERE runtime_instance_id='runtime-1';
+INSERT INTO runtime_instances
+  (runtime_instance_id,worker_session_id,worker_run_id,generation,runtime_type,
+   container_id,status,image_ref,resource_profile_id,network_policy_id,
+   control_channel_epoch,revision,created_at,started_at,network_policy_revision,
+   network_policy_digest,network_enforcement_status)
+SELECT 'runtime-2',worker_session_id,worker_run_id,2,runtime_type,
+       'container-2','active',image_ref,resource_profile_id,network_policy_id,
+       11,1,now(),now(),network_policy_revision,network_policy_digest,network_enforcement_status
+FROM runtime_instances WHERE runtime_instance_id='runtime-1';
+INSERT INTO runtime_recovery_incidents
+  (incident_id,tenant_id,worker_session_id,failed_runtime_instance_id,failed_generation,
+   failed_channel_epoch,trigger,phase,previous_session_status,attempt_count,
+   replacement_runtime_instance_id,replacement_generation,replacement_channel_epoch,
+   mount_fence_token,fence_status,continuity_status,evidence_ref,evidence_at,
+   outcome,outcome_reason,opened_at,updated_at,closed_at)
+VALUES ('incident-1','tenant-local','session-1','runtime-1',1,9,
+        'container_exit','recovered','interactive',1,'runtime-2',2,11,10,'confirmed','proven',
+        'evidence-1',now(),'recovered','replacement_runtime_stable',now(),now(),now());
+UPDATE worker_sessions SET status='interactive',active_runtime_instance_id='runtime-2',
+       runtime_generation=2,active_worker_run_id=NULL WHERE worker_session_id='session-1';`
+	const laterTurn = `
+INSERT INTO worker_runs
+  (worker_run_id,worker_session_id,trigger_type,previous_worker_run_id,start_snapshot,
+   agent_profile_id,agent_profile_revision,agent_profile_digest,status,created_at,started_at,terminal_at)
+SELECT 'run-3',worker_session_id,trigger_type,worker_run_id,'{"resident_runtime_instance_id":"runtime-2"}',
+       agent_profile_id,agent_profile_revision,agent_profile_digest,'completed',now(),now(),now()
+FROM worker_runs WHERE worker_run_id='run-2';
+INSERT INTO agent_turns
+  (agent_turn_id,worker_session_id,worker_run_id,agent_session_id,mode,content,status,
+   idempotency_key,created_at,started_at,deadline_at,terminal_at)
+VALUES ('turn-3','session-1','run-3','agent-session-1','prompt','{"text":"next"}','completed',
+        'turn-3',now(),now(),now()+interval '24 hours',now());
+UPDATE runtime_instances SET worker_run_id='run-3' WHERE runtime_instance_id='runtime-2';`
+
+	for _, tc := range []struct{ name, change, current, bootstrap string }{
+		{"replacement", "", "run-2", "run-2"},
+		{"later turn", laterTurn, "run-3", "run-2"},
+		// Unrelated evidence cannot override the original bootstrap identity.
+		{"unrelated run", laterTurn + "UPDATE worker_runs SET previous_worker_run_id='run-1' WHERE worker_run_id='run-3'", "run-3", "run-1"},
+		{"foreign tenant", "UPDATE runtime_recovery_incidents SET tenant_id='other'", "run-2", "run-1"},
+		{"stale failed epoch", "UPDATE runtime_recovery_incidents SET failed_channel_epoch=8", "run-2", "run-1"},
+		{"stale replacement epoch", "UPDATE runtime_recovery_incidents SET replacement_channel_epoch=12", "run-2", "run-1"},
+		{"unproven continuity", "UPDATE runtime_recovery_incidents SET continuity_status='unproven'", "run-2", "run-1"},
+		{"exhausted", "UPDATE runtime_recovery_incidents SET phase='exhausted',outcome='exhausted'", "run-2", "run-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			runner := newResidentStartupRunner(t, time.Now().UTC(), checkpoint)
+			if _, err := runner.pool.Exec(ctx, recovered+tc.change); err != nil {
+				t.Fatal(err)
+			}
+			candidates, err := runner.loadStartupRuntimeCandidates(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(candidates) != 1 {
+				t.Fatalf("got %d candidates, want one", len(candidates))
+			}
+			got := candidates[0].Restore
+			if got.WorkerRunID != tc.current || got.BootstrapWorkerRunID != tc.bootstrap ||
+				got.WorkingCopyCheckpointDigest != checkpoint || got.RuntimeGeneration != 2 {
+				t.Fatalf("current=%s bootstrap=%s digest=%s generation=%d",
+					got.WorkerRunID, got.BootstrapWorkerRunID, got.WorkingCopyCheckpointDigest, got.RuntimeGeneration)
+			}
+		})
 	}
 }
