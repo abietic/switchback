@@ -6,12 +6,27 @@ env_file="$root/deploy/local/.env"
 data_root="$root/.switchback/local"
 provider_root="$data_root/provider"
 command -v openssl >/dev/null 2>&1 || { printf '%s\n' "openssl is required" >&2; exit 1; }
-mkdir -p "$data_root" "$provider_root"
 umask 077
+case "$root" in
+  *'
+'*|*"$(printf '\r')"*) printf '%s\n' 'Checkout path must be a single line' >&2; exit 1 ;;
+esac
+mkdir -p "$data_root" "$provider_root"
 hex() { openssl rand -hex "$1"; }
+
+# Compose expands dollars and treats a space before # as a comment.
+setting() {
+  case "$2" in
+    *'$'*|*'#'*)
+      escaped=$(printf '%s\n' "$2" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/$$/g')
+      printf '%s="%s"\n' "$1" "$escaped" ;;
+    *) printf '%s=%s\n' "$1" "$2" ;;
+  esac
+}
+
 if [ ! -f "$env_file" ]; then
   {
-    printf 'SWITCHBACK_HOST_DATA_ROOT=%s\n' "$data_root"
+    setting SWITCHBACK_HOST_DATA_ROOT "$data_root"
     printf 'SWITCHBACK_DOCKER_SOCKET=/var/run/docker.sock\n'
     printf 'SWITCHBACK_WORKER_IMAGE=unbuilt\n'
     printf 'SWITCHBACK_POSTGRES_PASSWORD=%s\n' "$(hex 24)"
@@ -32,11 +47,16 @@ append_setting() {
   if [ -n "$(tail -c 1 "$env_file")" ]; then
     printf '\n' >> "$env_file"
   fi
-  printf '%s=%s\n' "$1" "$2" >> "$env_file"
+  setting "$1" "$2" >> "$env_file"
+}
+
+has_setting() {
+  # Detect Compose assignments without sourcing the operator's file.
+  grep -Eq "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*[:=]" "$env_file"
 }
 
 ensure_value() {
-  if ! grep -q "^$1=" "$env_file"; then
+  if ! has_setting "$1"; then
     append_setting "$1" "$2"
   fi
 }
@@ -45,7 +65,7 @@ configure_key() {
   phase=$1
   name=$2
   fallback=$3
-  if grep -q "^${name}=" "$env_file"; then
+  if has_setting "$name"; then
     return 0
   fi
 

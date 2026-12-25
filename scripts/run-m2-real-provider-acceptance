@@ -147,7 +147,7 @@ if test -e "$summary"; then
 fi
 work=$(mktemp -d)
 
-for command in curl docker jq link shasum; do
+for command in curl docker jq link python3 shasum; do
   command -v "$command" >/dev/null 2>&1 || {
     printf 'missing acceptance dependency: %s\n' "$command" >&2
     exit 1
@@ -865,7 +865,7 @@ jq -n \
   }' > "$summary_candidate"
 
 for credential_name in SWITCHBACK_KIMI_KEY_FILE SWITCHBACK_DEEPSEEK_KEY_FILE; do
-  credential_file=$(awk -F= -v name="$credential_name" '$1==name{sub(/^[^=]*=/,""); print}' "$env_file")
+  credential_file=$(python3 -I -B "$root_dir/deploy/local/provider-files.py" --source "$credential_name")
   scan_provider_credential "$credential_file" "$data_root" "$work"
 done
 

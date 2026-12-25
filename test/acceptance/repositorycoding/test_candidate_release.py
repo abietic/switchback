@@ -49,7 +49,7 @@ class ReleaseTest(unittest.TestCase):
                                             output=self.output, repo=self.repo, commit=self.commit)
 
     def git(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.repo), *args])
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], env=candidate.workspace.git_environment())
 
     def head(self):
         return self.git("rev-parse", "HEAD").decode().strip()

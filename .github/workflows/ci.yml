@@ -40,6 +40,10 @@ jobs:
         run: make publication-check-history
       - name: Check documentation and project skills
         run: make docs-check-history
+      - name: Check local provider paths without starting services
+        run: bash scripts/test-local-compose
+      - name: Check desktop recording gates without a VM
+        run: bash scripts/test-yhc-report-review-browser
       - name: Characterize integration evidence validator
         run: ./scripts/test-integration-json
       - name: Characterize native observability gate

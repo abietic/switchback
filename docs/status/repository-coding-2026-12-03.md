@@ -38,6 +38,31 @@ YHC 的补丁让关键依赖显示 Go 替换后的版本，本地目录替换显
 
 两单的运行口径是独立部署、固定提交、生产 Task API 和真实个人订阅。合并补丁、晋级候选版本并由候选接下一单，以及 YHC 作为执行器的自举各有独立验收。
 
+## 从公开提交重放补丁
+
+Switchback 订阅单的基线和后续候选保留在 [#23](https://github.com/abietic/switchback/pull/23) 中。完整克隆默认也可能找不到它们。下面从公共 `origin` 联网取回 PR 对象，按上表的基线和摘要，在临时目录重放该单。它不切换分支、不访问账号，退出时删除临时副本。
+
+```sh
+(
+  set -eu
+  git fetch --no-tags origin refs/pull/23/head
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  candidate=b29e34675745352bbd22124af29ed05c99851535
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git diff --binary --no-ext-diff --no-textconv --no-color -U3 \
+      --src-prefix=a/ --dst-prefix=b/ "$candidate^" "$candidate" > "$work/change.patch"
+  python3 -B scripts/repository_workspace.py replay --repo . \
+    --commit 29ca2ea186ff34aabf76e0e27c8d163854654d4a --output "$work/replay" \
+    --patch "$work/change.patch" \
+    --sha256 e807c8a66c63cf6e19dc78475678bfd877dbc80eeae957dca2ea1f92bf956ce2
+)
+```
+
+退出 `0` 且收到 `switchback.repository-replay.v1`，说明这份 5,263 字节的差异与订阅单补丁一致并能应用。`b29e346` 的直接父提交是 `4682251`，与交付基线 `29ca2ea` 不同。它不满足[现行晋级脚本](../../scripts/repository_candidate.py)要求的直接父子关系。
+
+下节的候选两单要分别核对。[#25](https://github.com/abietic/switchback/commit/a25bc6f87866bc3b2332976a04f0d4ca9da812a0) 的差异与第二单的 3,175 字节和摘要相符。[#26](https://github.com/abietic/switchback/commit/3116b8d11c587254d96d9dec1d933ddbccd950fc) 的差异有 5,253 字节，第一单原补丁只有 5,064 字节，摘要也不同。要独立复测第一单仍需原 Artifact。
+
 ## Switchback 候选连续接单与实际回滚
 
 将首轮已验收的回放 CLI 补丁提交为 `b29e346`。从该提交构建 Linux ARM64 Backend 和 Worker，将同一提交的回放 CLI 安装到候选 Worker 镜像中供独立复测。上一版 `1360a13` 在隔离栈中先通过就绪检查，随后停掉原 Backend，由候选接管同一 Web、PostgreSQL 和产物目录。验收期间 schema 均为 `000030`。
@@ -52,6 +77,10 @@ YHC 的补丁让关键依赖显示 Go 替换后的版本，本地目录替换显
 北京时间 12:45:47 完成回滚并回读。候选 Backend 已停止，原先保留的上一版 Backend 容器按原镜像、配置和源码快照启动。旧版 Web API 返回两张原 Task 并能下载原 Artifact。比对回滚前后 Task revision、Artifact 归属、长度、SHA-256 和完整字节均一致。PostgreSQL 容器、数据库系统标识与数据目录保持一致。隔离栈保留旧版 Backend、Web 和数据库供继续回看。两张新单的业务改动以已验收补丁归档。
 
 ## YHC 作为编码执行器
+
+从 [YHC #346 合并版](https://github.com/abietic/yhc/commit/c243234abc7340fb2b13f29ac526f864d0995135) 可以核对 `internal/buildinfo`。以 `4b643f49` 为起点，在临时副本中将 `buildinfo.go` 和 `buildinfo_test.go` 的改动按依赖替换、CGO JSON 字段、CGO 文本输出依次应用。每一步先用 `git diff --binary` 取差异，再暂存这两个文件。三份差异的摘要分别与订阅单、下表首单和第二单相符。
+
+下表的 `18f76a95`、`6c2f0d22`、`92e13aae` 是当时的中间版本，默认克隆和该 PR 中都没有找到。匹配两份文件的改动无法验证当时的完整源码树。下文的二进制、测试数量和 Task 结果来自当时的验收记录。
 
 旧版 YHC 在 Switchback 的正式 Task 中修改了自己的候选源码。从验收后的提交构建的新版 YHC 接下第二单，完成了第二个补丁。两单使用 `deepseek-yhc-coding-v1` 和 `deepseek-v4-pro`。Switchback 通过 ACP 驱动 YHC，模型代理经宿主网络访问 DeepSeek。两单共用专用 Linux Engine，各自使用独立的服务栈、数据库和 Session。
 

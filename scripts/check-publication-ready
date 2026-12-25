@@ -151,9 +151,13 @@ def check_worktree(secret):
 
 
 def incoming(base, secret):
-    if not re.fullmatch("[a-f0-9]{40}", base) or git("rev-parse", "--is-shallow-repository").strip() != b"false":
-        raise Blocked("expected a full base commit and complete history")
+    if git("rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise Blocked("shallow clone: complete history required (see docs/ci.md)")
+    if not re.fullmatch("[a-f0-9]{40}", base):
+        raise Blocked("expected a full base commit in PUBLICATION_BASE")
     git("merge-base", "--is-ancestor", base, "HEAD", error="base is not an ancestor of HEAD")
+    if git("rev-parse", "HEAD").strip() == base.encode():
+        raise Blocked("empty commit range: choose a base before the commits to check (see docs/ci.md)")
     span = base + "..HEAD"
     for entry in records(git("log", "-z", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B", span)):
         commit, message = entry.split(b"\n", 1)
@@ -214,7 +218,10 @@ def main():
     secret = re.compile(subprocess.check_output([scanner, "--pattern"]).strip())
     if args.since is None:
         check_blobs(check_worktree(secret), secret)
-        if subprocess.run([scanner], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        status = subprocess.run([scanner], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        if status == 127:
+            raise Blocked("ripgrep (rg) is required for the credential scan")
+        if status:
             raise Blocked("repository secret scan failed")
     else:
         check_blobs(incoming(args.since, secret), secret)

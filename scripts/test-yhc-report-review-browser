@@ -1,0 +1,76 @@
+#!/bin/bash
+# Exercise the desktop recorder with real jq and no VM, network or browser.
+set -euo pipefail
+unset CDPATH
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+work=$(cd "$work" && pwd -P)
+mkdir "$work/bin" "$work/demo"
+touch "$work/demo/ssh.config"
+cat >"$work/bin/limactl" <<'SH'
+#!/bin/bash
+if [ "$7" = /guest/runner ]; then
+  echo runner >>"$CALLS"
+  gate=$(printf 'browser-gate {"stage":"listen","web_ip":"10.0.0.2","guest_evidence":"%s"}' "$EVIDENCE")
+  case "$CALLS" in
+    */duplicate.calls) printf '%s\n%s\n' "$gate" "$gate" ;;
+    *) printf '%s\n' "$gate" ;;
+  esac
+  # Keep the guest alive until the host rejects the gate or sends an abort.
+  # A fixed sleep can expire first on a busy desktop.
+  for ((i=0; i<300; i++)); do
+    if [ -e "$CALLS.notified" ] || [[ "$(<"$RESULT")" == *"Expected one browser listener"* ]]; then
+      exit 0
+    fi
+    sleep 0.1
+  done
+  echo timeout >>"$CALLS"
+  exit 1
+fi
+printf '%s\n' "$*" >>"$CALLS"
+: >"$CALLS.notified"
+SH
+printf '#!/bin/sh\nexit 0\n' >"$work/bin/node"
+for tool in python3 ssh curl; do
+  printf '#!/bin/sh\necho %s >>"$CALLS"\nexit 74\n' "$tool" >"$work/bin/$tool"
+done
+chmod +x "$work/bin/"*
+valid=/var/lib/switchback-engine/switchback-first-report-stub-a_12
+run() {
+  local name=$1 expected=$2 actual=0
+  shift 2
+  export CALLS="$work/$name.calls"
+  env -i PATH="$work/bin:$PATH" HOME="$work" LIMA_HOME="$work" \
+    CALLS="$CALLS" EVIDENCE="$EVIDENCE" RESULT="$work/result" \
+    ./scripts/run-yhc-report-review-browser "$work/$name" "$work/bin/limactl" "$@" \
+    --output-parent /var/lib/switchback-engine >"$work/result" 2>&1 || actual=$?
+  if test "$actual" != "$expected"; then
+    echo "$name: expected exit $expected, got $actual" >&2
+    cat "$work/result" >&2
+    exit 1
+  fi
+}
+
+EVIDENCE=$valid
+run vm 2 invalid.vm /guest/runner /module
+test ! -e "$CALLS" && test ! -e "$work/vm" || exit 1
+run runner 2 demo relative /module
+test ! -e "$CALLS" && test ! -e "$work/runner" || exit 1
+
+for name in outside newline duplicate; do
+  case "$name" in
+    outside) EVIDENCE=/different/root/switchback-first-report-stub-a_12 ;;
+    newline) EVIDENCE="$valid\n" ;;
+    duplicate) EVIDENCE=$valid ;;
+  esac
+  run "$name" 1 demo /guest/runner /module
+  grep -q '^Expected one browser listener' "$work/result"
+  test "$(cat "$CALLS")" = runner
+done
+
+# A valid gate reaches port selection. Its simulated failure must notify only that run.
+EVIDENCE=$valid
+run valid 74 demo /guest/runner /module
+printf 'runner\npython3\nshell --workdir / demo sudo -n touch %s/control/browser-aborted\n' "$valid" | cmp - "$CALLS"
+echo 'Desktop recording gate and cleanup verified.'

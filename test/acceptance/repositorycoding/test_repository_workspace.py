@@ -1,15 +1,20 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts/repository_workspace.py"
+sys.path.insert(0, str(SCRIPT.parent))
+from repository_workspace import git_environment
 
 
 class RepositoryWorkspaceTests(unittest.TestCase):
@@ -36,7 +41,7 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         return self.git_bytes(*args).decode().strip()
 
     def git_bytes(self, *args):
-        return subprocess.check_output(["git", "-C", str(self.repo), *args])
+        return subprocess.check_output(["git", "-C", str(self.repo), *args], env=git_environment())
 
     def write(self, name, content):
         (self.repo / name).write_text(content)
@@ -53,6 +58,19 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         result = self.run_tool("prepare", output)
         self.assertEqual(result.returncode, 0, result.stderr)
         return output
+
+    def test_export_and_replay_ignore_host_git_settings(self):
+        home = self.root / "other home"
+        home.mkdir()
+        (home / ".gitconfig").write_text("[core]\n  abbrev = invalid\n")
+        # Stripping GIT_* alone would re-enable the user's default config.
+        with patch.dict(os.environ, HOME=str(home), GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_DIR=str(home / "wrong-repo")):
+            self.assertEqual((self.prepare() / "source/tracked.txt").read_text(), "before\n")
+            output = self.root / "replay"
+            result = self.run_tool("replay", output, "--patch", str(self.patch), "--sha256", self.digest)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((output / "source/tracked.txt").read_text(), "after\n")
 
     def test_published_examples_use_the_correct_tree_and_artifact_digests(self):
         # Use the documented flags but never evaluate shell text or accept paths from Markdown.

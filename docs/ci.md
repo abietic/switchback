@@ -12,26 +12,40 @@
 
 ## 从本地复核
 
-在含完整公开历史的工作树根目录执行。需要 Git、Go、Python、Make、sh、Bash 和 ripgrep。浅克隆使用 `make docs-check` 可检查当前文档，省去对历史 Git 对象的读取。其余分组见[验证流程](contributing/verification.md)。
+从仓库根目录开始。只检查当前文档和技能，装好 Git、Make、Python 3 和 shell 后运行 `make docs-check`。`pinned sources (not resolved)` 表示还没核对固定版本的文件。
+
+**浅克隆先补历史。** 运行 `git rev-parse --is-shallow-repository`。只在结果为 `true` 且 `origin` 是 Switchback 公共仓库时运行下面这段。它会联网，保留当前分支和工作区改动。看到 `false` 再做历史检查。使用 fork 时把 `origin` 换成指向公共仓库的远端。
 
 ```sh
-make docs-check-history
-make publication-check
-make python-check
-GOMAXPROCS=2 ./scripts/check-observability-test-groups --manifest test/acceptance/observabilitygroups/baseline-v1.json
-go test -count=1 ./test/acceptance/observabilitygroups
+git fetch --unshallow origin master &&
+  git rev-parse --is-shallow-repository
 ```
+
+下面一组还用到 Bash、OpenSSL、ripgrep（`rg`）和 Go。首次编译可能要联网下载模块，Python 的 relay 测试会监听临时回环端口。整段在首个失败处停下，后面的项目仍待运行。其他分组见[验证流程](contributing/verification.md)。
+
+```sh
+make docs-check-history &&
+  make publication-check &&
+  make python-check &&
+  GOMAXPROCS=2 ./scripts/check-observability-test-groups --manifest test/acceptance/observabilitygroups/baseline-v1.json &&
+  go test -count=1 ./test/acceptance/observabilitygroups
+```
+
+改了本地编排或密钥路径时，再用 Docker CLI 和 Compose 插件运行 `bash scripts/test-local-compose`。它在临时副本用测试文件核对路径与 shell 覆盖，无需启动 Engine。
+
+改了 YHC 录屏入口时，安装 `jq` 后运行 `bash scripts/test-yhc-report-review-browser`。它用替身检查无效参数、证据目录和清理通知。macOS 上请用系统的 `/bin/bash` 复测，无需 Lima 或浏览器。
 
 [发布检查](../scripts/check-publication-ready)分两步。第一步 `make publication-check` 同时核对工作区里的受跟踪文件和暂存区。先把准备提交的新文件纳入 Git。暂存后又编辑过的文件会检查两个版本。[凭据扫描](../scripts/check-secrets)还检查隐藏和忽略的文件，排除 Git 元数据。
 
-第二步在提交后执行。在功能分支上，确认 `origin/master` 已更新，用双方的共同祖先作为本地检查起点。
+首次提交前确认 Git 使用可公开的署名和邮箱，可用 `git config --local` 只为这个仓库设置 `user.name` 和 `user.email`。第二步在已有提交的功能分支上执行。下面从公共仓库取回 `master`，即使单分支克隆里没有 `origin/master` 也能用。
 
 ```sh
-base=$(git merge-base origin/master HEAD) &&
+git fetch --no-tags origin master &&
+  base=$(git merge-base FETCH_HEAD HEAD) &&
   PUBLICATION_BASE="$base" make publication-check-history
 ```
 
-CI 使用 PR 目标提交或推送前的 `master`，检查从起点之后到 `HEAD` 的提交说明、作者与提交者、变更路径和文件内容。中间提交写入的内容，后续再删除也会触发检查。浅克隆、无法读取起点或起点不在当前祖先链上时检查失败。已在 `master` 上运行时，若要复核最近一次合并，请明确指定合并前的提交。
+CI 使用 PR 目标提交或推送前的 `master`，检查从起点之后到 `HEAD` 的提交说明、作者与提交者、变更路径和文件内容。中间提交写入的内容，后续再删除也会触发检查。浅克隆、起点缺失、非祖先或范围为空都会失败。已在 `master` 上时，只复核最新一次合入可用 `PUBLICATION_BASE="$(git rev-parse HEAD^)" make publication-check-history`。
 
 检查会拒绝已知的旧标识与提交引用、本机邮箱和个人路径、环境与密钥文件，以及超过 1 MiB 的文件。`.env.example` 仍须通过内容检查。身份和提交的比对使用摘要，失败提示省略命中原文。规则覆盖已知样本，发布前仍须人工审阅新增信息和运行材料。
 
