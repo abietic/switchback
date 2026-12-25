@@ -14,7 +14,7 @@
 | Go 代码 | `make fmt-check unit race vet` | `unit` 使用 `-short`。竞态测试需相应工具链 |
 | Python 套件 | `make python-check` | [测试入口](../../scripts/test-python-suites)列出实际目录。零发现、跳过和失败均报错 |
 | OpenSpec | `make openspec-check` | 使用锁定版本，首次运行可能需要 npm 下载 |
-| 公开发布 | `make publication-check` | 见[扫描边界与 CI](../ci-public-snapshot.md)。新增文件纳入 Git 后再查一次 |
+| 公开发布 | `make publication-check`，提交后按[分支起点](../ci.md#从本地复核)运行 `make publication-check-history` | 分别查工作区与暂存区、本次新增的提交。后者需要完整历史 |
 
 ```sh
 go test -count=1 ./internal/localproduct -run '^(TestRepositorySnapshotToolAndBackend|TestCodexRelayRecoveryRequiresExactSettledSession|TestCodexRelayRecoveryNeverDispatchesQueuedWork)$'

@@ -16,4 +16,6 @@ description: 新增、核实或迁移 Switchback 仓库说明。适用于命令�
 
 例如，[初始化测试](../../../test/acceptance/localbootstrap/test_bootstrap_env.py)用假密钥覆盖了空文件和启动拒绝。要写 `make local-config` 的成功条件，还要在临时副本跑[真实 Compose 解析](../../../docs/guides/local-stack.md#脚本能据此放行什么)。不要读取真实密钥或为核实文档擅自启动部署。
 
-合并多页时逐项保留独有结论、退路和[固定版本原文](../../../docs/history/README.md)，查找旧路径在测试、OpenSpec 和技能里的引用。改完按[维护流程](../../../docs/contributing/documentation.md#改名合并与检查)验证。交付改稿、实际结果和未测边界。
+合并多页时保留独有结论和退路，查找旧路径在测试、OpenSpec 和技能里的引用。引用[固定版本原文](../../../docs/history/README.md)前，在公开仓库的完整克隆中用 `git show <提交>:<路径>` 核对内容。只有本机能读到的材料，写出结论和复测条件，省去路径与提交号。
+
+按[维护流程](../../../docs/contributing/documentation.md#改名合并与检查)验证。新文件纳入 Git 后跑 `make publication-check`。交付改稿、实际结果和未测边界。

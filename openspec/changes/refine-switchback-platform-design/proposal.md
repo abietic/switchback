@@ -1,6 +1,6 @@
 ## Why
 
-Switchback / Switchback 目前只有口述级项目理解和初版设计草稿，关键能力边界、协议契约、状态机和验收标准还不够稳定，后续容易在 Assistant、Worker、Evolution、Delivery、EventCenter、LLMProxy 等模块之间发生职责漂移。
+Switchback 目前只有口述级项目理解和初版设计草稿，关键能力边界、协议契约、状态机和验收标准还不够稳定，后续容易在 Assistant、Worker、Evolution、Delivery、EventCenter、LLMProxy 等模块之间发生职责漂移。
 
 本变更把现有描述沉淀为可评审的需求矩阵、DDD 领域词汇、OpenSpec 能力规格、协议契约和 Mermaid 架构图，作为后续需求交互、模块设计和代码落地的共同基线。
 

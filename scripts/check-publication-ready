@@ -1,111 +1,230 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Check tracked worktree/index content or the commits introduced by a CI event."""
 
-root=${1:-.}
-root=$(cd "$root" && pwd)
+import argparse
+import hashlib
+import os
+import re
+import stat
+import subprocess
+import sys
+from functools import lru_cache
+from pathlib import Path
 
-worktree_state=$(git -C "$root" rev-parse --is-inside-work-tree 2>/dev/null) || {
-  printf '%s\n' 'publication blocked: root is not a Git worktree' >&2
-  exit 1
+LIMIT = 1 << 20
+# Compare lower-case identity fragments and seven-digit commit prefixes without
+# publishing the blocked text in the rules or test inputs. These are regression
+# signatures, not a way to conceal secrets. Use 24 hex digits of SHA-256.
+WORD_IDS = {
+    "54a85d2ae7b0a4d8005ab5cf",
+    "c829d8362be68ce913146cfb",
+    "69d287368a3e98c84bdd6c24",
+    "b3f21a004b62e256d4825873",
+    "4c81017cab57cfc7080946f9",
 }
-if test "$worktree_state" != true; then
-  printf '%s\n' 'publication blocked: root is not a Git worktree' >&2
-  exit 1
-fi
+COMMIT_IDS = {
+    "01eee6990d8f8c89e1d4d6b1", "02964e3128e97a7121a97f50", "04843947258dbc343cc89f4d",
+    "1abf9e6ffb7af6d029a230ad", "1e0bcfd8860008dd15434544", "1f0764fc400306c0cbe0df52",
+    "21742dded43aaec9fbd03938", "24fc78acbd22b445dbb3e7fc", "296e3506ecc4eb823452db24",
+    "2e1904cbdf2da36fbef325be", "3880885f2a499ef3d0f4f1d3", "458f2798f1015170e6732229",
+    "4657b64452b5982b378cc16d", "52a18076ba4d5d17ec1582f3", "575e466f0400584cd7c68e10",
+    "5ceecf8ae82840773607905a", "63044cca29faecd203c7fdfe", "6654c05bd1bb8ee9267b9bb2",
+    "677682f625562a6dbcaaba95", "6fc274ea2970a6c4c61a8e64", "7abb980238eb6b916360f485",
+    "8d31f2b1d6dd88cfdcd7d8e0", "9f3331ebdb64ad757c356101", "a5263efd5896f3bea554f25d",
+    "abf4f0368f1b2d54bb219d3e", "acdb69c5b0ef9ce30e67b19d", "ae34437b21dc7d4d661f3952",
+    "ae6028e23665307aebe014da", "b842cb16da150db1ec8cde99", "b9dc98c30917a8c8fcb81ca3",
+    "ba20578bc287523347926d82", "bd6a151adc10f4498d6b0c50", "c1941be2f38dda4689575413",
+    "c40238add2a771e82036de19", "c64ca2a05e7fae82231716bf", "caef5e68fecb9b819dd56997",
+    "cb002aa59a769bba4a99e585", "d7224afb64c17327aa1037e9", "d7aef58a1e065ff4b200f557",
+    "ddceac9fc28255adfa296b76", "df47fbea7032cd7d6b2d8442", "e1573563884554d71637d817",
+    "ea5347d91bea531af3b78f94", "f2e4f27cc95ebf3f02d5f749", "f50e6dca5e8e2a6eac9f9239",
+    "fc0045165dd754bb867acf2a", "fc92629d63bd9579d3dc638b", "ff9dd18c0892a5795edb19be",
+}
 
-legacy_one=$(printf '%s%s' 'hai' 'lix')
-legacy_two=$(printf '%s%s' 'he' 'lix')
-private_email=$(printf '%s%s%s' 'iam' 'yhc' '@live.cn')
-personal_path=$(printf '%s%s%s' '/Users/' 'yu' 'haichuan')
-failed=0
+# Also recognize adjacent quoted fragments in shell, Python and Go source.
+JOIN = re.compile(r"""['"]\s*(?:[+.,]\s*)?['"]""")
+HOME = re.compile(
+    r"/Users/(?!example(?![\w.-]))[\w.-]+|/private/(?:var/folders|var/tmp)/|[A-Za-z]:\\Users\\[\w.-]+|"
+    r"/home/(?!switchback-agent(?:/|\b)|backend/|example/)[\w.-]+/"
+)
+EMAIL = re.compile(r"(?<=[\w.+-])@[\w.-]+\.local\b", re.I)
+RETIRED = re.compile(
+    r"switchback[-_ ](?:private[-_ ]history|public[-_ ]candidate)|"
+    r"public[-_](?:migration|first[-_]run)|private[-_]?ci(?:[._-]|Contract|Required|Workflow|$)|"
+    r"private[ ]evidence[ ]retained|private[-_ ]history|私有(?:迁移|祖先|归档|历史)|早期[ ]Git[ ]历史|"
+    r"\.switchback/acceptance/\d{4}-\d\d-|\.spike-data/(?:final-|variants/)|"
+    r"ci[-_]public[-_]snapshot|hard[-_]cut[-_](?:rename|delivery)|"
+    r"switchback[ \t]*(?:/|（|\()[ \t]*switchback\b|\.superpowers/(?:sdd|artifacts)/",
+    re.I,
+)
 
-grep_status=0
-set +e
-git -C "$root" grep -l -I -i -E "$legacy_one|$legacy_two" -- .
-grep_status=$?
-set -e
-case "$grep_status" in
-  0)
-    printf '%s\n' 'publication blocked: legacy product identity found' >&2
-    failed=1
-    ;;
-  1) ;;
-  *)
-    printf 'publication blocked: git grep failed (exit %s)\n' "$grep_status" >&2
-    failed=1
-    ;;
-esac
 
-grep_status=0
-set +e
-git -C "$root" grep -l -I -F "$private_email" -- .
-grep_status=$?
-set -e
-case "$grep_status" in
-  0)
-    printf '%s\n' 'publication blocked: private author email found' >&2
-    failed=1
-    ;;
-  1) ;;
-  *)
-    printf 'publication blocked: git grep failed (exit %s)\n' "$grep_status" >&2
-    failed=1
-    ;;
-esac
+class Blocked(Exception):
+    pass
 
-grep_status=0
-set +e
-git -C "$root" grep -l -I -F "$personal_path" -- .
-grep_status=$?
-set -e
-case "$grep_status" in
-  0)
-    printf '%s\n' 'publication blocked: machine-specific personal path found' >&2
-    failed=1
-    ;;
-  1) ;;
-  *)
-    printf 'publication blocked: git grep failed (exit %s)\n' "$grep_status" >&2
-    failed=1
-    ;;
-esac
 
-tracked_files=$(mktemp)
-trap 'rm -f "$tracked_files"' EXIT
-if ! git -C "$root" ls-files -z >"$tracked_files"; then
-  printf '%s\n' 'publication blocked: tracked-file enumeration failed' >&2
-  exit 1
-fi
+def signature(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:24]
 
-while IFS= read -r -d '' file; do
-  case "$file" in
-    .env|.env.*|*/.env|*/.env.*|*.pem|*.key|*.p12)
-      case "$file" in
-        .env.example|*/.env.example) ;;
-        *)
-          printf 'publication blocked: tracked environment or key file: %s\n' "$file" >&2
-          failed=1
-          ;;
-      esac
-      ;;
-  esac
 
-  if test -f "$root/$file"; then
-    size=$(wc -c < "$root/$file" | tr -d '[:space:]')
-    if test "$size" -gt 1048576; then
-      printf 'publication blocked: tracked file exceeds 1 MiB: %s (%s bytes)\n' "$file" "$size" >&2
-      failed=1
-    fi
-  fi
-done < "$tracked_files"
+@lru_cache(maxsize=65536)
+def blocked_word(word):
+    lengths = (3,) if not word.isascii() else (5, 6, 10)
+    return any(signature(word[i:i+n]) in WORD_IDS
+               for n in lengths for i in range(len(word) - n + 1))
 
-if ! (cd "$root" && ./scripts/check-secrets); then
-  printf '%s\n' 'publication blocked: repository secret scan failed' >&2
-  failed=1
-fi
 
-if test "$failed" -ne 0; then
-  exit 1
-fi
+def inspect_text(raw, secret):
+    if secret.search(raw):
+        raise Blocked("possible credential")
+    text = JOIN.sub("", raw.decode("utf-8", "replace"))
+    if HOME.search(text):
+        raise Blocked("machine-specific personal path")
+    if EMAIL.search(text):
+        raise Blocked("personal email")
+    if RETIRED.search(text):
+        raise Blocked("retired publication material")
+    for match in re.finditer(r"[a-z]{5,}|[\u3400-\u9fff]{3,}", text.lower()):
+        if blocked_word(match.group()):
+            raise Blocked("retired identity")
+    for match in re.finditer(r"(?<![a-f0-9])[a-f0-9]{7,40}(?![a-f0-9])", text, re.I):
+        if signature(match.group()[:7].lower()) in COMMIT_IDS:
+            raise Blocked("retired commit reference")
 
-printf '%s\n' 'publication audit passed'
+
+def git(*args, error="Git read failed"):
+    result = subprocess.run(["git", "--no-replace-objects", *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise Blocked(error)
+    return result.stdout
+
+
+def records(data):
+    if not data:
+        return []
+    if not data.endswith(b"\0"):
+        raise Blocked("truncated Git listing")
+    return data[:-1].split(b"\0")
+
+
+def check_path(name, secret):
+    inspect_text(name, secret)
+    path = Path(os.fsdecode(name))
+    if path.is_absolute() or ".." in path.parts:
+        raise Blocked("unsafe tracked path")
+    leaf = path.name.lower()
+    env_file = leaf == ".env" or (leaf.startswith(".env.") and leaf != ".env.example")
+    if env_file or leaf.endswith((".key", ".pem", ".p12")):
+        raise Blocked("tracked environment or key file")
+    return path
+
+
+def check_worktree(secret):
+    blobs = set()
+    listing = git("ls-files", "--stage", "-z", error="tracked-file enumeration failed")
+    for record in records(listing):
+        header, name = record.split(b"\t", 1)
+        mode, oid, stage = header.split()
+        if stage != b"0" or mode == b"160000":
+            raise Blocked("unmerged path or submodule")
+        path = check_path(name, secret)
+        blobs.add(oid)
+        if path.parent.resolve() != path.absolute().parent:
+            raise Blocked("symlink in parent directory")
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue  # Still inspect the staged object below.
+        if info.st_size > LIMIT:
+            raise Blocked("tracked file exceeds 1 MiB")
+        if stat.S_ISLNK(info.st_mode):
+            content = os.readlink(name)
+        elif stat.S_ISREG(info.st_mode):
+            content = path.read_bytes()
+        else:
+            raise Blocked("unsupported file type")
+        # Use the batch reader for identical content and always scan the index.
+        if hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest().encode() != oid:
+            inspect_text(content, secret)
+    return blobs
+
+
+def incoming(base, secret):
+    if not re.fullmatch("[a-f0-9]{40}", base) or git("rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise Blocked("expected a full base commit and complete history")
+    git("merge-base", "--is-ancestor", base, "HEAD", error="base is not an ancestor of HEAD")
+    span = base + "..HEAD"
+    for entry in records(git("log", "-z", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B", span)):
+        commit, message = entry.split(b"\n", 1)
+        try:
+            inspect_text(message, secret)
+        except Blocked as exc:
+            raise Blocked(f"{exc} in commit {commit[:12].decode('ascii')}") from exc
+    # Inspect every post-image, even when another commit later deletes it or
+    # reuses an existing blob with a different name. Include both merge parents.
+    changes = records(git("log", "--root", "-m", "--format=", "--raw", "--no-abbrev",
+                          "--no-renames", "--diff-filter=AMT", "-z", span))
+    if len(changes) % 2:
+        raise Blocked("incomplete commit diff")
+    blobs = set()
+    for header, name in zip(changes[::2], changes[1::2]):
+        _, mode, _, oid, _ = header.split()
+        if mode == b"160000":
+            raise Blocked("submodule")
+        check_path(name, secret)
+        blobs.add(oid)
+    return blobs
+
+
+def check_blobs(blobs, secret):
+    with subprocess.Popen(["git", "--no-replace-objects", "cat-file", "--batch"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        for oid in sorted(blobs):
+            proc.stdin.write(oid + b"\n")
+            proc.stdin.flush()
+            parts = proc.stdout.readline().split()
+            if len(parts) != 3 or parts[:2] != [oid, b"blob"]:
+                raise Blocked("missing Git blob")
+            size = int(parts[2])
+            if size > LIMIT:
+                raise Blocked("tracked file exceeds 1 MiB")
+            content = proc.stdout.read(size)
+            if len(content) != size or proc.stdout.read(1) != b"\n":
+                raise Blocked("truncated Git blob")
+            try:
+                inspect_text(content, secret)
+            except Blocked as exc:
+                raise Blocked(f"{exc} in blob {oid[:12].decode('ascii')}") from exc
+        proc.stdin.close()
+        if proc.wait():
+            raise Blocked("Git object scan failed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", default=".")
+    parser.add_argument("--since", metavar="BASE_COMMIT")
+    args = parser.parse_args()
+    os.chdir(args.root)
+    root = git("rev-parse", "--show-toplevel", error="not a Git worktree").rstrip(b"\n")
+    if Path(os.fsdecode(root)) != Path.cwd():
+        raise Blocked("expected Git root")
+    scanner = "./scripts/check-secrets"
+    secret = re.compile(subprocess.check_output([scanner, "--pattern"]).strip())
+    if args.since is None:
+        check_blobs(check_worktree(secret), secret)
+        if subprocess.run([scanner], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            raise Blocked("repository secret scan failed")
+    else:
+        check_blobs(incoming(args.since, secret), secret)
+    print("publication audit passed")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Blocked as exc:
+        sys.exit(f"publication blocked: {exc}")
+    except (OSError, ValueError, subprocess.SubprocessError, re.error):
+        sys.exit("publication blocked: unable to read all inputs")

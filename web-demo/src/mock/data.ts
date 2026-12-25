@@ -9,11 +9,13 @@ import type {
   Workspace,
 } from '@/types/switchback';
 
+export const currentUser = '演示用户';
+
 export const workspaces: Workspace[] = [
   {
     id: 'ws-payments',
     name: 'payments-service',
-    repos: ['git@github.local:pay/payments-service.git @ 4f2c9a1'],
+    repos: ['https://git.example.invalid/pay/payments-service.git @ 4f2c9a1'],
     description: '支付中台核心服务：收单、清结算、对账。Go + PostgreSQL + RocketMQ。',
     truthCount: 18,
     artifactCount: 42,
@@ -23,8 +25,8 @@ export const workspaces: Workspace[] = [
   {
     id: 'ws-switchback',
     name: 'switchback',
-    repos: ['git@github.local:switchback/switchback.git @ 3ba6b50'],
-    description: 'Switchback / Switchback 平台本体仓库，DDD monorepo。',
+    repos: ['https://github.com/abietic/switchback.git @ cf6571a'],
+    description: 'Switchback 平台本体仓库，DDD monorepo。',
     truthCount: 31,
     artifactCount: 57,
     activeWorkers: 1,
@@ -33,7 +35,7 @@ export const workspaces: Workspace[] = [
   {
     id: 'ws-reco',
     name: 'reco-pipeline',
-    repos: ['git@github.local:algo/reco-pipeline.git @ d817e2c'],
+    repos: ['https://git.example.invalid/algo/reco-pipeline.git @ d817e2c'],
     description: '推荐算法离线/在线链路，Spark + FeatureStore。',
     truthCount: 9,
     artifactCount: 15,
@@ -51,7 +53,7 @@ export const tasks: TaskItem[] = [
     workspaceId: 'ws-payments',
     workspaceName: 'payments-service',
     workerSessionId: 'wks-a17f',
-    initiator: '于海川',
+    initiator: currentUser,
     revision: 6,
     createdAt: '2026-07-27 09:58',
     updatedAt: '2026-07-27 10:43',
@@ -65,7 +67,7 @@ export const tasks: TaskItem[] = [
     workspaceId: 'ws-switchback',
     workspaceName: 'switchback',
     workerSessionId: 'wks-b208',
-    initiator: '于海川',
+    initiator: currentUser,
     revision: 11,
     createdAt: '2026-07-26 15:20',
     updatedAt: '2026-07-27 08:31',
@@ -109,7 +111,7 @@ export const tasks: TaskItem[] = [
     acceptanceMode: 'manual',
     workspaceId: 'ws-switchback',
     workspaceName: 'switchback',
-    initiator: '于海川',
+    initiator: currentUser,
     revision: 1,
     createdAt: '2026-07-27 10:38',
     updatedAt: '2026-07-27 10:38',
@@ -432,7 +434,7 @@ export const workerSessions: WorkerSession[] = [
 
 export const memoryTruths: MemoryTruth[] = [
   { id: 'truth-101', scope: 'workspace', title: 'payments 幂等约定', statement: '支付域所有外部回调必须以 notify_id 作为幂等键，写入路径必须经过 retry_claim；禁止依赖驱动 RowsAffected 语义。', status: 'in_review', confidence: 0.86, version: 3, source: 'Worker wks-a17f · run-0082', evidenceRefs: ['trace#312', 'art-patch-idem'], projectedToViking: false, updatedAt: '2026-07-27 10:50' },
-  { id: 'truth-098', scope: 'user', title: '交付偏好：report 先行', statement: '于海川偏好先交付 report 再决定是否进入 patch 阶段；patch 任务默认 manual acceptance。', status: 'active', confidence: 0.93, version: 5, source: 'Assistant 对话 ×7', evidenceRefs: ['conv#88f1', 'conv#91ab'], projectedToViking: true, updatedAt: '2026-07-26 19:22' },
+  { id: 'truth-098', scope: 'user', title: '交付偏好：report 先行', statement: '用户偏好先交付 report 再决定是否进入 patch 阶段；patch 任务默认 manual acceptance。', status: 'active', confidence: 0.93, version: 5, source: 'Assistant 对话 ×7', evidenceRefs: ['conv#88f1', 'conv#91ab'], projectedToViking: true, updatedAt: '2026-07-26 19:22' },
   { id: 'truth-094', scope: 'workspace', title: 'switchback 迁移纪律', statement: 'migrations/ 只增不改；回滚通过新迁移完成。合并前必须通过 internal/architecture/migration_schema_test。', status: 'active', confidence: 0.97, version: 8, source: '人工录入 · 架构组', evidenceRefs: ['AGENTS.md'], projectedToViking: true, updatedAt: '2026-07-25 11:00' },
   { id: 'truth-090', scope: 'tenant', title: '模型路由基线', statement: 'Assistant 轻量推理走 k2-thinking；Worker Coding 走 k2.5-code；成本异常时降级到 k2 并告警。', status: 'active', confidence: 0.9, version: 2, source: 'LLMProxy 策略', evidenceRefs: ['llmproxy#policy-14'], projectedToViking: true, updatedAt: '2026-07-24 09:40' },
   { id: 'truth-087', scope: 'workspace', title: '对账批次内存画像', statement: '清结算批次峰值常驻内存约 3.2 GiB，接近 local_standard_v1 上限；大促前需要评估拆分批次。', status: 'candidate', confidence: 0.71, version: 1, source: 'Worker wks-e5f0 · OOM incident', evidenceRefs: ['trace#incident-6c19'], projectedToViking: false, updatedAt: '2026-07-25 10:05' },
@@ -464,5 +466,3 @@ export const seedEvents: EventLogItem[] = [
   { id: 'ev-7', ts: '09:57:50', module: 'Assistant', kind: 'readiness.ready', message: 'TaskReadinessAssessment 通过，无 blocking_unknown', level: 'info' },
   { id: 'ev-8', ts: '08:31:11', module: 'Delivery', kind: 'card.updated', message: '飞书结果卡片已更新：task-2b7c delivered', level: 'info' },
 ];
-
-export const currentUser = '于海川';

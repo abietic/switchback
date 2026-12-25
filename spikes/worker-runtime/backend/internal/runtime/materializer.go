@@ -236,7 +236,7 @@ func initializeFixtureGit(ctx context.Context, workingCopy string) error {
 	commands := [][]string{
 		{"init", "-b", "main"},
 		{"config", "user.name", "Switchback Spike"},
-		{"config", "user.email", "spike@switchback.local"},
+		{"config", "user.email", "spike@example.invalid"},
 		{"add", "-A"},
 		{"commit", "-m", "fixture: baseline"},
 	}

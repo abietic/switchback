@@ -102,19 +102,74 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(config, "EXISTING=unchanged\n")
         self.assertFalse(self.kimi.exists())
 
-    def test_explicit_and_preferred_paths_still_win(self):
-        preferred = self.root / "spikes/worker-runtime/.spike-data/variants/deepseek-openai/env/upstream-model.key"
-        preferred.parent.mkdir(parents=True)
-        preferred.write_bytes(MARKER)
+    def test_explicit_paths_win_without_adopting_other_files(self):
         for path in (self.kimi, self.deepseek):
             path.write_bytes(MARKER)
-        self.env.write_text(f"{KIMI}=/operator/selected.key\n")
+        self.env.write_text(f"{KIMI}=/operator/kimi.key\n{DEEPSEEK}=/operator/deepseek.key\n")
         config = self.bootstrap()
-        self.assertIn(f"{KIMI}=/operator/selected.key\n", config)
-        self.assertIn(f"{DEEPSEEK}={preferred}\n", config)
+        self.assertIn(f"{KIMI}=/operator/kimi.key\n", config)
+        self.assertIn(f"{DEEPSEEK}=/operator/deepseek.key\n", config)
         self.assertEqual(self.bootstrap(), config)
-        for path in (self.kimi, self.deepseek, preferred):
+        for path in (self.kimi, self.deepseek):
             self.assertEqual(path.read_bytes(), MARKER)
+
+    def test_real_provider_requires_explicit_keys_before_docker(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        driver = Path(shutil.copy(REPO / "scripts/run-real-provider-acceptance", scripts))
+        fixture = self.root / "test/fixtures/m1/real-provider/fixture.txt"
+        fixture.parent.mkdir(parents=True)
+        fixture.write_text("test")
+        for path in (self.kimi, self.deepseek):
+            path.write_bytes(MARKER)
+            path.chmod(0o600)
+        for mode, keys, missing in (
+            ("success", {}, KIMI),
+            ("success", {KIMI: self.kimi}, DEEPSEEK),
+            ("recovery", {}, DEEPSEEK),
+            ("success", {KIMI: self.kimi, DEEPSEEK: self.deepseek}, None),
+            ("recovery", {DEEPSEEK: self.deepseek}, None),
+            ("invalid-credential", {}, None),
+        ):
+            with self.subTest(mode=mode, keys=list(keys)):
+                called = self.root / "docker-ran"
+                called.unlink(missing_ok=True)
+                env = dict(keys, SWITCHBACK_REAL_PROVIDER_MODE=mode,
+                           PATH=str(self.root) + os.pathsep + os.defpath)
+                run = subprocess.run([driver], cwd=self.root, capture_output=True, env=env, timeout=10)
+                self.assertNotIn(MARKER.strip(), run.stderr + run.stdout)
+                if missing:
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn(missing.encode(), run.stderr)
+                    self.assertFalse(called.exists())
+                else:
+                    self.assertEqual(run.returncode, 42, run.stderr)  # Stop at the Docker stub.
+                    self.assertTrue(called.exists())
+
+    def test_recovery_rejects_missing_key_before_starting_database(self):
+        script = Path(shutil.copy(REPO / "scripts/run-runtime-recovery-acceptance", self.root))
+        run = subprocess.run([script], cwd=self.root, capture_output=True, timeout=10,
+                             env={"PATH": str(self.root) + os.pathsep + os.defpath})
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn(DEEPSEEK.encode(), run.stderr)
+        self.assertFalse((self.root / "docker-ran").exists())
+        self.assertFalse((self.root / "runtime-data").exists())
+
+    def test_provider_rejects_invalid_key_files_without_echoing_paths(self):
+        script = Path(shutil.copy(REPO / "scripts/run-real-provider-acceptance", self.root))
+        self.kimi.touch(mode=0o600)
+        self.deepseek.write_bytes(MARKER)
+        self.deepseek.chmod(0o644)
+        for path in (self.kimi, self.deepseek, self.root / "missing.key", "relative.key"):
+            with self.subTest(filename=Path(path).name):
+                env = {DEEPSEEK: str(path), "SWITCHBACK_REAL_PROVIDER_MODE": "recovery",
+                       "PATH": str(self.root) + os.pathsep + os.defpath}
+                run = subprocess.run([script], cwd=self.root, env=env, capture_output=True, timeout=10)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(DEEPSEEK.encode(), run.stderr)
+                self.assertNotIn(str(path).encode(), run.stderr + run.stdout)
+                self.assertNotIn(MARKER.strip(), run.stderr + run.stdout)
+                self.assertFalse((self.root / "docker-ran").exists())
 
     def test_explicit_last_line_without_newline_survives_appends(self):
         self.kimi.write_bytes(MARKER)

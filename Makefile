@@ -2,7 +2,7 @@ GO ?= go
 OPENSPEC ?= npx --yes @fission-ai/openspec@1.6.0
 CODEGRAPH ?= codegraph
 
-.PHONY: build run test unit integration race fmt fmt-check vet migration-check generated-protocol-check worker-image-check secret-scan publication-check python-check openspec-check verify codegraph-init codegraph-status codegraph-smoke real-provider-acceptance m2-real-provider-acceptance runtime-recovery-acceptance failure-acceptance local-env local-config local-up local-down clean
+.PHONY: build run test unit integration race fmt fmt-check vet migration-check generated-protocol-check worker-image-check secret-scan publication-check publication-check-history python-check openspec-check verify codegraph-init codegraph-status codegraph-smoke real-provider-acceptance m2-real-provider-acceptance runtime-recovery-acceptance failure-acceptance local-env local-config local-up local-down clean
 
 build:
 	$(GO) build -o bin/switchback-backend ./cmd/switchback-backend
@@ -47,6 +47,10 @@ publication-check:
 	./scripts/check-publication-ready
 	./scripts/test-publication-ready
 	./scripts/test-secrets
+
+publication-check-history:
+	./scripts/check-publication-ready --since "$$PUBLICATION_BASE"
+	$(GO) test -count=1 -run '^TestPublicBuildBaseline$$' ./test/acceptance/observabilitybuild
 
 python-check:
 	./scripts/test-python-suites

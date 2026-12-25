@@ -5,8 +5,6 @@ root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 env_file="$root/deploy/local/.env"
 data_root="$root/.switchback/local"
 provider_root="$data_root/provider"
-kimi_key="$root/spikes/worker-runtime/.spike-data/final-kimi/env/upstream-model.key"
-deepseek_key="$root/spikes/worker-runtime/.spike-data/variants/deepseek-openai/env/upstream-model.key"
 command -v openssl >/dev/null 2>&1 || { printf '%s\n' "openssl is required" >&2; exit 1; }
 mkdir -p "$data_root" "$provider_root"
 umask 077
@@ -46,33 +44,29 @@ ensure_value() {
 configure_key() {
   phase=$1
   name=$2
-  preferred=$3
-  fallback=$4
+  fallback=$3
   if grep -q "^${name}=" "$env_file"; then
     return 0
   fi
 
-  if [ ! -f "$preferred" ]; then
-    if [ -e "$fallback" ] || [ -L "$fallback" ]; then
-      if [ -L "$fallback" ] || [ ! -f "$fallback" ] || [ -s "$fallback" ]; then
-        printf 'Review %s before use. Set %s explicitly in deploy/local/.env.\n' "$fallback" "$name" >&2
-        return 1
-      fi
-    elif [ "$phase" = write ]; then
-      # Do not truncate a file created between the existence check and open.
-      (set -C; : > "$fallback")
+  if [ -e "$fallback" ] || [ -L "$fallback" ]; then
+    if [ -L "$fallback" ] || [ ! -f "$fallback" ] || [ -s "$fallback" ]; then
+      printf 'Review %s before use. Set %s explicitly in deploy/local/.env.\n' "$fallback" "$name" >&2
+      return 1
     fi
-    preferred=$fallback
+  elif [ "$phase" = write ]; then
+    # Do not truncate a file created between the existence check and open.
+    (set -C; : > "$fallback")
   fi
 
   if [ "$phase" = write ]; then
-    append_setting "$name" "$preferred"
+    append_setting "$name" "$fallback"
   fi
 }
 
 configure_keys() {
-  configure_key "$1" SWITCHBACK_KIMI_KEY_FILE "$kimi_key" "$provider_root/kimi.key"
-  configure_key "$1" SWITCHBACK_DEEPSEEK_KEY_FILE "$deepseek_key" "$provider_root/deepseek.key"
+  configure_key "$1" SWITCHBACK_KIMI_KEY_FILE "$provider_root/kimi.key"
+  configure_key "$1" SWITCHBACK_DEEPSEEK_KEY_FILE "$provider_root/deepseek.key"
 }
 
 # Validate both choices before appending settings, then check again at use.

@@ -2,7 +2,7 @@
 
 ## Context
 
-This implements slice 2 of the approved September 5 design. PostgreSQL and Trace JSONL/ObjectStore remain authoritative; durable Langfuse projection was closed at `f0f73c0`. Existing Backend readiness and execution must not depend on any telemetry backend.
+This implements slice 2 of the approved September 5 design. PostgreSQL and Trace JSONL/ObjectStore remain authoritative. The [durable projection](../durable-observability-projection/design.md) exports observations to Langfuse. Existing Backend readiness and execution must not depend on any telemetry backend.
 
 ## Goals / Non-Goals
 

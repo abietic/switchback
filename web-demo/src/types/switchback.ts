@@ -1,4 +1,4 @@
-// Switchback / Switchback 领域模型（Demo 版，与 REQUIREMTENTS.md / docs/contracts 对齐）
+// Switchback 领域模型（Demo 版，与 REQUIREMTENTS.md / docs/contracts 对齐）
 
 export type TaskStatus =
   | 'queued'

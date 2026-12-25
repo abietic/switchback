@@ -26,8 +26,8 @@
 
 ## 查找历史问题
 
-- [11 月运行复盘](2026-11-02-runtime-progress.md)、[交付与 CI 记录](repository-delivery-2026-11-05.md)、[当时的发布清单](runtime-checklist.md)与[问题表](runtime-issues.tsv)保留 G0–G7 和 RUN-001 至 RUN-053 的上下文。编号数量不代表实跑次数。
-- [7 月阶段验收](status-2026-07-27-switchback-phase-acceptance.md)与[生产 Web 核验](status-2026-07-28-production-web-core-experience.md)记录早期环境和当时的缺口。
+- [7 月的工作台和模型调用](early-acceptance.md#7-月的工作台和模型调用)记录了真实模型返回 400、修复后通过和后续未重测的场景。
+- [11 月的运行时容量与首启](early-acceptance.md#11-月的运行时容量与首启)区分了 G0 至 G7 各阶段的结果。按 RUN-001 至 RUN-053 查[问题表](runtime-issues.tsv)。
 - 按主题查[设计与实施历史](../history/README.md)。当前验证方法见[贡献指南](../contributing/verification.md)。
 
-原始运行回执、账号与现场审计保留在私有侧。引用这些记录不会授予部署、模型调用、故障注入或改动旧 Task 的权限。
+复核旧结果不会授予部署、模型调用、故障注入或改动旧 Task 的权限。

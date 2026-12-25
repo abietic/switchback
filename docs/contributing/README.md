@@ -7,7 +7,7 @@
 | 行为、状态机或边界 | [沿一次交付定位](../agent-navigation.md#沿一次交付定位) | [按改动选择反例](scenarios.md) · [跑相关测试](verification.md) |
 | 新能力或跨模块协议 | 下方的设计与兼容流程 | 对应的 schema、序列化测试、迁移与旧数据回读 |
 | 运行手册、示例、项目技能 | [页面归属](documentation.md)与[技能选择](../tooling/project-skills.md) | `make docs-check`，再试走改动的路径 |
-| 发布与部署 | [公开 CI](../ci-public-snapshot.md)和[部署条件](../guides/README.md) | 在目标版本上分别核对构建、运行和[验收结果](../status/README.md) |
+| 发布与部署 | [公开 CI](../ci.md)和[部署条件](../guides/README.md) | 在目标版本上分别核对构建、运行和[验收结果](../status/README.md) |
 
 ## 设计与兼容
 

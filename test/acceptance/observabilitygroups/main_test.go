@@ -68,7 +68,7 @@ func approvedGroupsBinary(t *testing.T, base, entries string) string {
 		}
 		write(t, dir, name, string(raw))
 	}
-	write(t, dir, "registered_additions.go", fmt.Sprintf("package main\ntype registeredAddition struct { ID string; SHA256 string; Groups []string }\nconst registeredBaseline = %q\nvar registeredAdditions = []registeredAddition{%s}\n", base, entries))
+	write(t, dir, "registered_additions.go", fmt.Sprintf("package main\ntype registeredAddition struct { ID string; SHA256 string; Groups []string }\nvar additionsByBaseline = map[string][]registeredAddition{%q: {%s}}\n", base, entries))
 	binary := filepath.Join(dir, "groups")
 	runOK(t, dir, "go", "build", "-p=1", "-o", binary, ".")
 	return binary

@@ -325,9 +325,11 @@ make verify
 make failure-acceptance
 ```
 
-真实供应商回归使用：
+真实供应商回归会消耗模型额度。批准本轮调用后，分别指定两个非空、权限为 `0600` 的凭据文件绝对路径。命令从当前 shell 读取这两个变量。
 
 ```bash
+SWITCHBACK_KIMI_KEY_FILE="${SWITCHBACK_KIMI_KEY_FILE:?set the approved key file path}" \
+SWITCHBACK_DEEPSEEK_KEY_FILE="${SWITCHBACK_DEEPSEEK_KEY_FILE:?set the approved key file path}" \
 make real-provider-acceptance
 ```
 

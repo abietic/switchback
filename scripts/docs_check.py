@@ -25,7 +25,7 @@ GUIDES = (
     "docs/guides/", "docs/runbooks/", "docs/operations/", "docs/contributing/",
     "docs/tooling/", ".agents/skills/",
 )
-ROOT_GUIDES = {"README.md", "AGENTS.md", "docs/agent-navigation.md", "docs/ci-public-snapshot.md"}
+ROOT_GUIDES = {"README.md", "AGENTS.md", "docs/agent-navigation.md", "docs/ci.md"}
 
 
 def slug(title):

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "provenance": "commit-mode normalized AST and ordinary groups; strict preservation and five compilation groups verified; public CI contract exact policy delta sha256=e1d3c2d10733a74b958c39dc9acac27cb6239d7166ce02a657e24dd9a3b36fd4; retained501 replaced1; independent technical approval",
+  "provenance": "Normalized AST and build groups. CI workflow tests check the event commit range and full checkout.",
   "packages": [
     "internal/architecture",
     "internal/localproduct",
@@ -18,6 +18,14 @@
     {
       "id": "internal/architecture/TestAssistantLiteLLMImagePinsTheProxyAndKeepsProviderCredentialFileScoped",
       "sha256": "1ff6be3b96e2653590c2dbb3b34331953da96cd4d13b709bf5da9981ac09daee"
+    },
+    {
+      "id": "internal/architecture/TestCIContract",
+      "sha256": "c8e829d48790660d5d9445fe99ee78a4ecb793105987f47e58fe9fbd79dd01ce"
+    },
+    {
+      "id": "internal/architecture/TestCIRequiredRejectsIncompleteOrUnsuccessfulResults",
+      "sha256": "e3f1fb3baf794322bb91573946dfeb08444d14616321469760b21b7f9841fa89"
     },
     {
       "id": "internal/architecture/TestInitialPersistenceMigrationEnforcesCoreCardinality",
@@ -176,14 +184,6 @@
       "sha256": "10efb5d6c3a1bc1335ee30feb49ff81b9843f47ef455591f55a73e1955673f93"
     },
     {
-      "id": "internal/architecture/TestPrivateCIContract",
-      "sha256": "5d174210178e8f1b610d46569e07bbcbed001a2aedbcb896f33e58a5d611e94b"
-    },
-    {
-      "id": "internal/architecture/TestPrivateCIRequiredRejectsIncompleteOrUnsuccessfulResults",
-      "sha256": "594e31f431ed93d56b850700c22240825a416811c1367e717bb36a8d5450c3c9"
-    },
-    {
       "id": "internal/architecture/TestProductionPackageBoundaries",
       "sha256": "27ac8a0ec1fde979cf9777b8e50cb248ce31fac8a64fa6d5158a12e69cd83ee6"
     },
@@ -268,8 +268,8 @@
       "sha256": "ea4afb4069cce9a5749d6eaf79e20fdd7ebb429b2be9543255ab848010262ebe"
     },
     {
-      "id": "internal/architecture/loadPrivateCI",
-      "sha256": "aa42c0708478239cb13c09ad9abb26b339d787384f64e659b16c3b94a36e5fe9"
+      "id": "internal/architecture/loadCIWorkflow",
+      "sha256": "a8fa75af16e8e96641e67e75fdf8f37cd7d6ade084838595a0f26dafa53e0a0b"
     },
     {
       "id": "internal/architecture/monitoringAlertState",
@@ -2131,6 +2131,8 @@
         "internal/architecture/TestAssistantLiteLLMFailClosedValidationRejectsWrongWiringAndDuplicatePolicy",
         "internal/architecture/TestAssistantLiteLLMFailsClosedInsteadOfDroppingStructuredOutput",
         "internal/architecture/TestAssistantLiteLLMImagePinsTheProxyAndKeepsProviderCredentialFileScoped",
+        "internal/architecture/TestCIContract",
+        "internal/architecture/TestCIRequiredRejectsIncompleteOrUnsuccessfulResults",
         "internal/architecture/TestInitialPersistenceMigrationEnforcesCoreCardinality",
         "internal/architecture/TestInitialPersistenceMigrationOwnsRequiredTables",
         "internal/architecture/TestIntegrationEventV2Migration022LocksThenPreflightsBeforeDDL",
@@ -2165,8 +2167,6 @@
         "internal/architecture/TestMonitoringRejectsDefinitionDrift",
         "internal/architecture/TestMonitoringRejectsMalformedFrames",
         "internal/architecture/TestObservationFragmentsMigration024IsAdditiveAndRetainsEvidence",
-        "internal/architecture/TestPrivateCIContract",
-        "internal/architecture/TestPrivateCIRequiredRejectsIncompleteOrUnsuccessfulResults",
         "internal/architecture/TestProductionPackageBoundaries",
         "internal/architecture/TestProjectionCommandReceiptMigration021RemainsImmutable",
         "internal/architecture/TestRuntimeControlFenceSnapshotMigrationOwnsImmutableFenceProof",
@@ -2377,6 +2377,8 @@
         "internal/architecture/TestAssistantLiteLLMFailClosedValidationRejectsWrongWiringAndDuplicatePolicy",
         "internal/architecture/TestAssistantLiteLLMFailsClosedInsteadOfDroppingStructuredOutput",
         "internal/architecture/TestAssistantLiteLLMImagePinsTheProxyAndKeepsProviderCredentialFileScoped",
+        "internal/architecture/TestCIContract",
+        "internal/architecture/TestCIRequiredRejectsIncompleteOrUnsuccessfulResults",
         "internal/architecture/TestInitialPersistenceMigrationEnforcesCoreCardinality",
         "internal/architecture/TestInitialPersistenceMigrationOwnsRequiredTables",
         "internal/architecture/TestIntegrationEventV2Migration022LocksThenPreflightsBeforeDDL",
@@ -2411,8 +2413,6 @@
         "internal/architecture/TestMonitoringRejectsDefinitionDrift",
         "internal/architecture/TestMonitoringRejectsMalformedFrames",
         "internal/architecture/TestObservationFragmentsMigration024IsAdditiveAndRetainsEvidence",
-        "internal/architecture/TestPrivateCIContract",
-        "internal/architecture/TestPrivateCIRequiredRejectsIncompleteOrUnsuccessfulResults",
         "internal/architecture/TestProductionPackageBoundaries",
         "internal/architecture/TestProjectionCommandReceiptMigration021RemainsImmutable",
         "internal/architecture/TestRuntimeControlFenceSnapshotMigrationOwnsImmutableFenceProof",

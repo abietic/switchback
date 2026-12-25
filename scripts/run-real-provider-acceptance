@@ -2,8 +2,8 @@
 set -eu
 
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-kimi_key=${SWITCHBACK_KIMI_KEY_FILE:-$root_dir/spikes/worker-runtime/.spike-data/final-kimi/env/upstream-model.key}
-deepseek_key=${SWITCHBACK_DEEPSEEK_KEY_FILE:-$root_dir/spikes/worker-runtime/.spike-data/variants/deepseek-openai/env/upstream-model.key}
+kimi_key=${SWITCHBACK_KIMI_KEY_FILE:-}
+deepseek_key=${SWITCHBACK_DEEPSEEK_KEY_FILE:-}
 data_root=${SWITCHBACK_REAL_PROVIDER_DATA_ROOT:-$root_dir/runtime-data/real-provider/run-$(date -u +%Y%m%dT%H%M%SZ)}
 network=${SWITCHBACK_REAL_PROVIDER_NETWORK:-switchback-m1-worker-control}
 mode=${SWITCHBACK_REAL_PROVIDER_MODE:-success}
@@ -14,16 +14,23 @@ esac
 container_name=switchback-real-provider-acceptance-${mode}
 
 verify_credential() {
-  credential=$1
-  test -f "$credential" || { printf 'missing provider credential file: %s\n' "$credential" >&2; exit 1; }
-  credential_mode=$(stat -f '%Lp' "$credential" 2>/dev/null || stat -c '%a' "$credential")
-  test "$credential_mode" = 600 || { printf 'provider credential file must use mode 0600: %s\n' "$credential" >&2; exit 1; }
+  credential=$2
+  case "$credential" in
+    /*) ;;
+    *) printf 'Set %s to an absolute credential file path.\n' "$1" >&2; exit 1 ;;
+  esac
+  if ! test -f "$credential" || ! test -s "$credential" || ! test -r "$credential"; then
+    printf '%s must name a readable, nonempty file.\n' "$1" >&2
+    exit 1
+  fi
+  credential_mode=$(stat -c '%a' "$credential" 2>/dev/null || stat -f '%Lp' "$credential")
+  test "$credential_mode" = 600 || { printf '%s must use mode 0600.\n' "$1" >&2; exit 1; }
 }
 if test "$mode" = success; then
-  verify_credential "$kimi_key"
-  verify_credential "$deepseek_key"
+  verify_credential SWITCHBACK_KIMI_KEY_FILE "$kimi_key"
+  verify_credential SWITCHBACK_DEEPSEEK_KEY_FILE "$deepseek_key"
 elif test "$mode" = recovery; then
-  verify_credential "$deepseek_key"
+  verify_credential SWITCHBACK_DEEPSEEK_KEY_FILE "$deepseek_key"
 fi
 
 mkdir -p "$data_root"

@@ -134,7 +134,7 @@ const a17fScript: ScriptStep[] = [
         ...s,
         parts: s.parts.map((p) =>
           p.toolInput?.startsWith('go test') && p.toolState === 'running'
-            ? { ...p, toolState: 'done' as const, toolOutput: 'ok  github.local/pay/internal/settlement/retry  1.812s\nPASS: TestClaim_ConcurrentDuplicateNotify（-race 通过）' }
+            ? { ...p, toolState: 'done' as const, toolOutput: 'ok  git.example.invalid/pay/internal/settlement/retry  1.812s\nPASS: TestClaim_ConcurrentDuplicateNotify（-race 通过）' }
             : p,
         ),
       }));

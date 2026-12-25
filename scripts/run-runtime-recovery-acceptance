@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+: "${SWITCHBACK_DEEPSEEK_KEY_FILE:?set the approved credential file before recovery acceptance}"
+
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 data_root=${SWITCHBACK_RUNTIME_RECOVERY_ACCEPTANCE_DATA_ROOT:-"$root_dir/runtime-data/runtime-recovery/run-$(date -u +%Y%m%dT%H%M%SZ)"}
 summary=$data_root/runtime-recovery-acceptance.json
