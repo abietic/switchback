@@ -1,6 +1,8 @@
-# Switchback / Switchback Domain Context
+# Switchback 领域词汇表
 
-本文是项目级领域词汇表，用于统一需求交互、OpenSpec、DDD 设计和后续代码命名。它只定义领域语言，不描述具体实现细节。
+[产品](#core-product-terms) · [对话](#interaction-terms) · [Task 与 Worker](#task-and-worker-terms) · [能力](#capability-terms) · [知识](#knowledge-terms) · [事件与模型](#event-and-model-terms)
+
+这里统一需求与设计用语。查线上字段时对照[版本化定义](internal/contracts/v1/)和[实际处理入口](docs/agent-navigation.md)。
 
 ## Core Product Terms
 

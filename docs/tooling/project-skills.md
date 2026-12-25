@@ -6,7 +6,9 @@
 | 把现有内容改成可照做的步骤 | [`human-agent-docs`](../../.agents/skills/human-agent-docs/SKILL.md) | “从只有下载补丁的读者出发，检查哪里缺前提，改成能判断成败的指南。” |
 | 对照回执，判断能否写成通过 | [`review-acceptance`](../../.agents/skills/review-acceptance/SKILL.md) | “按同一版本分开写已交付和活跃 Turn 的中断结果。” |
 
-三项技能随仓库交付，可用 `$write-docs` 等名称点名。它们没有禁用自动选择。客户端是否加载、是否命中某次提问，需要在目标工作区另行观察。未加载时可直接阅读上表中的文件。
+按交付物选一项就够。改错字直接改。查运行状态或启动服务时用[运行手册](../guides/README.md)。如果读者问“这次到底过没过”，先核对原记录，需要改文档时再把结论放回[负责的页面](../contributing/documentation.md)。
+
+可用 `$write-docs` 等名称点名。仓库里有文件、客户端已加载、一次提问实际选中技能是三件事。未加载时可直接读上表的文件。
 
 ## 核对仓库实际提供的内容
 
@@ -19,6 +21,4 @@ make docs-check
 
 [skills-lock.json](../../skills-lock.json) 记录第三方来源、路径和摘要。它不能证明本机已安装 Superpowers、Matt Pocock 或 Mermaid 技能。2026 年 7 月的[工具版本与安装记录](https://github.com/abietic/switchback/blob/2cfa9fef848bb7e402e3788b49d6b22b33dc1540/docs/tooling/project-skills.md)只供追溯。项目技能由[忽略规则](../../.gitignore)逐项放行，不提交机器私有配置。
 
-## 维护规格
-
-非平凡能力变更从 [OpenSpec 变更目录](../../openspec/changes/)选择对应主题。按 proposal、design、specs、tasks 记录目标和验收，再按实际完成情况实施与归档。验证使用 `make openspec-check`，版本以 [Makefile](../../Makefile) 为准。代码仓库中的开发技能不会给运行中的 Assistant 或 Worker 授予安装权限，相关边界见[能力治理](../contributing/knowledge.md)。
+开发技能不会给运行中的 Assistant 或 Worker 授予安装权限，相关边界见[能力治理](../contributing/scenarios.md#知识与能力)。

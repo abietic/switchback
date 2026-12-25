@@ -4,6 +4,8 @@
 
 | 看到什么 | 先核对什么 | 下一步 |
 | --- | --- | --- |
+| `Review … before use` | `.env` 中是否指定对应密钥，文件是否仍由本次部署管理 | [确认路径](local-stack.md#遇到备用密钥提示)，不要清空文件或重建所有配置 |
+| `Task accepted` 后没有新任务 | 同一工作区的列表是否已更新，是否只显示已结束任务 | 按响应 `view_ref` [追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。结果未知时[重试原请求](delivery.md#创建任务) |
 | `source tree SHA-256 mismatch` | `--commit` 与清单的 `commit` 是否相同，预期的是干净树还是补丁 | 按[三种值](first-run.md#三种值分别从哪里来)核对来源。不要删掉预期摘要绕过校验 |
 | `Artifact SHA-256 mismatch` | 当前下载的 patch 是否与同一版 Artifact 的摘要对应 | 回到[交付版本](delivery.md)核对原字节。确认前停止应用 |
 | Web 能打开，首页无数据 | 分别读 Web、Backend 的健康接口和首页 API | [检查服务](local-stack.md#启动默认栈)和迁移，再查[指标时效](../runbooks/local-observability.md#staleness-and-log-loss) |

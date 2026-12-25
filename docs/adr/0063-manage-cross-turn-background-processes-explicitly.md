@@ -6,7 +6,9 @@ Preview servers, development servers and file watchers may outlive the originati
 
 A SessionProcess is not an AgentTurn, WorkerRun or new authority. It cannot invoke an ACP prompt or perform autonomous Agent work, and it inherits the Runtime's resource profile, network policy, WorkingCopy mount, ResolvedToolPolicy, ApprovalGrant and Secret boundaries. Its live use remains visible to aggregate capacity accounting, and logs are bounded/rotated into Trace instead of streaming without limit.
 
-Explicit WorkerSession close, idle expiry, absolute expiry, authorization/security termination stop every SessionProcess. Process output, logs, port traffic, health checks and status updates are not user interaction and do not renew the 48-hour idle clock. Runtime generation fencing or replacement marks affected processes `stopped` when termination is proven or `lost` when it is not; Switchback does not automatically restart them, because replay could duplicate ports, watchers or external effects. A user or later AgentTurn may explicitly create a new process identity. Survival across individual AgentTurn terminal reasons is governed by [ADR 0064](0064-preserve-sessionprocess-across-agentturn-terminal-reasons.md).
+Explicit WorkerSession close, idle expiry, absolute expiry, authorization/security termination stop every SessionProcess. Process output, logs, port traffic, health checks and status updates are not user interaction and do not renew the 48-hour idle clock.
+
+Runtime generation fencing or replacement marks affected processes `stopped` when termination is proven or `lost` when it is not; Switchback does not automatically restart them, because replay could duplicate ports, watchers or external effects. A user or later AgentTurn may explicitly create a new process identity. Survival across individual AgentTurn terminal reasons is governed by [ADR 0064](0064-preserve-sessionprocess-across-agentturn-terminal-reasons.md).
 
 ## Considered Options
 

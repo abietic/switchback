@@ -4,7 +4,9 @@ Assistant clarification uses a versioned TaskReadinessPolicy rather than a model
 
 Low-risk, reversible gaps may use policy-catalogued defaults recorded as TaskSpec assumptions. Unverifiable goals, conflicting constraints, ambiguous targets that could affect the wrong resource, production/external/irreversible effects, and missing required identity, access, credentials, or source context cannot be defaulted. A user instruction to proceed does not waive these blockers.
 
-Assistant asks one highest-priority blocking question per clarification message. After three consecutive clarification questions, it must emit a ClarificationCheckpoint showing the current TaskDraft, assumptions, blockers, and evidence. When no hard blocker remains, the TaskDraft initiator may accept permitted assumptions and create from the exact revision; this action generates a new readiness assessment plus explicit creation intent before dispatch. Other users must first adopt their own draft per ADR 0046. Otherwise the user may continue clarification, narrow scope, or cancel. Continuing resets the next three-question budget; there is no hard lifetime limit on clarification rounds.
+Assistant asks one highest-priority blocking question per clarification message. After three consecutive clarification questions, it must emit a ClarificationCheckpoint showing the current TaskDraft, assumptions, blockers, and evidence.
+
+When no hard blocker remains, the TaskDraft initiator may accept permitted assumptions and create from the exact revision; this action generates a new readiness assessment plus explicit creation intent before dispatch. Other users must first adopt their own draft per ADR 0046. Otherwise the user may continue clarification, narrow scope, or cancel. Continuing resets the next three-question budget; there is no hard lifetime limit on clarification rounds.
 
 ## Status
 

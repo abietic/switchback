@@ -25,6 +25,8 @@ M1 对明确的 Runtime 硬故障最多自动替换一次。恢复必须先证�
 
 ```mermaid
 stateDiagram-v2
+    accTitle: 单次 Runtime 恢复
+    accDescr: 确认旧实例失去写权限后才能替换。恢复原会话并通过健康检查才算成功，任一环节无法证明安全则耗尽本次恢复。
     [*] --> open: "one eligible hard signal"
     open --> fencing: "persist phase intent"
     fencing --> provisioning: "old write authority proven absent"

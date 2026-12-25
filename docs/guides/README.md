@@ -1,16 +1,16 @@
-# 使用与运维
+# 选择 Switchback 的使用方式
 
-先选你要验证的结果。前三行分别需要本地 Git、可用的 Docker Engine 和专门配置的 Linux Engine，环境要求逐级增加。
+已有工作台时，直接[创建或验收任务](delivery.md)。准备环境时先选下面一行，按那一行的流程启动。部署变更前确认现有任务、Engine 和数据根归属。
 
-| 目标 | 操作 | 判断结果 |
+| 要验证什么 | 最少需要什么 | 成功时能看到什么 |
 | --- | --- | --- |
-| 看清要交给 Worker 的文件 | [离线导出与重放](first-run.md) | 校对提交、树摘要与重放后的内容 |
-| 启动默认本地服务 | [配置与健康检查](local-stack.md) | Web、Backend 和首页读模型都可读 |
-| 用固定响应走完首报 | [独立 Linux Engine 演练](../../test/acceptance/firstreport/README.md) | 检查请求次数、Trace、报告和 Accept 后的 Task |
-| 用自己的仓库交付补丁 | [选择提交、复测与回滚](../runbooks/repository-coding.md) · [个人订阅](../runbooks/codex-subscription.md) | 固定基线，核对冻结补丁与独立测试 |
-| 验收当前版本或返工 | [工作台操作](delivery.md) · [Argus 接入](../runbooks/delivery-review-feedback.md) | 看清版本、发起人和操作后的 Task 状态 |
-| 释放 Session 占用 | [关闭会话](../operations/worker-session-close.md) | 核实关闭回执及清理结果，保留账号卷 |
-| 恢复和排障 | [按症状检查](troubleshooting.md) · [恢复手册](../architecture/m1-worker-runtime-recovery-operations.md) | 确认故障时的 Turn、旧容器和 generation |
-| 对齐指标、日志与 Trace | [本地观测](../runbooks/local-observability.md) · [持久投影](../operations/durable-observability-projection.md) | 对齐同一 Run 和 Turn，分别确认摄取、发布与回读 |
+| [提交与补丁](first-run.md) | Git、Python 3.10+、本地提交 | 在独立副本中读到新文件，原 checkout 不变 |
+| [默认本地服务](local-stack.md) | 受信任的本机 Docker Engine、Compose 和可用端口 | Web、Backend 和首页接口均可访问。真实执行还要配置模型 |
+| [固定响应的首次报告](../../test/acceptance/firstreport/README.md) | 独立 Linux Engine、经典 overlay2、XFS 项目配额、预置镜像 | 实际 Worker 产出报告，固定上游请求计数和验收状态可回读 |
+| [让 Worker 修改指定仓库](../runbooks/repository-coding.md) | 以上部署中支持编码的执行器、固定提交的只读快照 | 创建选项绑定预期提交，交付的补丁可独立复测 |
+| [个人 Codex 订阅](../runbooks/codex-subscription.md#正式-task-部署) | 满足存储要求的独立 Linux Engine、专用账号卷、快照与覆盖文件 | 创建选项中出现订阅执行器。提交任务会消耗额度 |
+| [两名用户分别连接账号](../runbooks/codex-subscription.md#同一个-backend-的两名订阅用户) | 受信任的认证入口、HTTPS、按用户隔离的账号卷 | 各自只能操作自己的连接和任务 |
 
-需要验证 YHC 作为执行器时，先看 [ACP 兼容性测试](../../test/acceptance/yhcacp/README.md)。测试使用的二进制、上游和工具权限决定了它能覆盖的范围。
+想接入 YHC 执行器，先核对[ACP 兼容性测试](../../test/acceptance/yhcacp/README.md)与[真实编码记录](../status/repository-coding-2026-12-03.md#yhc-作为编码执行器)使用的版本和上游。
+
+[按症状排查](troubleshooting.md) · [接入 Argus 评审](../runbooks/delivery-review-feedback.md) · [查看本地观测](../runbooks/local-observability.md) · [关闭会话](../operations/worker-session-close.md)

@@ -547,11 +547,16 @@ Kimi OpenSpec Task 23.1/23.2 已重新打开。只有 Task 29 在冻结本修复
   事务中的首句取得 `SHARE ROW EXCLUSIVE` Outbox 锁，再在任何 DDL 前拒绝仍未
   published 的 v1+client 行，并要求先由 v1-compatible binary 完成 drain；current
   dispatcher 不兼容该非法旧 wire shape，也不代替旧 binary 改写 digest。
+
   drain 完成后，`NOT VALID` 只为已 published 的 v1+client 行保留原始 wire bytes 和
   source receipt digest；这些 grandfather 行是只读保真数据，不做 v2 重写，迁移后的
-  新 INSERT/UPDATE 仍拒绝 v1+client。down 同样先锁 Outbox，再在任何 DDL 前检查已
+  新 INSERT/UPDATE 仍拒绝 v1+client。
+
+  down 同样先锁 Outbox，再在任何 DDL 前检查已
   持久化 `event.v2`，存在时原样 fail closed；没有 v2 行时恢复 exact `000021`
-  schema，grandfather 行和 digest 也保持不变。确定性 PG16 并发测试覆盖 writer-first
+  schema，grandfather 行和 digest 也保持不变。
+
+  确定性 PG16 并发测试覆盖 writer-first
   与 migration-first：迁移等待未提交旧写入后能看见并拒绝它；迁移先持锁时，等待中的
   旧 INSERT 会在释放后被新约束拒绝；down 也会等待并看见并发提交的 v2。PG16 fixture
   通过生产 `switchback_schema_migrations` 和真实

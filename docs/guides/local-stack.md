@@ -1,39 +1,48 @@
-# 启动前先选部署
+# 启动默认本地工作台
 
-| 需求 | 前提与入口 |
-| --- | --- |
-| 只检查提交和 patch | [离线重放](first-run.md)，无需 Docker |
-| 查看本地工作台与服务 | 本页的默认 Compose，只用于受信任的本机环境 |
-| 固定响应走完首报 | [独立 Linux Engine](../../test/acceptance/firstreport/README.md)，经典 overlay2、XFS 项目配额和预置镜像 |
-| 用个人订阅执行任务 | [专用订阅部署](../runbooks/codex-subscription.md#正式-task-部署)，独立快照、账号卷和 Compose 覆盖文件 |
-| 让两名用户各自连接账号 | [认证与隔离配置](../runbooks/codex-subscription.md#同一个-backend-的两名订阅用户)，核对身份来源和 HTTPS 入口 |
+只在受信任的单用户本机运行。Backend 可以操作 Docker Engine，Worker 默认能访问宿主可达的网络，见 [ADR 0066](../adr/0066-trust-full-worker-network-in-single-user-local-profile.md)。[个人订阅、独立首报和多用户部署](README.md)各有自己的启动入口。
 
 ## 先检查配置
 
-从仓库根目录操作。需要 Make、OpenSSL、Docker 和 Compose。选用独立的本机 Engine 和数据根。默认项目名为 `switchback-m1`。如果同一 Engine 已有同名部署或端口被占用，先核对归属，避免覆盖他人服务。Backend 需要 Docker Socket，Worker 可以访问宿主可达的网络，详见 [ADR 0066](../adr/0066-trust-full-worker-network-in-single-user-local-profile.md)。
-
-**先保护已有密钥。** 如果 `deploy/local/.env` 缺失或没有对应的密钥路径，且旧实验目录也没有预置密钥，初始化脚本会清空已有的 `.switchback/local/provider/kimi.key` 或 `deepseek.key`。如果这里已有凭据，先停下，使用新的独立 checkout，或在受保护的配置中明确指定两个密钥文件路径。`local-env`、`local-config` 和 `local-up` 都会运行该脚本。后续配置检查失败也不会撤销文件写入。
+在仓库根目录准备 Make、OpenSSL、Docker 和 Compose。记录使用的 Engine、项目名和数据根。默认项目名是 `switchback-m1`。已有同名部署或端口冲突时，先查清归属。
 
 ```sh
 docker context show
 docker compose version
+```
+
+**先保护已有凭据。** 旧版本在 `deploy/local/.env` 中找不到对应路径、也没有预置文件时，会清空备用文件。在旧 checkout 中恢复配置前，先核对[初始化修复](https://github.com/abietic/switchback/pull/44)。
+
+```sh
 make local-config
 ```
 
-`local-config` 先运行 [bootstrap-env.sh](../../deploy/local/bootstrap-env.sh)，会新建或补充忽略的 `deploy/local/.env` 和本地数据目录，再执行 `config --quiet`。退出码为 0 表示 Compose 可以解析这份配置。找不到预置密钥时脚本可创建空占位文件。检查 `SWITCHBACK_KIMI_KEY_FILE` 和 `SWITCHBACK_DEEPSEEK_KEY_FILE` 指向的实际文件，避免输出凭据值。不要将生成的文件提交或贴进日志。
+`local-env`、`local-config` 和 `local-up` 都会运行[初始化脚本](../../deploy/local/bootstrap-env.sh)。它可以创建数据目录和基础 `deploy/local/.env`。`local-config` 随后用 `docker compose config --quiet` 检查配置。成功只表示 Compose 可以解析。此时还没有验证模型凭据或启动服务。
 
-`SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED` 在默认 Compose 中取 `0`。例如 `.env` 设置为 `1`、当前 shell 显式设为 `0` 时，Compose 解析出的 Backend 值为 `0`。配置解析不会更新已经运行的容器，专用恢复还要满足[额外条件](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)。
+### 遇到备用密钥提示
+
+脚本分别为 Kimi 和 DeepSeek 选文件。按下表从上往下，命中一项就停止选择。
+
+| 当前条件 | 初始化结果 |
+| --- | --- |
+| `deploy/local/.env` 已有对应的 `变量名=` 行 | 保留设置。路径空缺或不可用时手动修正 |
+| 旧实验目录里有对应预置文件 | 写入预置路径，备用文件保持原样 |
+| 备用路径不存在 | 以 `0600` 创建空占位文件，写入路径 |
+| 已有空的普通文件 | 只登记路径，保留文件权限和时间 |
+| 备用文件有内容，或路径是符号链接、目录等 | 停在 Compose 之前，提示核对相应路径。首次生成的基础配置可能已经存在 |
+
+在受保护的 `deploy/local/.env` 中，确认文件归属后填入**文件的绝对路径**。Kimi 用 `SWITCHBACK_KIMI_KEY_FILE`，DeepSeek 用 `SWITCHBACK_DEEPSEEK_KEY_FILE`。默认备用文件分别是 `.switchback/local/provider/kimi.key` 和 `.switchback/local/provider/deepseek.key`。仅在 shell 中导出变量不会补上脚本检查的配置行。确认后重跑 `make local-config`。不要打印密钥、提交配置或把完整 Compose 输出贴进日志。
 
 ## 启动默认栈
 
-以下命令会构建镜像、写入 Worker 镜像 ID、启动数据库和服务。仅在确定是本次管理的本机部署时执行。订阅和首报用上表的专用入口。
+`make local-up` 会构建镜像、写入 Worker 镜像 ID 并启动数据库和服务。仅对本次管理的部署执行。
 
 ```sh
 make local-up
 docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml ps
 ```
 
-等待服务就绪。未覆盖端口时，分别检查 Web、Backend 和通过 Web 代理读取的首页。端口有调整时使用实际映射。
+等待服务就绪，再分别检查 Web、Backend 和经 Web 代理读取的首页。端口有调整时使用实际映射。
 
 ```sh
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4173/healthz
@@ -41,10 +50,16 @@ curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/healthz
 curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4173/api/v1/views/home_dashboard/index
 ```
 
-预期分别返回 `200`。打开[本地工作台](http://127.0.0.1:4173/)查看首页。第三项失败时先检查 Backend 和数据库迁移。三项检查均未提交模型请求。使用真实提供方会消耗相应额度。
+三项均为 `200` 后打开[本地工作台](http://127.0.0.1:4173/)。第三项失败时查 Backend 和数据库迁移。三项健康检查均未向模型发请求。准备下单时核对[当前工作区、执行器和费用](delivery.md#创建任务)。
+
+`SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED` 默认为 `0`。若 `.env` 设为 `1`、shell 显式设为 `0`，Compose 为 Backend 解析出 `0`。已运行进程不会因配置解析自动更新。[隔离 relay 恢复](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)还有额外条件。
 
 ## 停止自己启动的默认栈
 
-核对原 Engine、项目、挂载和仍在使用的 Worker。先按[关闭会话](../operations/worker-session-close.md)处理本次可关闭的空闲 Session。确认没有借用中的服务，再在原目录以同一环境执行 `make local-down`。该目标执行 `compose down`，默认保留数据卷。单独核对 sibling Worker、账号卷、镜像和宿主数据的归属。对回滚保留项记下维护者、用途和复查时间。
+先核对 Engine、项目、挂载和借用中的服务，处理本次[可以关闭的空闲会话](../operations/worker-session-close.md)。**服务容器可写层里的数据会丢失。** 先保存需要保留的内容。
+
+确认无人使用后，在原目录和启动环境中执行 `make local-down`。它直接读取 `deploy/local/.env` 和 `deploy/local/compose.yaml`，不会初始化，也不读取 `LOCAL_COMPOSE_FILE`。如果原配置丢失，先找回原文件。使用过覆盖文件的部署要沿用启动时的完整清单。
+
+默认命令没有 `-v`，保留 PostgreSQL 等命名卷与宿主挂载目录。用原 Compose 命令的 `ps -a` 核对服务，再单独检查 Worker 容器、账号卷、镜像和宿主数据的归属。保留项注明维护者、用途和复查时间。
 
 [启动目标](../../Makefile) · [默认 Compose](../../deploy/local/compose.yaml) · [按症状排查](troubleshooting.md)

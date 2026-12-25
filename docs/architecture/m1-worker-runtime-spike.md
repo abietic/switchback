@@ -175,7 +175,11 @@ The server-owned Codex ACP launch environment fixes `INITIAL_AGENT_MODE=agent-fu
 
 ### LiteLLM and model observation sink
 
-LiteLLM `1.93.0` runs in the Worker image under a dedicated Unix identity. The Codex/Tool execution identity cannot read the mounted upstream model credential and receives only a local base URL plus a short internal proxy token. The trusted Backend reads the credential to construct the known-token redactor and stages the per-Runtime bootstrap plus model credential into a Docker-managed secret volume. A short-lived root populator has no network, Docker Socket, published port or secret-bearing environment/argv; it copies only the two server-derived files, verifies `root:root 0400`, and exits before the Worker starts. The Worker mounts that volume read-only. Host files are never mounted into the Worker because Docker Desktop host-bind ownership projection is not a reliable Unix permission boundary. A minimal container init starts with root authority so it can read the volume-backed bootstrap secret and pass the model key only to the LiteLLM child before dropping child privileges; that trusted init is technically capable of reading the credential and is part of the Spike trust boundary.
+LiteLLM `1.93.0` runs in the Worker image under a dedicated Unix identity. The Codex/Tool execution identity cannot read the mounted upstream model credential and receives only a local base URL plus a short internal proxy token.
+
+The trusted Backend reads the credential to construct the known-token redactor and stages the per-Runtime bootstrap plus model credential into a Docker-managed secret volume. A short-lived root populator has no network, Docker Socket, published port or secret-bearing environment/argv; it copies only the two server-derived files, verifies `root:root 0400`, and exits before the Worker starts.
+
+The Worker mounts that volume read-only. Host files are never mounted into the Worker because Docker Desktop host-bind ownership projection is not a reliable Unix permission boundary. A minimal container init starts with root authority so it can read the volume-backed bootstrap secret and pass the model key only to the LiteLLM child before dropping child privileges; that trusted init is technically capable of reading the credential and is part of the Spike trust boundary.
 
 M1 has two verified, server-owned upstream model profiles:
 
@@ -186,7 +190,9 @@ M1 has two verified, server-owned upstream model profiles:
 
 The Backend freezes one profile before a WorkerRun and injects only its model, base URL and credential. Model routing is therefore an explicit configuration choice, not a request-level fallback chain: an upstream failure never switches the active AgentTurn to the other provider. The Spike continues to express the selected profile through the generic `SWITCHBACK_SPIKE_UPSTREAM_*` deployment contract; a durable model-profile registry and user-facing selection API are promotion work.
 
-DeepSeek's Chat Completions contract requires every assistant tool-call message to be followed immediately by all matching tool-result messages. Codex Responses history can place empty or meaningful assistant items between a tool-call batch and its results. The Switchback LiteLLM pre-call callback normalizes only complete, uniquely matched call/result batches: it drops empty interstitial messages and moves meaningful messages before the call batch. Messages with non-empty reasoning or extension fields are preserved; non-string, incomplete or ambiguous ID sets are left untouched and fail at the upstream instead of being guessed.
+DeepSeek's Chat Completions contract requires every assistant tool-call message to be followed immediately by all matching tool-result messages. Codex Responses history can place empty or meaningful assistant items between a tool-call batch and its results.
+
+The Switchback LiteLLM pre-call callback normalizes only complete, uniquely matched call/result batches: it drops empty interstitial messages and moves meaningful messages before the call batch. Messages with non-empty reasoning or extension fields are preserved; non-string, incomplete or ambiguous ID sets are left untouched and fail at the upstream instead of being guessed.
 
 The separate Unix identities prove isolation from the Agent execution identity, not isolation from container root. If the deployment cannot trust the co-container init, the accepted fallback is the independent LiteLLM sidecar described under Promotion and follow-up. That topology removes upstream model credentials from the Worker container while keeping the same ACP gateway and `ModelObservationSink` contracts.
 
@@ -194,7 +200,7 @@ LiteLLM success and failure callbacks send model, route, latency, usage, cost an
 
 ### Self-hosted Langfuse
 
-The Spike uses the official Langfuse v3 six-service topology: Web, Worker, PostgreSQL, ClickHouse, Redis and S3-compatible object storage implemented locally by MinIO. The detailed source-backed topology, initialization and resource analysis is recorded in [Langfuse Self-Hosted Topology for the Switchback Worker Runtime Spike](../research/langfuse-self-hosted-runtime-spike.md).
+The Spike uses the official Langfuse v3 six-service topology: Web, Worker, PostgreSQL, ClickHouse, Redis and S3-compatible object storage implemented locally by MinIO. The detailed source-backed topology, initialization and resource analysis is recorded in [the Langfuse deployment study](../research/README.md#两种模型的补丁实测).
 
 As of 2026-07-17, the reviewed release baseline is Langfuse `v3.217.0`. Web and Worker must use that same exact version, while every supporting image must be resolved to a reviewed digest in `image-lock.json` before the E2E gate is accepted.[^1]
 

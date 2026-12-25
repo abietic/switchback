@@ -6,7 +6,7 @@
 
 | 改动 | 检查 | 限制 |
 | --- | --- | --- |
-| 文档、导航、项目技能 | `make docs-check`、`git diff --check` | 检查链接、技能、示例语法和常用 Make 目标。另跑修改过的安全示例，图要实际渲染 |
+| 文档、导航、项目技能 | `make docs-check`、`git diff --check` | 检查链接、技能、示例语法和常用 Make 目标。快照命令另跑 `make python-check`。复跑修改的安全示例，检查图的实际渲染 |
 | CodeGraph 入口 | `make codegraph-status`，必要时 `make codegraph-init`，再 `make codegraph-smoke` | 确认查询结果对应当前工作树 |
 | Task 状态 | `go test -count=1 ./internal/taskorchestration/domain` | 覆盖状态与权限判定，不写数据库 |
 | 快照与 relay 权限 | 下方定向测试 | 不启动 Worker，也不验证故障后的真实重连 |

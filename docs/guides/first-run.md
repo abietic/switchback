@@ -1,56 +1,41 @@
-# 离线核对仓库快照和补丁
+# 在本地重放一份补丁
 
-准备 Git、Python 3.10+ 和一个有提交的 Switchback checkout。以下例子在仓库根目录运行，只读取本地 Git 对象，用临时目录演示一份补丁对原提交的影响。未提交的改动不会进入快照。无需服务或账号。
+你会得到两份同一提交的副本。重放后，只有第二份多出 `delivery-example.txt`。这个例子不创建 Task，不需要 Docker 或模型，退出时清理临时目录。
 
-## 导出、重放，再故意给错摘要
-
-示例取当前 `HEAD`，在导出的副本里添加 `delivery-example.txt`。第二次重放只改补丁摘要。临时目录退出时自动回收。
+在有提交的 Switchback 仓库根目录执行。需要 Git、Python 3.10+ 和 POSIX shell。未提交的改动不会进入快照。
 
 ```sh
-python3 -B - <<'PY'
-import hashlib, json, pathlib, subprocess, sys, tempfile
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  base=$(git rev-parse 'HEAD^{commit}')
+  python3 -B scripts/repository_workspace.py prepare \
+    --repo . --commit "$base" --output "$work/base"
 
-base = subprocess.check_output(["git", "rev-parse", "HEAD^{commit}"], text=True).strip()
-def workspace(action, out, *args):
-    return subprocess.run([sys.executable, "scripts/repository_workspace.py", action,
-                           "--repo", ".", "--commit", base, "--output", out, *args],
-                          text=True, capture_output=True)
+  printf '%s\n' '--- /dev/null' '+++ b/delivery-example.txt' '@@ -0,0 +1 @@' '+verified' > "$work/add.patch"
+  digest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())' < "$work/add.patch")
+  python3 -B scripts/repository_workspace.py replay \
+    --repo . --commit "$base" --output "$work/replay" \
+    --patch "$work/add.patch" --sha256 "sha256:$digest"
 
-with tempfile.TemporaryDirectory() as tmp:
-    root = pathlib.Path(tmp)
-    result = workspace("prepare", root / "base")
-    if result.returncode:
-        sys.exit(result.stderr)
-    manifest = json.loads((root / "base/manifest.json").read_text())
-    print("commit", manifest["commit"], "source_sha256", manifest["source_sha256"])
-    patch = root / "example.patch"
-    patch.write_bytes(b"--- /dev/null\n+++ b/delivery-example.txt\n@@ -0,0 +1 @@\n+verified\n")
-    digest = hashlib.sha256(patch.read_bytes()).hexdigest()
-    args = ["--expect-source-sha256", manifest["source_sha256"], "--patch", patch, "--sha256"]
-    ok = workspace("replay", root / "ok", *args, "sha256:" + digest)
-    if ok.returncode:
-        sys.exit(ok.stderr)
-    if (root / "base/source/delivery-example.txt").exists():
-        sys.exit("unexpected file in baseline")
-    if (root / "ok/source/delivery-example.txt").read_text() != "verified\n":
-        sys.exit("replay content differs")
-    bad = workspace("replay", root / "bad", *args, "sha256:" + "0" * 64)
-    if not bad.returncode or "Artifact SHA-256 mismatch" not in bad.stderr or (root / "bad").exists():
-        sys.exit("expected digest rejection and no output directory")
-    print("replay OK, wrong digest rejected")
-PY
+  test ! -e "$work/base/source/delivery-example.txt"
+  cat "$work/replay/source/delivery-example.txt"
+)
 ```
 
-第一行给出完整提交和源码树摘要。看到 `replay OK, wrong digest rejected` 时，正确补丁已在独立副本中应用，错误补丁没有留下输出目录。真实验收时用服务端回执中的预期摘要，本例自行计算摘要只用于演示。
+两行 JSON 应显示相同的 `commit` 和 `source_sha256`。第二行多出 `patch_sha256`。最后一行是 `verified`。这说明补丁能应用，尚未证明改动符合需求。
+
+**试一次失败。** 把 `"sha256:$digest"` 换成 `"sha256:$(printf '%064d' 0)"`，其他内容不变。重放应报 `Artifact SHA-256 mismatch`，不会执行最后的 `cat`。脚本会移除这次失败的输出目录，原目录已存在时则直接拒绝创建。
 
 ## 三种值分别从哪里来
 
-| 值 | 来源与格式 | 用途 |
+| 参数 | 正式交付时的来源 | 接受的格式 |
 | --- | --- | --- |
-| `--commit` | `git rev-parse` 返回的完整小写提交 ID | 确定导出哪些 Git 对象。分支名和短 SHA 不可用 |
-| `--expect-source-sha256` | 可信快照清单的 `source_sha256`，64 位小写十六进制，不加前缀 | 可选，在应用补丁前检查干净文件树，包含路径、权限和内容 |
-| `--sha256` | 冻结 patch 的 Artifact 摘要，支持 `sha256:` 前缀或裸小写摘要 | `replay` 必填，验证补丁字节。`prepare` 不接收补丁参数 |
+| `--commit` | 交付绑定的 Git 提交 | 完整小写 ID，不能用分支名或短 SHA |
+| `--expect-source-sha256` | 可信快照清单里的 `source_sha256` | 可选，64 位小写十六进制，不加前缀。校验路径、权限和文件内容 |
+| `--sha256` | 同一版补丁 Artifact 的服务端摘要 | `replay` 必填，64 位小写十六进制，可带 `sha256:` 前缀 |
 
-`replay` 的 `source_sha256` 仍指干净基线。源仓库包含符号链接或子模块时，导出会拒绝该条目。详情见[导出脚本](../../scripts/repository_workspace.py)及[回归测试](../../test/acceptance/repositorycoding/test_repository_workspace.py)。
+示例自己算摘要只是为了演示。已下载正式补丁时，请用[交付回执和原快照独立复测](../runbooks/repository-coding.md#重放交付的补丁)。将下载文件自算的摘要当预期值，无法发现下载前后的内容差异。
 
-准备交付时按[仓库编码手册](../runbooks/repository-coding.md)保留正式快照并独立复测。仅导出成功还没有创建 Task。
+[命令实现](../../scripts/repository_workspace.py) · [成功与拒绝测试](../../test/acceptance/repositorycoding/test_repository_workspace.py) · [排查导出失败](troubleshooting.md)

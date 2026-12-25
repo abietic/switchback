@@ -18,6 +18,6 @@
 
 约 106 秒内采样 9 次。第 91 秒的样本已出现恢复事件。库中记录 `runtime_fencing_failed`，Session、Task、Run 均为 `waiting_user`，Turn 终止原因为 `runtime_recovery_failed`。没有执行 Accept、返工或重试。
 
-在这一版本，[`checkRelayOwner`](https://github.com/abietic/switchback/blob/2cfa9fef848bb7e402e3788b49d6b22b33dc1540/internal/localproduct/runtime_recovery.go#L177-L202) 只允许指定会话中已经结算的手动交付。活跃 Run 或 Turn 在隔离旧实例之前就被拒绝。[恢复协调器](https://github.com/abietic/switchback/blob/2cfa9fef848bb7e402e3788b49d6b22b33dc1540/internal/workerruntime/application/runtime_recovery_coordinator.go#L80-L100) 随即终止恢复。因此本轮观察到的单次写入不能证明续跑安全。
+在这一版本，[`checkRelayOwner`](https://github.com/abietic/switchback/blob/2cfa9fef848bb7e402e3788b49d6b22b33dc1540/internal/localproduct/runtime_recovery.go) 只允许指定会话中已经结算的手动交付。活跃 Run 或 Turn 在隔离旧实例之前就被拒绝。[`RuntimeRecoveryCoordinator.Reconcile`](https://github.com/abietic/switchback/blob/2cfa9fef848bb7e402e3788b49d6b22b33dc1540/internal/workerruntime/application/runtime_recovery_coordinator.go) 随即终止恢复。因此本轮观察到的单次写入不能证明续跑安全。
 
 这是两次运行的公开摘要。原始采样、日志与身份记录保留在私有验收目录。验收资源已回收。当前操作条件见[恢复手册](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)。

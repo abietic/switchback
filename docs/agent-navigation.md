@@ -2,6 +2,17 @@
 
 先确定要解释的入口、部署和 revision。下面列的是排查起点。决定当前行为的是工作树中的实际装配、源码、schema、migration、测试和运行配置。用[未归档的变更](../openspec/changes/)核对设计目标，用[实跑记录](status/README.md)确认某个版本的结果。
 
+## 建单成功后为什么还没开始执行
+
+例如在 `/tasks` 看到 `Task accepted`，列表暂时没有新行。先保留这次请求的响应。沿下面这条路径排查，可以区分创建、显示和执行三个问题。
+
+1. **服务端选了什么。** [创建表单](../web/src/features/tasks/TasksPage.tsx)读 `GET /api/v1/tasks/create-options`。[请求编码](../web/src/api/taskCommands.ts)把项目、Workspace、revision、执行器与幂等键发到 `POST /api/v1/tasks`。固定仓库版本由服务端决定，改 Goal 不会切换快照。
+2. **Task 是否已经创建。** [`createTask`](../internal/gateway/http/handler.go)解码后，[`CommandService.CreateTask`](../internal/gateway/adapter/postgres/commands.go)核对目标并查重，再做准入。[`Store.CreateTask`](../internal/taskorchestration/adapter/postgres/store.go)把 Task、首次 Transition、排队请求、Outbox 与幂等结果一起提交。成功响应为 `202`，用 `view_ref` 定位对应 `task_summary`。
+3. **是否仅列表落后。** 详情已有该 Task 而列表没有时，先看列表筛选，再查[投影生成](../internal/eventingprojection/adapter/postgres/materializer.go)和[客户端副本](../web/src/state/clientViewReplica.ts)。若连请求结果都没收到，沿用表单的 `Retry creation`。同一幂等键的[响应丢失与内容冲突测试](../internal/taskorchestration/adapter/postgres/create_task_integration_test.go)分别覆盖重试和改写。
+4. **为什么仍是 `queued`。** 还没拿到 Session 时查[分配与容量](../internal/workerruntime/application/allocation.go)。已有 Session 时查会话队头、执行槽和 [`IssueTaskPermit`](../internal/taskorchestration/application/session_dispatch.go)。本地 [`startNextQueuedTask`](../internal/localproduct/runtime_runner.go)拿到许可后才尝试启动。看到 `202` 就重发新请求有重复建单的风险。
+
+以上路径对应工作台直接创建。由 Assistant 发起时还要检查草稿确认和创建意图。只想完成一次交付可直接看[用户操作](guides/delivery.md)。
+
 ## 沿一次交付定位
 
 | 问题 | 决定行为的入口 | 继续追踪 |

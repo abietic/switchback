@@ -21,4 +21,9 @@
 
 整理前记录旧路径和归属，搜索 OpenSpec、测试、命令与技能引用。仍在使用的计划保留入口。合并旧步骤前用 `git show <完整提交>:<路径>` 核实可读，再链接固定提交原文。历史页无需执行当时的技能指令。公开资料不包含私有工作目录、密钥、原始日志或账号信息。
 
-在上级索引加入可点击的相对链接，检查标题锚点。运行 `make docs-check` 和 `git diff --check`，从[首页](../README.md)试走改动路径。检查器覆盖仓库内 Markdown 的行内链接、标题锚点、文档可达性、技能入口和常用 Make 目标。标明 `sh`、`bash`、`shell` 的代码块用对应 Shell 的 `-n` 模式检查语法，`json` 块需能完整解析。只展示输出或不完整片段时用 `text` 标识。语法检查不执行命令，也不证明配置可用。历史对象齐全时另用 `make docs-check-history` 核对固定版本链接。
+在上级索引加入可点击的相对链接，检查标题锚点。运行 `make docs-check` 和 `git diff --check`，从[首页](../README.md)试走改动路径。
+
+- 检查器覆盖仓库内 Markdown 的行内链接、标题锚点、文档可达性、技能入口和常用 Make 目标。带首尾竖线的表格会检查列数。另检查反引号中以 `docs/` 或 `.agents/skills/` 开头的 Markdown 文件路径。
+- 标明 `sh`、`bash`、`shell` 的代码块用对应 Shell 的 `-n` 模式检查语法，`json` 块需能完整解析。只展示输出或不完整片段时用 `text` 标识。语法检查不执行命令。
+- `make python-check` 中的[示例回归](../../test/acceptance/repositorycoding/test_repository_workspace.py)提取两份指南里的 `prepare` 和 `replay` 参数，用临时 Git 仓库运行脚本，核对干净基线、补丁内容及摘要拒绝。它不执行 Markdown 中的 shell。
+- 历史对象齐全时另用 `make docs-check-history` 核对固定版本链接。

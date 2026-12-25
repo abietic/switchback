@@ -62,7 +62,7 @@ Coverage 描述一个明确 accepted source snapshot，不称所有请求均回�
 
 ## Migration Plan
 
-按 [2026-09-13 实现计划](../../../docs/history/observability.md#9-月-13-日的实施顺序)执行：纯契约/编译器、安全 ledger、模型接收、basis 原子封存、清理、后台发布投影、v3 装配、确定性集成、真实采证。增量 migration 从当前 000023 后顺延，保留旧 bytes/state；down migration 明确拒绝删除证据。旧数据不隐式补投。
+按 [2026-09-13 实现计划](https://github.com/abietic/switchback/blob/2cfa9fef848bb7e402e3788b49d6b22b33dc1540/docs/superpowers/plans/2026-09-13-immutable-model-observation-supplements.md)执行：纯契约/编译器、安全 ledger、模型接收、basis 原子封存、清理、后台发布投影、v3 装配、确定性集成、真实采证。增量 migration 从当前 000023 后顺延，保留旧 bytes/state；down migration 明确拒绝删除证据。旧数据不隐式补投。
 
 ## Open Questions
 

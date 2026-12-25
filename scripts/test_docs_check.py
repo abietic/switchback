@@ -78,17 +78,43 @@ class DocsCheckTests(unittest.TestCase):
         self.pages["README.md"] += "\n`make docs-check`\n```sh\nmake unit removed\n```"
         self.assertIn("unknown make target removed", self.errors()[0])
 
-    def test_untracked_page_enters_audit_while_ignored_file_cannot_mask_missing_link(self):
+    def test_make_options_and_assignments_do_not_hide_obsolete_targets(self):
+        self.pages["README.md"] += "\n`make -n stale`\n```sh\nmake GO=go unit \\\n  retired\nmake -C web other\n```"
+        self.assertEqual([error.split()[-1] for error in self.errors()], ["stale", "retired"])
+
+    def test_research_links_must_keep_the_original_revision(self):
+        self.pages[INDEX] += "[research](research/README.md)"
+        self.pages["docs/research/README.md"] = "# Notes\n[study](" + BLOB + "master/docs/research/study.md)"
+        self.assertRegex("\n".join(self.errors()), "full commit ID")
+
+    def test_table_column_loss_inside_inline_code(self):
+        self.pages[INDEX] += (
+            "| Field | Values |\n| :--- | ---: |\n| flavor | `a\\|b` |\n"
+            "| state | `partial|complete` |\n\n```text\n| a | b |\n| c |\n```")
+        self.assertEqual(self.errors(), ["docs/README.md:5: expected 2 table cells, found 3"])
+
+    def test_reject_broken_paths_even_in_plain_text_references(self):
+        self.pages[INDEX] += "See `docs/superpowers/plans/old.md` or `docs/README.md`.\n"
+        self.pages[INDEX] += "```text\n`docs/example.md`\n```"
+        self.assertEqual(self.errors(), ["docs/README.md:2: missing docs/superpowers/plans/old.md"])
+
+    def test_reject_unexpected_line_breaks_in_pinned_objects(self):
+        self.pages[INDEX] += "[old](" + BLOB + "a" * 40 + "/a%0Ab)"
+        self.assertIn("invalid historical path", "\n".join(self.errors()))
+
+    def test_untracked_index_cannot_link_to_ignored_file_or_symlink(self):
         with tempfile.TemporaryDirectory() as root:
             work = Path(root)
             subprocess.run(["git", "init", "-q", root], check=True)
             (work / "docs").mkdir()
             (work / "README.md").write_text(self.pages["README.md"])
             (work / "Makefile").write_text(self.makefile)
-            (work / INDEX).write_text("# Index\n[notes](private.md)")
+            (work / INDEX).write_text("# Index\n[notes](private.md) [external](linked.md)")
             (work / ".gitignore").write_text("private.md\n")
             (work / "docs/private.md").write_text("# Private")
+            (work / "docs/linked.md").symlink_to("private.md")
             result = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("docs_check.py").resolve())],
                                     cwd=root, text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("missing docs/private.md", result.stderr)
+            self.assertIn("missing docs/linked.md", result.stderr)

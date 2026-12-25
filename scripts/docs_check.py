@@ -13,6 +13,8 @@ from urllib.parse import unquote, urlsplit
 
 INDEX = "docs/README.md"
 BLOB = "https://github.com/abietic/switchback/blob/"
+ARCHIVES = ("docs/history/", "docs/research/")
+DOC_PATH = re.compile(r"`((?:docs/|\.agents/skills/)[\w./-]+\.md)`")
 SKILL = re.compile(r"\.agents/skills/([^/]+)/SKILL\.md")
 # Inline destinations, optionally in angle brackets or followed by a title.
 LINK = re.compile(r'\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+"[^"]*")?\s*\)')
@@ -71,12 +73,15 @@ def make_errors(file, body, lang, targets):
     if not (file in ROOT_GUIDES or file.startswith(GUIDES)
             or file.endswith(("-operations.md", "-manual-acceptance.md", "-manual-capability-acceptance.md"))):
         return
-    commands = body.splitlines() if lang else re.findall(r"`(make [^`]+)`", body)
+    commands = body.replace("\\\n", " ").splitlines() if lang else re.findall(r"`(make [^`]+)`", body)
     for command in commands:
         words = command.split()
         if words[:1] != ["make"]:
             continue
         for name in words[1:]:
+            if name in ("-n", "--dry-run", "-s", "--silent") or re.match(r"^\w+=", name):
+                continue
+            # Stop for another makefile (-C/-f), shell operators or computed targets.
             if not re.fullmatch("[a-z][a-z0-9-]*", name):
                 break
             if name not in targets:
@@ -92,6 +97,14 @@ def reachable(edges, start):
                 found.add(target)
                 pending.append(target)
     return found
+
+
+def table_width(line):
+    """GFM splits pipe-delimited cells even inside backticks unless the pipe is escaped."""
+    row = line.strip()
+    if row.startswith("|") and row.endswith("|"):
+        return row.replace("\\\\", "").replace("\\|", "").count("|") - 1
+    return 0
 
 
 def skill_errors(name, text):
@@ -121,12 +134,18 @@ def check(files, pages, makefile, history=False):
         skill = SKILL.fullmatch(file)
         if skill:
             errors.extend(f"{file}: {error}" for error in skill_errors(skill[1], text))
-        if file.startswith("docs/history/") and "REQUIRED SUB-SKILL:" in text:
+        if file.startswith(ARCHIVES) and "REQUIRED SUB-SKILL:" in text:
             errors.append(f"{file}: an archived instruction still requires a skill")
         h1 = 0
+        columns = 0
         try:
             for n, line, lang in sections(text):
                 origin = f"{file}:{n}"
+                width = table_width(line) if lang is None else 0
+                if columns and width and width != columns:
+                    errors.append(f"{origin}: expected {columns} table cells, found {width}")
+                else:
+                    columns = width
                 if lang is not None:
                     error = example_error(lang, line)
                     if error:
@@ -146,14 +165,21 @@ def check(files, pages, makefile, history=False):
                         index += 1
                         anchor = f"{base}-{index}"
                     headings[file].add(anchor)
+                for path in DOC_PATH.findall(line):
+                    if path not in destinations:
+                        errors.append(f"{origin}: missing {path}")
                 for match in LINK.finditer(re.sub(r"`[^`]*`", "", line)):
                     href = match[1] or match[2]
                     url = urlsplit(href)
                     if href.startswith(BLOB):
                         ref, _, path = url.path.split("/blob/", 1)[1].partition("/")
+                        path = unquote(path)
+                        if any(char in path for char in "\r\n\0"):
+                            errors.append(f"{origin}: invalid historical path")
+                            continue
                         if re.fullmatch("[0-9a-f]{40}", ref) and path:
-                            pins.add(ref + ":" + unquote(path))
-                        elif file.startswith("docs/history/"):
+                            pins.add(ref + ":" + path)
+                        elif file.startswith(ARCHIVES):
                             errors.append(f"{origin}: history link needs a full commit ID: {href}")
                     if url.scheme or url.netloc:
                         continue
@@ -195,7 +221,7 @@ def main():
     parser.add_argument("--history", action="store_true", help="verify pinned sources against local Git history")
     args = parser.parse_args()
     names = subprocess.check_output(["git", "ls-files", "-co", "--exclude-standard", "-z"], text=True)
-    files = {name for name in names.split("\0") if name and Path(name).is_file()}
+    files = {name for name in names.split("\0") if name and not Path(name).is_symlink() and Path(name).is_file()}
     pages = {p: Path(p).read_text(encoding="utf-8") for p in sorted(files) if p.endswith(".md")}
     errors, links, pins = check(files, pages, Path("Makefile").read_text(encoding="utf-8"), args.history)
     print(f"{len(pages)} Markdown files, {links} local links, {pins} pinned sources"

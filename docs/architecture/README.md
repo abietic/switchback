@@ -4,8 +4,8 @@
 
 ## 领域边界与契约
 
-- [系统上下文](context-map.md) · [架构图](diagrams.md) · [领域术语](../../CONTEXT.md) · [核心契约草案](../contracts/core-protocols.md) · [线上传输类型](../../internal/contracts/v1/)
-- [需求草稿](../../REQUIREMTENTS.md) · [技术设计](../../TECHNICAL_DESIGN.md) · [澄清记录](../grilling/0001-requirements-technical-design.md) · [需求矩阵](../requirements/requirements-matrix.md) · [架构决策](../adr/README.md)
+- [系统上下文](context-map.md) · [架构图](diagrams.md) · [领域术语](../../CONTEXT.md) · [核心契约草案](../contracts/core-protocols.md) · [实现中的传输类型](../../internal/contracts/v1/)
+- [需求草稿](../../REQUIREMTENTS.md) · [技术设计](../../TECHNICAL_DESIGN.md) · [澄清记录](../research/README.md#为什么任务和执行会话分开) · [需求矩阵](../requirements/requirements-matrix.md) · [架构决策](../adr/README.md)
 - 按领域查 [Assistant](../domains/interaction-assistant.md)、[Task 与 Worker](../domains/task-worker-runtime.md)、[Evolution 与 Inspiration](../domains/evolution-inspiration.md)、[事件、模型与渠道](../domains/platform-event-llm-delivery-skilling.md)。
 
 ## 从对话到派发

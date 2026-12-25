@@ -62,6 +62,8 @@ docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml \
 
 ### 复跑两张真实编码单
 
+**先核对题目和快照。** [订阅程序](../../test/acceptance/repositorycoding/subscription.py) 要求 Switchback 修复 `--sha256` 前缀兼容，要求 YHC 修复 `debug.Module.Replace` 版本显示。当前 [Switchback 脚本](../../scripts/repository_workspace.py) 已支持该前缀。复现旧结果要选[当时的基线](../status/repository-coding-2026-12-03.md#个人-codex-订阅的两单正式验收)。目标已实现时不要为复现同一问题提交新单。
+
 在完成账号连接的专用 Engine 上，分别准备 Switchback 和 YHC 的 Git 快照。每次运行都会实际使用个人订阅。YHC 的独立复测需要本地 Go module proxy 目录，包含构建 `./cmd/yhc` 的全部依赖。
 
 ```sh
@@ -81,18 +83,33 @@ YHC 使用 `--target yhc --snapshot "$YHC_SNAPSHOT" --worker-image "$YHC_WORKER_
 
 `release.json` 记录 `engine` 及六个本地完整镜像 ID，字段为 `old_backend`、`old_worker`、`backend`、`worker`、`web`、`postgres`。候选 Backend 和 Worker 镜像须由候选提交构建并带有 `org.opencontainers.image.revision` 标签。候选 Worker 镜像需包含该提交的 `/opt/switchback/repository_workspace.py`。保留原镜像身份和原容器供回滚。
 
+[历史演练](../status/repository-coding-2026-12-03.md#switchback-候选连续接单与实际回滚)从 `1360a13` 切到 `b29e346`。[候选程序](../../test/acceptance/repositorycoding/candidate_pair.py) 的两道题分别是增加 `--expect-source-sha256` 和 `remainingPercent`。两项在当前[快照脚本](../../scripts/repository_workspace.py)和[账号管理器](../../scripts/codex_account.py)中都已实现。仅在核实目标基线仍适用时复现。
+
+维护期间停止接收新任务。`first` 和 `second` 会各自提交真实订阅任务、消耗额度，并等待人工审核。逐阶段执行。
+
+**切换到候选。** 在可信仓库根目录设置 `PAIR_ROOT`。使用[晋级记录](repository-coding.md#复测冻结补丁并晋级候选)时，`RUN_DIR` 指向该轮复测目录。下面的 `--promotion` 会校验记录中的提交、候选清单和实际源码树。独立演练没有晋级记录时可以只用 `candidate_pair start`，此时未核对晋级记录。
+
 ```sh
-pair() { sudo python3 -B test/acceptance/repositorycoding/candidate_pair.py "$1" --root "$PAIR_ROOT"; }
-pair start
-pair first
-pair close-first
-pair second
-pair close-second
-pair rollback
-pair history
+candidate_pair() {
+  sudo python3 -B test/acceptance/repositorycoding/candidate_pair.py "$@" --root "${PAIR_ROOT:?set the deployment directory}"
+}
+candidate_pair start --promotion "${RUN_DIR:?set the retest directory}/release/promotion.json"
 ```
 
-每个编码阶段在输出 `Review ready` 后等待审核。在提示的 `first/` 或 `second/` 目录中核对补丁与断网复测结果，按上一节写入 `reviewed.sha256` 后才会 Accept。两次关闭使用各自 Session 的 exact revision 和固定幂等键。回滚保留数据库、产物、Web 和原 Backend，`history` 可重复执行并重新下载两份补丁。构建依赖、候选镜像和运行清单中的实际标识见该次演练的私有归档。
+**验收两单。** 沿用上面的 shell，一步成功后再做下一步。
+
+| 动作 | 继续的条件 |
+| --- | --- |
+| `candidate_pair first` | 等 `Review ready`，在 `first/` 核对补丁和断网复测，按[订阅验收步骤](#复跑两张真实编码单)写入 `reviewed.sha256`。核对 `accepted.json` |
+| `candidate_pair close-first` | 检查 `first/close.json` 的 `after.capacity`、`after.continuity` 都为零 |
+| `candidate_pair second` | 在 `second/` 独立审核。确认新 Task、Session、Run 与 Artifact |
+| `candidate_pair close-second` | 确认第二次释放容量，保留两单的验收、关闭回执与补丁 |
+
+**切回旧版。** 选择与当前进度一致的操作。
+
+- 两单都已关闭时运行 `candidate_pair rollback`。它保留数据库、产物、Web 和原 Backend，核对切换前后的两份历史。随后可用 `candidate_pair history` 重读旧版上的 Task 和补丁。
+- 中途需要恢复时先释放容量，再运行 `candidate_pair restore-previous`。它只核对已有 `accepted.json` 的任务。即使恢复成功，两单验收仍不完整。
+- 已做完演练、保留了候选容器时，`candidate_pair promote --promotion "$RUN_DIR/release/promotion.json"` 可以重新启用同一候选。再次回滚与回读不需要派新单。
 
 ### 一条命令复验三种订阅故障
 

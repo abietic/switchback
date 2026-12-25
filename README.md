@@ -1,24 +1,21 @@
 # Switchback
 
-Switchback 把一项需求交给隔离的 Worker 执行。你可以在工作台查看同一 Task 的报告或代码补丁，核对每一版的运行记录和 Argus 评审，再决定接受还是返工。
+把一项需求交给隔离的 Worker，在工作台核对报告、代码补丁和 Argus 评审。需要修改时，可以指出具体产物或代码行，让 Worker 在同一项任务里再交一版。
 
-## 第一次使用
+## 从哪里开始
 
-已有 Git 和 Python 3.10+ 时，在仓库根目录运行以下检查。它用临时仓库测试源码快照和补丁重放，无需 Docker、账号或模型。
-
-```sh
-python3 -B -m unittest discover -s test/acceptance/repositorycoding -p test_repository_workspace.py -v
-```
-
-末尾出现 `OK` 表示这些测试通过。想用自己的提交看一次真实输出，按[离线导出与重放](docs/guides/first-run.md)核对摘要和拒绝结果。准备启动服务时先确认[部署条件](docs/guides/local-stack.md)。
-
-## 接下来做什么
-
-| 目标 | 从这里开始 |
+| 你手头有什么 | 下一步 |
 | --- | --- |
-| 创建编码任务，独立复测冻结补丁 | [选择仓库提交](docs/runbooks/repository-coding.md) · [配置 Codex 订阅](docs/runbooks/codex-subscription.md) |
-| 判断评审结果，接受或返工 | [读懂交付版本](docs/guides/delivery.md) · [关闭空闲会话](docs/operations/worker-session-close.md) |
-| 查恢复条件或复核一次实跑 | [故障定位](docs/guides/troubleshooting.md) · [按场景查验收证据](docs/status/README.md) |
-| 修改项目 | [源码导航](docs/agent-navigation.md) · [本地与 CI 验证](docs/contributing/verification.md) · [项目技能](docs/tooling/project-skills.md) |
+| 已经能打开工作台 | [创建第一项任务](docs/guides/delivery.md#创建任务)，或从「最近交付」[检查待验收版本](docs/guides/delivery.md#核对这一版) |
+| 只有这个仓库 | [离线试一次补丁重放](docs/guides/first-run.md)。需要 Git 和 Python 3.10+，无需账号或 Docker |
+| 要搭自己的环境 | [选择部署](docs/guides/README.md)。默认本地栈、仓库快照和个人订阅需要不同的配置 |
+| 已下载补丁 | [用原提交复测](docs/runbooks/repository-coding.md#重放交付的补丁)，即使分支已经前进也能核对 |
+| Worker 断线或任务停住 | [按症状排查](docs/guides/troubleshooting.md) · [核对这个版本实际跑过什么](docs/status/README.md) |
 
-[文档首页](docs/README.md)收录操作、实现、设计与历史。公开仓库不包含原开发 Git 历史、个人凭据或原始现场回执。
+## 一次交付的终点
+
+例如，你要求 Worker 修复一个解析错误并补测试。第一次交付漏了空输入，选择对应补丁「定向返工」，写明空输入的预期结果。下一版仍用原 Task ID，WorkerRun 和补丁已更新。复测通过后由发起人验收，刷新同一 Task 确认 `completed`。合入仓库和关闭会话另行操作。
+
+[文档首页](docs/README.md) · [定位源码](docs/agent-navigation.md) · [参与开发](docs/contributing/README.md) · [项目技能](docs/tooling/project-skills.md)
+
+公开仓库保留可复核的实现与验收摘要。早期私有 Git 历史、个人凭据和原始现场回执留在原环境。

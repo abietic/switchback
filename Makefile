@@ -54,13 +54,15 @@ python-check:
 openspec-check:
 	$(OPENSPEC) validate --all --strict
 
-.PHONY: docs-check docs-check-history
-docs-check:
+.PHONY: docs-check docs-check-history docs-check-tests
+docs-check-tests:
 	python3 -B -m unittest discover -s scripts -p test_docs_check.py
-	python3 -B scripts/docs_check.py $(DOCS_CHECK_FLAGS)
 
-docs-check-history: DOCS_CHECK_FLAGS := --history
-docs-check-history: docs-check
+docs-check: docs-check-tests
+	python3 -B scripts/docs_check.py
+
+docs-check-history: docs-check-tests
+	python3 -B scripts/docs_check.py --history
 
 verify: docs-check fmt-check migration-check generated-protocol-check worker-image-check unit race vet integration secret-scan publication-check python-check openspec-check
 

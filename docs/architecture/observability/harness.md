@@ -267,7 +267,11 @@ Prometheus/Loki/Grafana/Alloy 镜像在实施时核验官方已发布版本与�
 正式稿检查范围：决策一致性、来源路径、占位符、Markdown 结构、Mermaid 语法与 `git diff --check`。本稿的完成不代表 G1–G6 已执行。
 
 [^1]: Prometheus. Metric and label naming. https://prometheus.io/docs/practices/naming/ （核验于 2026-09-05）。
+
 [^2]: Grafana. Alloy loki.source.api. https://grafana.com/docs/alloy/latest/reference/components/loki/loki.source.api/ （核验于 2026-09-05）。
+
 [^3]: Grafana. Loki structured metadata. https://grafana.com/docs/loki/latest/get-started/labels/structured-metadata/ （核验于 2026-09-05）。
+
 [^4]: Agent Client Protocol. CodexAuthMethod.ts. https://github.com/agentclientprotocol/codex-acp/blob/main/src/CodexAuthMethod.ts （扩展定义参考；实施使用锁定版本）。
+
 [^5]: Agent Client Protocol. Session Resume is stabilized. https://agentclientprotocol.com/announcements/session-resume-stabilized （核验于 2026-09-05）。
