@@ -6,7 +6,7 @@ Kimi Code 接入把选路与模型输出校验分开。代理可达、返回可�
 
 ## 刷新后仍看到同一份结果
 
-生产界面迁移保留服务端快照、命令权限和恢复语义。`web-demo/` 的交互示意不能证明服务端已接通。历史[生产 Web 验收](../status/status-2026-07-28-production-web-core-experience.md)把实际打开页面与真实 Assistant 链路分开记录。
+生产界面迁移保留服务端快照、命令权限和恢复语义。`web-demo/` 的交互示意不能证明服务端已接通。历史[生产 Web 验收](../status/early-acceptance.md#7-月的工作台和模型调用)把实际打开页面与真实 Assistant 链路分开记录。
 
 后续拆分解决了三个问题。服务端用[连续性读取](../../internal/eventingprojection/application/view_continuity_reader.go)协调快照和续读，前端先按[对应视图解码](../../web/src/projections/decoders/)，再由[本地副本](../../web/src/state/clientViewReplica.ts)处理增量。测试中的示例数据和构造工具不能绕过生产解码入口。重连时还要验证游标缺口与陈旧响应。见[展示流持久性](../architecture/agent-display-stream-durability.md)与[生产 Web 变更](../../openspec/changes/production-web-core-experience/tasks.md)。
 

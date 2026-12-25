@@ -47,8 +47,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	testGit(t, repo, "init", "-q")
-	// A private-history-free DAG: an empty synthetic baseline and a minimal
-	// candidate. No source repository, alternates or inherited author metadata.
+	// Keep synthetic commits independent of the developer's Git configuration.
 	testGit(t, repo, "commit", "--allow-empty", "-m", "synthetic baseline")
 	baseline := testGit(t, repo, "rev-parse", "HEAD")
 	f := &fixture{t: t, repo: repo, baseline: baseline, project: "switchback-obsv-fixture01", output: filepath.Join(root, "claim")}
@@ -93,6 +92,34 @@ func (f *fixture) invoke(args ...string) (int, string, string) {
 	c := runWithBaseline(context.Background(), f.repo, args, &out, &err, f.docker, f.baseline)
 	return c, out.String(), err.String()
 }
+func TestPublicBuildBaseline(t *testing.T) {
+	root := testGit(t, ".", "rev-parse", "--show-toplevel")
+	head := testGit(t, root, "rev-parse", "HEAD")
+	want := "private root must be directory mode 0700"
+	if testGit(t, root, "rev-parse", "--is-shallow-repository") == "true" &&
+		!strings.Contains(testGit(t, root, "rev-list", "--max-parents=0", head), integrationBase) {
+		// A shallow checkout cannot establish ancestry beyond its cutoff.
+		want = "candidate does not contain integration baseline"
+	}
+	f := newFixture(t)
+	// A full checkout must reach evidence validation. An unrelated Git root
+	// must fail the ancestry check. Neither path should reach Docker.
+	if err := os.Chmod(f.output, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ repo, commit, want string }{
+		{root, head, want},
+		{f.repo, f.commit, "candidate does not contain integration baseline"},
+	} {
+		var stderr bytes.Buffer
+		args := []string{"check", tc.commit, f.project, f.output}
+		code := Run(context.Background(), tc.repo, args, io.Discard, &stderr, f.docker)
+		if code != 1 || !strings.Contains(stderr.String(), tc.want) || f.dockerCalled {
+			t.Fatalf("want %q before Docker, exit=%d stderr=%q", tc.want, code, stderr.String())
+		}
+	}
+}
+
 func TestBuildRejectsNonHeadCommitBeforeDocker(t *testing.T) {
 	f := newFixture(t)
 	previous := f.commit

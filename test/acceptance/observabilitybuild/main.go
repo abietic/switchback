@@ -11,7 +11,8 @@ import (
 	"strings"
 )
 
-const integrationBase = "8fdbe6b556a0602b8392a2eed0e09b9e007542d1"
+// Pin the published root. Candidates from unrelated repositories still fail closed.
+const integrationBase = "cf6571aaf2999b632831870b6b0e10e265a2fb6a"
 
 type DockerCommand func(context.Context, []string, io.Writer, io.Writer) error
 

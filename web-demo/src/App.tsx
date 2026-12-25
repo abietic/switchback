@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { currentUser } from '@/mock/data';
 import { useEngine, startHeartbeat } from '@/mock/engine';
 import Home from '@/views/Home';
 import AssistantView from '@/views/AssistantView';
@@ -81,7 +82,7 @@ function Shell({ children }: { children: ReactNode }) {
             <span className={cn('size-1.5 rounded-full', running > 0 ? 'pulse-dot bg-teal-400' : 'bg-zinc-500')} />
             {running > 0 ? `${running} 个 Worker 运行中` : '无运行中的 Worker'}
           </div>
-          <p className="mt-1.5 truncate font-mono text-[10px] text-muted-foreground/60">SingleUserLocalProfile · 于海川</p>
+          <p className="mt-1.5 truncate font-mono text-[10px] text-muted-foreground/60">SingleUserLocalProfile · {currentUser}</p>
         </div>
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">{children}</main>

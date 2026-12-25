@@ -1,6 +1,6 @@
 ## Context
 
-Switchback / Switchback is being shaped from an internal platform idea into a concrete backend architecture. The core risk is not a missing framework; it is ambiguity in module responsibility. Assistant, Worker, Evolution, Delivery, EventCenter, LLMProxy, Skilling, and Gateway can all appear to "coordinate work" unless their boundaries are made explicit.
+Switchback is being shaped from an internal platform idea into a concrete backend architecture. The core risk is not a missing framework; it is ambiguity in module responsibility. Assistant, Worker, Evolution, Delivery, EventCenter, LLMProxy, Skilling, and Gateway can all appear to "coordinate work" unless their boundaries are made explicit.
 
 The current baseline is a Go monorepo using DDD-style boundaries, PostgreSQL transactional outbox and governed-context revisions, a local filesystem ObjectStore adapter, OpenViking as the required active-context retrieval projection, and LiteLLM as the P0 model gateway. RocketMQ and S3-compatible endpoints are P1 integration profiles; MongoDB, Jenkins, local GitLab, Kubernetes on developer machines, MinIO, and LLMGateway are not P0 dependencies.
 

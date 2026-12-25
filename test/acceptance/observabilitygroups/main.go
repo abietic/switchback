@@ -125,10 +125,7 @@ func checkCommit(base, exportPath string) error {
 	if err != nil {
 		return err
 	}
-	var additions []registeredAddition
-	if strings.TrimSpace(string(resolved)) == registeredBaseline {
-		additions = registeredAdditions
-	}
+	additions := additionsByBaseline[strings.TrimSpace(string(resolved))]
 	seen := map[string]bool{}
 	for _, entry := range additions {
 		if entry.ID == "" || seen[entry.ID] {
@@ -451,7 +448,7 @@ func command(dir, name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// A manifest contains no private Git objects, source archive or author metadata.
+// A manifest binds normalized function bodies to their build groups.
 // Export requires the strict commit gate to pass; CI only consumes reviewed data.
 type portableManifest struct {
 	Version    int                `json:"version"`

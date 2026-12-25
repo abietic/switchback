@@ -4,7 +4,7 @@
 
 日期：2026-09-11。状态：用户于 2026-09-13 确认本书面设计；进入实现计划阶段，尚未进入生产代码实现。
 
-适用基线：`3a5c51cce15231514c3a0af95a81005f01ec913b`。延续[观测与 YHC 总设计](harness.md)及 active [durable-observability-projection](../../../openspec/changes/durable-observability-projection/design.md)。本文经确认后修订该 change，不同步或归档主 spec，不把旧测试通过等同于完整验收通过。
+延续[观测与 YHC 总设计](harness.md)及 active [durable-observability-projection](../../../openspec/changes/durable-observability-projection/design.md)。本文经确认后修订该 change，不同步或归档主 spec，不把旧测试通过等同于完整验收通过。
 
 ## 🎯 决策与保证
 

@@ -48,7 +48,7 @@ func TestMaterializerCreatesCleanGitWorkingCopyWithoutMutatingFixture(t *testing
 	if err != nil {
 		t.Fatalf("git log error = %v", err)
 	}
-	if got, want := strings.TrimSpace(string(output)), "Switchback Spike|spike@switchback.local|fixture: baseline"; got != want {
+	if got, want := strings.TrimSpace(string(output)), "Switchback Spike|spike@example.invalid|fixture: baseline"; got != want {
 		t.Fatalf("git baseline = %q, want %q", got, want)
 	}
 	if got, want := treeDigest(t, fixture), before; got != want {
@@ -75,7 +75,7 @@ func TestMaterializerSanitizesInheritedGitIdentity(t *testing.T) {
 	}
 
 	workingCopy := materialized.WorkingCopy.ContainerPath
-	assertGitOutput(t, workingCopy, []string{"log", "-1", "--format=%an|%ae|%cn|%ce|%s"}, "Switchback Spike|spike@switchback.local|Switchback Spike|spike@switchback.local|fixture: baseline")
+	assertGitOutput(t, workingCopy, []string{"log", "-1", "--format=%an|%ae|%cn|%ce|%s"}, "Switchback Spike|spike@example.invalid|Switchback Spike|spike@example.invalid|fixture: baseline")
 	assertGitOutput(t, workingCopy, []string{"branch", "--show-current"}, "main")
 	assertGitOutput(t, workingCopy, []string{"status", "--porcelain"}, "")
 }

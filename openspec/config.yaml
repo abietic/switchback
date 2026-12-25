@@ -1,7 +1,7 @@
 schema: spec-driven
 
 context: |
-  Switchback / Switchback is an internal cloud platform for end-to-end requirement delivery.
+  Switchback is an internal cloud platform for end-to-end requirement delivery.
   The initial backend design is a Go DDD-style monorepo with bounded contexts for
   Assistant interaction, Task orchestration, Worker runtime, Evolution/Inspiration,
   EventCenter/Frontier/Delivery, LLMProxy, and Skilling.

@@ -82,7 +82,7 @@ These global metadata diagnostics are for trusted local operators; use the inter
 
 The controlled localproduct fixture uses real PostgreSQL settlement/queued continuation and a channel-blocked remote projector, with Runtime/Agent I/O replaced. Its 20 healthy/outage pairs are separate evidence from physical Runtime G4. Physical G4 requires the actual Docker/model path and outage p95 increase at most 1 second, with every measured transition at most 5 seconds. Synthetic Langfuse source probes and direct journal Apply tests are not physical G4.
 
-Fresh-volume Compose initialization was physically verified on 2026-09-10 in isolated projects `switchback-obsv-h4sqtg01` and `switchback-obsv-h4sqtg02`, each reaching migration `000023` without a manual PGUSER override. `init-postgres.sh` passes the configured `POSTGRES_USER` as `PGUSER` for first-init migrations; an already initialized volume does not verify this first-init behavior.
+Fresh-volume Compose initialization was physically verified on 2026-09-10 in two isolated projects, each reaching migration `000023` without a manual PGUSER override. `init-postgres.sh` passes the configured `POSTGRES_USER` as `PGUSER` for first-init migrations; an already initialized volume does not verify this first-init behavior.
 
 ## Historical physical gate failure: late model observations
 

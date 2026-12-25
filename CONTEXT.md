@@ -9,7 +9,7 @@
 | Term | Definition |
 | --- | --- |
 | Switchback | 公司内部云端端到端需求交付平台。 |
-| Switchback | Switchback 的 Web 产品形态或前端体验名称，具体命名边界待确认。 |
+| Web 工作台 | 用户创建任务、查看 Worker 进度和验收交付的前端界面。 |
 | Requirement Delivery | 从自然语言需求到澄清、任务规格、执行、产物、反馈、知识沉淀的闭环。 |
 | Tenant | 权限、数据、配置、审计和成本统计的组织边界。 |
 | SingleUserLocalProfile | M1 本机单用户部署模式；服务端配置固定 tenant/actor，默认仅监听 loopback，不提供登录、SSO 或动态 Membership，但保留完整 tenant/user 字段和可替换授权端口。 |

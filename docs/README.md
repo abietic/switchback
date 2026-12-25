@@ -13,7 +13,7 @@
 ## 修改和验证
 
 - 要解释具体行为，从[一次建单](agent-navigation.md#建单成功后为什么还没开始执行)追到实现。要动代码，按[改动范围](contributing/scenarios.md)选回归场景。
-- [参与开发](contributing/README.md) · [本地验证](contributing/verification.md) · [公开 CI](ci-public-snapshot.md) · [维护文档](contributing/documentation.md) · [项目技能](tooling/project-skills.md)
+- [参与开发](contributing/README.md) · [本地验证](contributing/verification.md) · [公开 CI](ci.md) · [维护文档](contributing/documentation.md) · [项目技能](tooling/project-skills.md)
 
 ## 核实进度与设计
 

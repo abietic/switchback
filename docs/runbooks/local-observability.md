@@ -117,7 +117,7 @@ Projection and runtime alerts require sample_available=1, sample_current=1 and a
 Reproduce alert semantics without starting the product:
 
 ```sh
-SWITCHBACK_OBSERVABILITY_NATIVE_TEST=1 GOCACHE=/private/tmp/Switchback-supplements-go-build go test ./internal/architecture -run TestLocalObservabilityPromQL -count=1 -v
+SWITCHBACK_OBSERVABILITY_NATIVE_TEST=1 go test ./internal/architecture -run TestLocalObservabilityPromQL -count=1 -v
 ```
 
 This explicit native gate uses the cached digest-pinned Prometheus image, no network, read-only generated fixtures and temporary storage. It extracts actual provisioned expressions and checks 23 scenarios. Without the opt-in environment variable, ordinary Go tests report this test skipped and need no Docker daemon. There are no new Go dependencies.
@@ -125,7 +125,7 @@ This explicit native gate uses the cached digest-pinned Prometheus image, no net
 The always-on `TestLocalObservabilityExploreEnvelopeContract` decodes all four delivered URLs against the real `telemetry.Event` JSON shape. With an already running isolated Alloy/Loki fixture and a task-owned wget-capable client on that network, run:
 
 ```sh
-SWITCHBACK_OBSERVABILITY_LOG_CLIENT=switchback-obsv-stack-0929-prometheus-1 GOCACHE=/private/tmp/Switchback-supplements-go-build go test ./internal/architecture -run TestLocalObservabilityExploreNative -count=1 -v
+SWITCHBACK_OBSERVABILITY_LOG_CLIENT="${CLIENT_CONTAINER:?set the isolated client container name}" go test ./internal/architecture -run TestLocalObservabilityExploreNative -count=1 -v
 ```
 
 The opt-in native test marshals two actual `telemetry.Event` values with distinct `Scope.WorkerRunID` fields, pushes them through Alloy, executes each delivered Explore query and verifies the exact matching timestamp/body while excluding the other Run. It also checks exactly four indexed labels. These are synthetic typed-envelope fixtures, not evidence of production Worker log wiring. Without the client variable, this native test explicitly skips.

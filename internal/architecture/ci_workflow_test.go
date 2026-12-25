@@ -13,7 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-type privateCIWorkflow struct {
+type ciWorkflow struct {
 	On          map[string]any    `yaml:"on"`
 	Permissions map[string]string `yaml:"permissions"`
 	Jobs        map[string]struct {
@@ -33,21 +33,21 @@ type privateCIWorkflow struct {
 	} `yaml:"jobs"`
 }
 
-func loadPrivateCI(t *testing.T) (privateCIWorkflow, string) {
+func loadCIWorkflow(t *testing.T) (ciWorkflow, string) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var workflow privateCIWorkflow
+	var workflow ciWorkflow
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
 	return workflow, string(data)
 }
 
-func TestPrivateCIContract(t *testing.T) {
-	workflow, source := loadPrivateCI(t)
+func TestCIContract(t *testing.T) {
+	workflow, source := loadCIWorkflow(t)
 	if len(workflow.On) != 2 {
 		t.Fatal("CI must have exactly PR and master push triggers")
 	}
@@ -87,10 +87,21 @@ func TestPrivateCIContract(t *testing.T) {
 		t.Fatal("PostgreSQL CI must pin the verified linux/amd64 PG17.10 image")
 	}
 	staticCacheDisabled := false
+	fullHistory := false
+	checksPublicationRange := false
 	for _, step := range workflow.Jobs["static"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") {
+			fullHistory = step.With["fetch-depth"] == 0
+		}
+		if step.Run == "make publication-check-history" {
+			checksPublicationRange = step.Env["PUBLICATION_BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+		}
 		if strings.HasPrefix(step.Uses, "actions/setup-go@") {
 			staticCacheDisabled = step.With["cache"] == false
 		}
+	}
+	if !fullHistory || !checksPublicationRange {
+		t.Fatal("static checks must scan the event commit range with complete history")
 	}
 	if !staticCacheDisabled {
 		t.Fatal("static test cache must not be restored")
@@ -115,8 +126,8 @@ func TestPrivateCIContract(t *testing.T) {
 	}
 }
 
-func TestPrivateCIRequiredRejectsIncompleteOrUnsuccessfulResults(t *testing.T) {
-	workflow, _ := loadPrivateCI(t)
+func TestCIRequiredRejectsIncompleteOrUnsuccessfulResults(t *testing.T) {
+	workflow, _ := loadCIWorkflow(t)
 	steps := workflow.Jobs["required"].Steps
 	if len(steps) != 1 || steps[0].Env["JOB_RESULTS"] != "${{ toJSON(needs) }}" {
 		t.Fatal("Required must consume real needs")

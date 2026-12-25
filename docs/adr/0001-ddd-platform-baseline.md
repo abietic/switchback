@@ -6,7 +6,7 @@ Accepted as draft baseline.
 
 ## Context
 
-Switchback / Switchback 需要把公司内部中台能力、Coding Agent、Skill/MCP、飞书入口、模型代理、知识演进和异步交付统一到一个端到端需求交付平台中。
+Switchback 需要把公司内部中台能力、Coding Agent、Skill/MCP、飞书入口、模型代理、知识演进和异步交付统一到一个端到端需求交付平台中。
 
 如果直接按技术组件拆服务，容易出现以下问题：
 
