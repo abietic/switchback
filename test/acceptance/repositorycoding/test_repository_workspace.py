@@ -1,6 +1,8 @@
 import hashlib
 import json
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -51,6 +53,48 @@ class RepositoryWorkspaceTests(unittest.TestCase):
         result = self.run_tool("prepare", output)
         self.assertEqual(result.returncode, 0, result.stderr)
         return output
+
+    def test_published_examples_use_the_correct_tree_and_artifact_digests(self):
+        # Use the documented flags but never evaluate shell text or accept paths from Markdown.
+        for guide in ("guides/first-run.md", "runbooks/repository-coding.md"):
+            with self.subTest(guide=guide):
+                text = (ROOT / "docs" / guide).read_text(encoding="utf-8").replace("\\\n", " ")
+                commands = [shlex.split(line) for line in re.findall(
+                    r"^[ \t]*python3 (?:-B )?scripts/repository_workspace\.py (.+)$", text, re.M)]
+                self.assertEqual([cmd[0] for cmd in commands], ["prepare", "replay"])
+                root = self.root / guide.split("/")[0]
+                root.mkdir()
+                values = {
+                    ".": self.repo, "$TARGET_REPO": self.repo, "$base": self.commit,
+                    "$work/base": root / "base", "$RUN_DIR/base": root / "base",
+                    "$work/replay": root / "replay", "$RUN_DIR/replay": root / "replay",
+                    "$DOWNLOADED_PATCH": self.patch, "$work/add.patch": self.patch,
+                    "$ARTIFACT_SHA256": "sha256:" + self.digest, "sha256:$digest": "sha256:" + self.digest,
+                }
+
+                def invoke(command):
+                    args = [word if re.fullmatch(r"--[a-z0-9-]+", word) else str(values[word])
+                            for word in command[1:]]
+                    return subprocess.run(["python3", "-B", str(SCRIPT), command[0], *args],
+                                          cwd=root, text=True, capture_output=True)
+
+                prepared = invoke(commands[0])
+                self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                baseline = json.loads((root / "base/manifest.json").read_text())
+                if guide.startswith("runbooks/"):
+                    values["$source_digest"] = "0" * 64
+                    rejected = invoke(commands[1])
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertIn("source tree SHA-256 mismatch", rejected.stderr)
+                    self.assertFalse((root / "replay").exists())
+                values["$source_digest"] = baseline["source_sha256"]
+                replayed = invoke(commands[1])
+                self.assertEqual(replayed.returncode, 0, replayed.stderr)
+                self.assertEqual((root / "base/source/tracked.txt").read_text(), "before\n")
+                self.assertEqual((root / "replay/source/tracked.txt").read_text(), "after\n")
+                replay = json.loads((root / "replay/manifest.json").read_text())
+                self.assertEqual(replay["source_sha256"], baseline["source_sha256"])
+                self.assertEqual(replay["patch_sha256"], values["$ARTIFACT_SHA256"])
 
     def test_prepare_and_replay_accept_artifact_and_legacy_digests(self):
         self.prepare()

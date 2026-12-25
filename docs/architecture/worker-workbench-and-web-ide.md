@@ -8,11 +8,11 @@ _Confirmed design for the post-M2 Worker interaction surface, 2026-07-25._
 
 M2 proves that Assistant can clarify, create an exact TaskSpec and dispatch a real Worker. It reuses the M1 Worker execution and review path. Product testing exposed gaps in that reused path, but folding their implementation into the Assistant change would mix Interaction, Task, Worker Runtime, Eventing, Artifact and frontend ownership.
 
-The work is split into two OpenSpec changes:
+The design split the work into two OpenSpec changes. The first is now archived. For current user actions, see the [delivery guide](../guides/delivery.md).
 
 | Change | Purpose | M2 dependency |
 | --- | --- | --- |
-| [`worker-workbench-interaction-hardening`](../../openspec/changes/worker-workbench-interaction-hardening/) | Correct delivered chat, durable Agent/Tool history and Artifact review | Correctness fix and real multi-turn acceptance are required before M2 archive |
+| [`worker-workbench-interaction-hardening`](../../openspec/changes/archive/2026-07-26-worker-workbench-interaction-hardening/) | Correct delivered chat, durable Agent/Tool history and Artifact review | Correctness fix and real multi-turn acceptance are required before M2 archive |
 | [`worker-web-ide-session-process`](../../openspec/changes/worker-web-ide-session-process/) | Optional managed browser IDE inside the Worker Runtime | Does not block M2 |
 
 ```mermaid

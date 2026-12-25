@@ -1,4 +1,15 @@
-# Argus delivery review feedback
+# 读取和接入 Argus 评审
+
+在 Worker 详情中先选产物和版本。报告显示「Argus 独立审核」，补丁显示「Argus 代码评审」。用「刷新审核状态」图标重读当前产物的回执。未读到回执、正在重试、评审认为需要返工各有不同含义。是否[验收交付](../guides/delivery.md#验收或返工)仍由发起人决定。
+
+| 要接入的结果 | 对应入口 |
+| --- | --- |
+| 可信审核方已完成报告评审 | [按当前交付写入回执](#record-an-external-report-review) |
+| 同一 Task 有多份报告 | [按系列核对版本](#named-report-versions) · [自动审核报告](#automatic-local-argus-review) |
+| 已独立检查冻结补丁 | [挂载只读评审目录](#read-independent-argus-patch-observations) |
+| 需要随交付自动检查补丁 | [自动静态评审](#run-automatic-static-patch-reviews) · [离线复测](#reproduce-a-crash-and-targeted-rework-offline) |
+
+## Record an external report review
 
 Apply migration `000028` before starting a Backend build that includes review feedback. Enable result recording on the local Backend with `SWITCHBACK_DELIVERY_REVIEW_TOKEN_SHA256`. Set it to the lowercase SHA-256 of a randomly generated 32-byte bearer token. Provision the token itself to the trusted reviewer adapter and keep it outside the repository, Worker image and browser. The Compose deployment passes the digest to the Backend.
 
@@ -22,7 +33,7 @@ Send the verified reviewer result to `POST /api/v1/tasks/{task_id}/delivery-revi
 
 Use `passed` with `findings: []`, or `rework_required` with one to twenty findings. A successful request returns the recorded receipt. Resending the same review run and payload returns the same receipt, even after Task acceptance. A conflicting replay, stale delivery or a second result for the same report is rejected.
 
-`GET /api/v1/tasks/{task_id}/delivery-review` returns the current Task revision and its current report's review, or `review: null`. In the production Worker page, select **Check Argus review** under **Delivery review**. A rework replaces the current report's review view as the Task moves to a new delivery. The separate **Accept** and **Request rework** actions remain available through the Task initiator's command path.
+`GET /api/v1/tasks/{task_id}/delivery-review` returns the current Task revision and its current report's review, or `review: null`. After rework, use the new delivery to check its report. For an older result, query the exact Artifact below. The [refresh button](../../web/src/features/worker/DeliveryReviewFeedback.tsx) is labelled `Check Argus review` for screen readers. It neither accepts nor sends back a Task.
 
 ## Named report versions
 
@@ -40,13 +51,15 @@ of the same report. A plain Markdown response to a targeted rework inherits
 the selected report's key. A named response to that rework must contain only
 that key. Existing single reports retain their unnamed version history.
 
-In the Worker workbench, choose **Report series**, then **Delivery version**.
-**Compare with** lists versions of that series in the same Task. Each panel
-loads its own frozen receipt through
+In the [workbench](../../web/src/features/worker/workbench/ArtifactWorkbench.tsx), choose **报告** (Report series), then **版本** (Delivery version). The series selector appears for named reports or multiple series. With multiple versions, **对照** (Compare with) lists other versions of that series in the same Task.
+
+Each panel loads its own frozen receipt through
 `GET /api/v1/tasks/{task_id}/artifacts/{artifact_id}/delivery-review`.
 The response is the existing receipt when recorded. Until then it returns
 `404 target_unavailable` and includes `review_status` only if the authorized
-frozen report has a matching job. The status gives the exact Artifact ID,
+frozen report has a matching job.
+
+The status gives the exact Artifact ID,
 WorkerRun ID, SHA-256 and one of `queued`, `running`, `retrying`, `failed` or
 `superseded`. The workbench refreshes active jobs while their version is
 selected. Failed and superseded jobs display a status without a receipt.
@@ -70,6 +83,7 @@ The Linux/ARM64 reference reviewer for this market profile was built from
 with Go 1.26.4, `GOARM64=v8.0`, `CGO_ENABLED=0`, `-mod=readonly`,
 `-trimpath -buildvcs=false`, and `-ldflags "-X main.version=dd05631ed8d899c947128c71fec23e83c61fd5e5"`.
 The binary SHA-256 is `8f49856ed4f14c1316d099c312514125ddd16043ab17c239069733736cb5ef38`.
+
 For Compose, bind-mount the configuration, Argus executable and evidence directory
 read-only in a local override. The Backend starts automatic review when this
 configuration is present. Use an operator-approved Argus build that provides
@@ -96,7 +110,9 @@ digits). Its accompanying summary is excluded from automatic domain report
 review, even if that turn generated no patch. The Backend checks the stored
 Task revision identity when queuing work, opening the frozen input and
 committing a result. Earlier pending jobs for such summaries become
-`superseded` when reclaimed. Existing receipts and the explicit review API
+`superseded` when reclaimed.
+
+Existing receipts and the explicit review API
 remain available. Regular report Tasks retain per-report review, including
 deliveries that also carry a patch.
 
@@ -190,6 +206,7 @@ python3 scripts/stage-patch-review --delivery "$FROZEN_DELIVERY" \
 
 Staging atomically creates a private file named for the artifact. Repeating
 identical input succeeds. Conflicting content never replaces a staged file.
+
 The Backend checks the CLI encoding, policy, request and review ID on each
 read. It verifies the authenticated tenant, initiator, Workspace, delivered
 revision, WorkerRun, artifact, base and checkpoint against PostgreSQL. A
@@ -221,6 +238,7 @@ windows. Even an empty window requires DELETE on `projection_deltas` and
 `conversation_id` on `assistant_creation_intent_bindings`. Resolve any
 `Worker projection access missing` error on the execution role before
 dispatch. These are incremental checks, not a complete role definition.
+
 Patch review and targeted rework additionally use `FOR SHARE` on
 `artifact_refs`, which requires UPDATE privilege on at least one column.
 In a disposable test database, granting column-level UPDATE on `visible_at`

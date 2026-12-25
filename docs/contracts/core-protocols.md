@@ -1,8 +1,15 @@
 # Core Protocol Contracts
 
-> 状态：v0.2 草案。
->
-> 这些契约是模块间边界的第一批稳定语言。字段名可以随实现调整，但语义、来源、权限和版本策略必须保留。
+这份 v0.2 草案约定模块边界上的语义、来源、权限和版本策略。接入具体 API 时，对照[版本化 Go 类型](../../internal/contracts/v1/)、[JSON Schema](../../api/schema/v1/)和[处理入口](../agent-navigation.md)核对实际字段。
+
+| 从哪一步查 | 相关契约 |
+| --- | --- |
+| 发起任务 | [准备度](#taskreadinessassessment-v1) → [创建意图](#explicittaskcreationintent-v1) → [TaskSpec](#taskspec-v1) → [Task 状态](#lightweight-task-v1) |
+| 等待和调度 | [容量与分配队列](#workersession-continuity-quota-and-allocation-queue-v1) → [会话内派发](#sessiontaskqueue-and-dispatch-permit-v1) → [启动快照](#workersession-assignment-and-start-snapshot-v1) |
+| 选择和修改源码 | [授权](#tenant-and-workspace-authorization-v1) · [固定提交](#repositoryselectionsnapshot-v1) · [WorkingCopy](#workingcopy-v1) · [Apply](#workspaceapply-v1) |
+| 跟踪执行 | [Session](#workersession-v1) · [Run](#workerrun-identity-v1) · [Turn](#agentturn-v1) · [心跳](#runtimeheartbeat-v1) · [恢复](#runtimerecoveryincident-v1) |
+| 渠道与显示 | [会话绑定](#channelthreadbinding-and-inbound-routing-v1) · [工作区切换](#conversationrollover-v1) · [快照](#projectionsnapshot-v1) · [增量](#projectiondelta-v1) |
+| 审计与治理 | [Trace](#tracemanifest-and-data-lifecycle-v1) · [产物](#artifactref-v1) · [Truth](#truth-v1) · [能力授权](#capabilityinstallgrant-v1) · [模型元数据](#llmproxy-metadata-v1) |
 
 ## Shared Rules
 
@@ -397,7 +404,7 @@ Invariants:
 | `terminal_reason` | string | yes | 固定为 `worker_session_absolute_expired`。 |
 | `bound_task_id` | string | optional | 到期时绑定的 Task。 |
 | `terminal_checkpoint_ref` | object | optional | latest proven durable checkpoint、digest、capture time 与 coverage。 |
-| `artifact_results` | array | yes | 已保留 Artifact refs 及 `partial|complete` completeness。 |
+| `artifact_results` | array | yes | 已保留的 Artifact 引用及完整性标记 `partial` 或 `complete`。 |
 | `cancellation_evidence`, `fencing_evidence` | object | yes | cancel/drain 结果与旧 generation/container/mount lease 失权证据。 |
 | `external_effect_state` | enum | yes | `none`、`known_succeeded`、`known_failed`、`unknown`。 |
 | `occurred_at` | timestamp | yes | 服务端提交终态的时间。 |
@@ -813,7 +820,7 @@ P0 payload minimums:
 
 | Part type | Minimum payload |
 | --- | --- |
-| `text` | `format: plain|markdown|code`、`content`、可选 `language`。 |
+| `text` | `format` 取 `plain`、`markdown` 或 `code`。正文为 `content`，可选 `language`。 |
 | `reasoning_summary` | `format`、`content`；只能包含显式用户可见 summary。 |
 | `tool` | canonical `tool_invocation_id`、tool name、过滤后的 normalized args/result summary、effect/risk summary、timing。 |
 | `activity` | canonical `activity_id`、kind、label、status、可选 progress/detail summary。 |

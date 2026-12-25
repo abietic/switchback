@@ -143,89 +143,26 @@ Do not manually edit PostgreSQL rows, finalized ObjectStore objects, Trace manif
 
 ## Local operation
 
-### Prerequisites
-
-- Go version compatible with `go.mod`
-- Docker Desktop or a Docker-compatible Engine with Compose
-- Node.js and npm for `web/`
-- `openssl` for local secret generation
-- Provider keys only when running real-provider acceptance
-
-All generated credentials, `.switchback/`, `runtime-data/`, dependency directories, databases, and logs are ignored by Git.
-
 ### Start the local topology
 
-```bash
-make local-env
-make local-config
-make local-up
-curl --fail http://127.0.0.1:8080/healthz
-```
-
-`make local-up` performs these operations in order:
-
-1. Builds the Backend and Worker images.
-2. Resolves the Worker image to an immutable Docker image ID and writes it to ignored `deploy/local/.env`.
-3. Builds the React/Vite bundle and packages it in the loopback-only `switchback-web` Nginx image.
-4. Starts Switchback Web, PostgreSQL, Backend, Langfuse Web/worker, ClickHouse, MinIO, and Redis.
-5. Exposes Switchback Web, Backend, and Langfuse only on loopback.
-6. Gives the Docker Socket only to Backend; sibling Workers are created dynamically and are not Compose services.
-
-Open Switchback Web at `http://127.0.0.1:4173` and Langfuse at `http://127.0.0.1:3000`. The generated Langfuse login password remains in ignored `deploy/local/.env`.
-
-Check all three loopback entry points:
-
-```bash
-curl --fail http://127.0.0.1:4173/healthz
-curl --fail http://127.0.0.1:4173/api/v1/views/task_summary/index
-curl --fail http://127.0.0.1:3000/api/public/health
-```
-
-`switchback-web` serves the compiled SPA and proxies `/api` to Backend on the private Compose path with response buffering disabled for SSE. Production routes load complete Frontier snapshots, subscribe from the returned cursor and atomically resync the affected view when required; demo data is test-only. Run `npm --prefix web run dev` only when frontend hot reload is specifically required, and stop the Compose `switchback-web` service or select a different Vite port first.
+Use the [local stack guide](../guides/local-stack.md) for prerequisites, generated files, startup order and health checks. The default stack builds images for Web, Backend, Assistant LiteLLM and Worker before it pins the Worker image ID. The Backend starts sibling Worker containers on demand. For an exact repository snapshot or personal subscription, use the [deployment selector](../guides/README.md).
 
 ### Operate the Worker Workbench
 
-WorkerDetail is both the durable interaction history and the Artifact review
-surface. It reconstructs historical Agent/Tool output from server-owned
-DisplayCheckpoints; the browser never parses raw ACP Trace.
+Follow [delivery version review](../guides/delivery.md) to inspect artifacts, verify the current revision and choose an action. After acceptance, a supported standalone follow-up on a live, unbound Session leaves the completed Task unchanged. Check the [domain tests](../../internal/taskorchestration/domain/acceptance_test.go) for this boundary.
 
-For a manual check:
+PostgreSQL display checkpoints retain the Agent and Tool history. After a reconnect the transient SSE overlay must converge to the durable history. A terminal Turn without reconstructable history must say `non_backfillable`. The browser does not parse raw ACP Trace.
 
-1. Open one delivered Worker and confirm the latest Run/Turn group contains the
-   user prompt, expanded Agent Markdown and collapsed Tool Calls.
-2. Send ordinary feedback. A delivered bound Task must expose
-   `task.continue`, create a new WorkerRun/AgentTurn in the same Task and
-   WorkerSession, and return the Task through `running` to `delivered`.
-3. Use Request changes for explicit rework. It uses the same continuation
-   authority with `interaction_kind=rework`.
-4. Accept the delivery. The canonical Task remains `completed`, rendered as
-   `Accepted`; acceptance does not close the WorkerSession.
-5. Send another message. It must use `worker.follow_up`, create a standalone
-   WorkerRun in the same live WorkerSession, and leave the accepted Task
-   revision unchanged.
-6. Review Report, Diff and Files. Report renders safe Markdown; Patch shows a
-   changed-file tree, unified/split diff and hunk navigation. Integrity failure
-   disables rendering/download rather than showing unverified bytes.
+### Check the repository and failure paths
 
-Every command carries the complete projected Task/Session/Run/Turn revision
-tuple. On `stale_target`, refresh the projection and explicitly resend; the
-browser preserves the draft but never automatically retargets it.
-
-Display history is stored in PostgreSQL `worker_display_checkpoints` and joined
-to canonical Run/Turn identity. Transient SSE text is only a low-latency overlay.
-Refresh and reconnect must converge to the checkpoint, and terminal Turns
-without reconstructable history must say `non_backfillable` rather than invent
-content.
-
-### Run deterministic acceptance
+See [test prerequisites](../contributing/verification.md) before running `make verify`. Failure acceptance can start its own PostgreSQL container when no test database is configured.
 
 ```bash
 make verify
 make failure-acceptance
-make runtime-recovery-acceptance
 ```
 
-`make verify` runs formatting, migrations, generated protocol, image provenance, unit, race, vet, PostgreSQL integration, secret scan, and OpenSpec gates. `make failure-acceptance` emits a machine-readable summary under ignored `runtime-data/failure-acceptance/` and covers:
+`make failure-acceptance` emits a machine-readable summary under ignored `runtime-data/failure-acceptance/` and covers:
 
 - invalid provider credential
 - Artifact checksum mismatch
@@ -235,7 +172,9 @@ make runtime-recovery-acceptance
 - Runtime loss
 - Docker cleanup failure and reconciliation
 
-`make runtime-recovery-acceptance` currently collects recovery evidence; it is
+### Test recovery with a provider
+
+`make runtime-recovery-acceptance` collects recovery evidence; it is
 not by itself a promotion pass. It requires a mode-`0600` DeepSeek key, records
 the exact deterministic tests that passed, then runs the fixed-image
 `idle_between_turns_manual_replacement` case with exact AgentSession retention,
@@ -265,11 +204,7 @@ SWITCHBACK_REAL_PROVIDER_MODE=invalid-credential \
 
 ### Stop or reset
 
-```bash
-make local-down
-```
-
-This removes Compose containers and networks but preserves named volumes and `.switchback/local`. To perform a destructive reset, first stop all Switchback containers, take any required backup, then remove the Switchback Compose volumes and `.switchback/local` explicitly. There is intentionally no default `make` target that deletes durable data.
+Check [resource ownership and shutdown](../guides/local-stack.md#停止自己启动的默认栈) before stopping services. Keep durable volumes and host data for rollback. A database reset requires a separate decision and a verified backup.
 
 ## Migration and rollback
 
@@ -277,14 +212,14 @@ This removes Compose containers and networks but preserves named volumes and `.s
 
 Migration files use six-digit monotonic names and exact `-- migrate:up` / `-- migrate:down` sections. `make migration-check` validates ordering and shape.
 
-On a fresh PostgreSQL volume, `deploy/local/init-postgres.sh` creates `switchback` and applies every `up` section in order. PostgreSQL only runs `/docker-entrypoint-initdb.d` scripts for an empty data directory; changing a migration does not upgrade an existing local volume.
+On a fresh volume, [init-postgres.sh](../../deploy/local/init-postgres.sh) creates the databases and invokes [migrate-postgres.sh](../../deploy/local/migrate-postgres.sh). The [Compose migration service](../../deploy/local/compose.yaml) also checks an existing database for missing versions. Backend startup depends on its successful exit. Inspect `switchback_schema_migrations` and the service result before proceeding.
 
 Before an upgrade of an existing environment:
 
 1. Stop new Task admission and WorkerSession allocation.
 2. Record active Runtime identities and fence/clean them through RuntimeSupervisor.
 3. Back up PostgreSQL and `.switchback/local` together.
-4. Apply new migrations in ascending order with `ON_ERROR_STOP=1`.
+4. Use the migration service to apply missing versions in ascending order with `ON_ERROR_STOP=1`.
 5. Start the new Backend and verify health, schema gates, pending Outbox, projections, and ObjectStore references.
 
 Never treat ObjectStore and PostgreSQL as one filesystem transaction. Finalize content first, commit only checksum-verified refs, then let orphan reconciliation handle interrupted cross-store work.
@@ -308,7 +243,7 @@ Runtime recovery and new Display materialization remain independently configurab
 | `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED` | Compose `0`; bare Backend `0` | Keep disabled until the fixed-image active-turn, Backend-restart, failed-fencing/replacement, stale-event, and lifecycle-preemption gates pass. Set to `1` only for controlled acceptance. Setting it back to `0` stops opening new automatic incidents; already-open incidents still reconcile to recovered or exhausted and stored evidence remains. |
 | `SWITCHBACK_WORKER_DISPLAY_PROJECTION_ENABLED` | `1` | Set to `0` on Backend to stop creating new Display streams/checkpoints. Task, Worker, Trace and Artifact execution continue; existing checkpoints remain readable. |
 
-Example:
+For the default stack, [check local files and resource ownership](../guides/local-stack.md#先检查配置) before rebuilding the images and applying both changes. Use the deployment’s own overrides for a dedicated stack.
 
 ```bash
 SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0 \

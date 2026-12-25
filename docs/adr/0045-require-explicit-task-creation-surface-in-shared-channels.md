@@ -23,7 +23,9 @@ In a channel-scoped shared Conversation:
 
 For user-scoped P2P/private interaction and authenticated API calls, policy may accept an unambiguous natural-language create/execute instruction as `explicit_private_request`. Generic consultation, brainstorming and ambiguous requests still enter Assistant clarification.
 
-Creation intent binds the actual actor, interaction scope, source evidence, channel binding and Conversation generation when applicable, exact TaskDraft revision, canonical TaskSpec creation-payload digest, readiness assessment, Workspace resolution, trigger-policy revision, expiry and idempotency key. The versioned digest excludes `creation_intent_ref`, not-yet-assigned Task identity, transport metadata and server timestamps so it has no circular reference. A change to any bound draft/readiness/Workspace/generation fact makes the old intent stale. Conversation rollover never carries an old confirmation into the successor.
+Creation intent binds the actual actor, interaction scope, source evidence, channel binding and Conversation generation when applicable, exact TaskDraft revision, canonical TaskSpec creation-payload digest, readiness assessment, Workspace resolution, trigger-policy revision, expiry and idempotency key. The versioned digest excludes `creation_intent_ref`, not-yet-assigned Task identity, transport metadata and server timestamps so it has no circular reference.
+
+A change to any bound draft/readiness/Workspace/generation fact makes the old intent stale. Conversation rollover never carries an old confirmation into the successor.
 
 Task Orchestration creates Task, its unique TaskSaga and Outbox only after revalidating both independent gates plus actor authorization and current policy. Repeated commands, callbacks or response loss return the original Task identity. Creating a Task does not change the primary Assistant Conversation, default Workspace or any implicit current focus.
 

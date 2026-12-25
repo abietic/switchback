@@ -1,6 +1,8 @@
 # Preserve SessionProcess across AgentTurn terminal reasons
 
-Once Worker accepts a managed start before the source AgentTurn becomes terminal, the resulting SessionProcess survives `completed`, `cancelled`, `timed_out` and `failed` Turn outcomes. `interrupt` is a control action that converges to `cancelled` with `terminal_reason=user_interrupt`; the raw Codex `interrupted` status remains Trace provenance rather than a Switchback AgentTurn state. A Turn terminal event still cancels the ACP prompt, active Tool and every ordinary descendant, but it does not stop or roll back an already accepted SessionProcess. This preserves useful preview servers, watchers and intermediate services even when the Agent's surrounding step ends abnormally.
+Once Worker accepts a managed start before the source AgentTurn becomes terminal, the resulting SessionProcess survives `completed`, `cancelled`, `timed_out` and `failed` Turn outcomes. `interrupt` is a control action that converges to `cancelled` with `terminal_reason=user_interrupt`; the raw Codex `interrupted` status remains Trace provenance rather than a Switchback AgentTurn state.
+
+A Turn terminal event still cancels the ACP prompt, active Tool and every ordinary descendant, but it does not stop or roll back an already accepted SessionProcess. This preserves useful preview servers, watchers and intermediate services even when the Agent's surrounding step ends abnormally.
 
 Managed start and Turn terminality serialize on exact AgentTurn revision, Runtime generation and Worker owner commit order. If start acceptance commits first, SessionProcess survives; if terminality commits first, the start is rejected and cannot be retroactively adopted. This rule does not let ordinary detached commands escape their Turn and does not authorize a SessionProcess to invoke ACP or autonomous Agent work.
 

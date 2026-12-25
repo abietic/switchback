@@ -1,5 +1,7 @@
 # M1 Worker Runtime 单次恢复人工验收
 
+> 下文是场景与通过标准。[Codex relay 实测](../status/codex-recovery-2026-12-25.md)区分已交付与执行中断。真实模型和故障注入需要与当前验收环境匹配的授权。
+
 _目标：证明 Runtime generation 可以安全替换一次，同时逻辑执行 identity、原 deadline 和持久证据保持一致。_
 
 ## 通过标准
@@ -15,19 +17,22 @@ _目标：证明 Runtime generation 可以安全替换一次，同时逻辑执�
 - deadline/absolute expiry 可以抢占恢复，且不会被重置
 - 恢复耗尽时进入可操作的 waiting-user 状态，不启动 generation 3
 - 旧 generation 不能发布当前 Artifact 或 Display mutation
-- 最终没有本次 Runtime container/secret volume 残留，源 fixture 与已知 token 检查通过
+- 最终没有本次 Runtime container/secret volume 残留，源测试文件保持不变，未在输出中发现已知 token
 
 ## 自动基线
 
-在仓库根目录运行：
+[验收脚本](../../scripts/run-runtime-recovery-acceptance)先运行 PostgreSQL 集成测试，再启动[真实提供方测试](../../scripts/run-real-provider-acceptance)。后者会构建或复用镜像并消耗真实 DeepSeek 额度。此步骤不会启动本地产品栈。
+
+- 使用专用 Docker Engine，核对本轮镜像、网络与测试容器的归属。需要 Go、Docker、jq 和 shasum。
+- `SWITCHBACK_TEST_DATABASE_URL` 未设置时脚本会启动临时 PostgreSQL。已设置时核实指向本次允许改写的独立测试库。
+- 把 `SWITCHBACK_DEEPSEEK_KEY_FILE` 设为该环境中权限 `0600` 的凭据文件绝对路径。确认有权使用后，从仓库根目录运行。
 
 ```bash
-SWITCHBACK_DEEPSEEK_KEY_FILE=/absolute/path/to/deepseek.key \
-SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=1 \
+SWITCHBACK_DEEPSEEK_KEY_FILE="${SWITCHBACK_DEEPSEEK_KEY_FILE:?set the approved key file path}" \
 make runtime-recovery-acceptance
 ```
 
-检查报告：
+成功时将最后一行 `runtime_recovery_acceptance=` 右侧的路径赋给 `REPORT`，再从同一工作目录核对本次报告。
 
 ```bash
 jq '{
@@ -49,7 +54,7 @@ jq '{
       managed_secret_volume_residue
     }]
   }
-}' runtime-data/runtime-recovery/<run>/runtime-recovery-acceptance.json
+}' "${REPORT:?use the reported acceptance path}"
 ```
 
 当前自动基线预期 `outcome=passed`、`enablement_ready=false`，并显式列出尚缺的 enablement scenarios；fixed-image profile 必须是 `recovery_scenario=idle_between_turns_manual_replacement`、`production_recovery_path=false`。该 profile 的 identity cardinality 为 1 WorkerSession、1 WorkerRun、2 Runtime、1 AgentSession、2 AgentTurn，且两个 residue 字段均为 0。
@@ -58,18 +63,22 @@ jq '{
 
 ## 本地产品观察
 
-1. 运行 `make local-up`，创建一个至少会执行两个独立 Turn 的 Worker Task。
+以下是受控演练的预期结果。默认部署的恢复开关为 `0`。先检查[本地配置](../guides/local-stack.md#先检查配置)和[目标 profile 的恢复条件](m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)。隔离 relay 必须沿用专用部署配置，不能只打开通用开关。
+
+1. 仅在已授权的独立测试部署启用 `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=1`。读回 Backend 实际配置，确认目标 Session 支持本次恢复。准备一个会执行两个独立 Turn 的任务。
 2. 记录 Task、WorkerSession、WorkerRun、AgentSession、Runtime generation、AgentTurn `started_at/deadline_at`。
 3. 第一个 Turn 完成后，在第二个 Turn 之前终止当前 Worker container；不要删除 Session 数据目录。
 4. 打开 WorkerDetail，观察 `recovering_runtime` 及 phase 从 fencing 到 verifying。
 5. 等 replacement 满足稳定窗口后发送一个新的显式 Turn。
 6. 核对新 Turn 使用原 AgentSession 与 WorkingCopy，旧 prompt 没有再次执行。
 
-可用的只读容器检查：
+记录本轮结果后，在原部署恢复之前的配置，确认开关、资源和清理结果。若已有未完成的恢复事件，关闭开关后继续核对该事件的最终状态。
+
+将 `SESSION_ID` 设为详情页中本次的完整 WorkerSession ID。在同一 Engine 上只读检查容器和卷。
 
 ```bash
-docker ps -a --filter label=com.switchback.worker-session-id=<worker-session-id>
-docker volume ls --filter label=com.switchback.worker-session-id=<worker-session-id>
+docker ps -a --filter "label=com.switchback.worker-session-id=${SESSION_ID:?set the test Session ID}"
+docker volume ls --filter "label=com.switchback.worker-session-id=${SESSION_ID:?set the test Session ID}"
 ```
 
 禁止把 `docker start` 旧容器、复制旧 secret、修改数据库 generation 或重发旧 prompt 当作验收步骤。
