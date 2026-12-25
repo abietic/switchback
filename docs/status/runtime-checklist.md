@@ -1,5 +1,7 @@
 # Switchback 运行与发布清单
 
+> 历史清单，覆盖 2026 年 11 月上旬。下方的候选、授权条件和待验项只描述当时的窗口。查看[后续实跑记录](README.md)。
+
 ## 当前验收进度（2026-11-06）
 
 最近一次单次真实执行已按约定停止，实跑验收仍待通过。[跟踪记录](https://github.com/abietic/switchback/issues/3#issuecomment-6675681504)

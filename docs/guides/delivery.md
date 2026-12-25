@@ -1,0 +1,51 @@
+# 从创建任务到验收
+
+已拿到报告或补丁，直接[核对这一版](#核对这一版)。只有本地源码时先[选部署](README.md)。
+
+## 创建任务
+
+在工作台打开「任务交付」`/tasks`，选择「创建任务」。下例需要一个已挂载 Switchback 仓库快照的部署。选择真实模型会消耗额度，下单前确认目标仓库与权限。
+
+| 表单 | 示例 |
+| --- | --- |
+| Title | 检查仓库快照的摘要校验 |
+| Goal | 阅读 `scripts/repository_workspace.py`，报告补丁摘要与源码摘要允许的格式。各给一条会被拒绝的输入，标明校验函数。只读，不改文件。 |
+| Agent | 从当前部署提供的选项中选择有权使用的执行器 |
+
+这个表单使用手动验收。工作区及版本取自服务端[创建选项](../runbooks/repository-coding.md#准备只读快照)。在 Goal 中填写另一个分支名不会切换快照。
+
+选择 **Create**。`Task accepted` 表示创建请求已受理。列表还没更新时保留响应中的 [`view_ref`](../agent-navigation.md#建单成功后为什么还没开始执行)，等新行出现后记下 Task ID。分配会话后，点这一行右侧的箭头进入 Worker 详情。
+
+| 看到的提示 | 如何处理 |
+| --- | --- |
+| `Reload profiles` | 重读部署的执行器选项。列表仍为空时查配置，暂不提交 |
+| `Retry creation` | 创建结果未知。用这个按钮重试原请求，保留同一幂等键 |
+| `queued`，还没有箭头 | 尚未分配会话。看「会话容量」与等待原因，避免重复下单 |
+| `waiting_user` | 按详情中的原因和可用动作处理。若在故障后出现，先查[恢复事件](troubleshooting.md#怎样判断恢复走到哪一步) |
+
+## 核对这一版
+
+1. 确认 Task ID、交付 revision、WorkerRun 和产物。切换历史版本只用于查看。多个报告分别按系列和版本核对。
+2. 对照 Goal 检查结果。上例中，`patch_digest` 接受带 `sha256:` 前缀的摘要，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制。若报告说两个参数都能带前缀，就有了明确的返工理由。
+3. 有代码改动时选择「下载产物」，用[冻结补丁和交付基线复测](../runbooks/repository-coding.md#重放交付的补丁)。Argus 意见要与这一版产物对应。缺少回执时，评审结果仍未知。
+
+## 验收或返工
+
+只有发起人能对当前可操作的交付做决定。验收结束任务。返工保留 Task，由新 WorkerRun 记录下一次执行。
+
+```mermaid
+flowchart TD
+    accTitle: 手动交付的验收和返工
+    accDescr: 历史版本只供回看。发起人核对当前版本后，满足要求就验收并回读状态，否则要求返工并检查新版本。
+    V["核对报告、补丁和测试"] --> C{"当前待验收版本？"}
+    C -->|否| H["回看历史或刷新交付"]
+    C -->|是| D{"符合要求？"}
+    D -->|是| A["验收后确认 completed"]
+    D -->|否| R["返工后核对新 Run"]
+```
+
+- **验收**　看到 `Acceptance submitted.` 后，在「已结束」或「全部」中按原 ID 核对 `completed`。验收不会自动合入补丁或[关闭会话](../operations/worker-session-close.md)。
+- **要求返工**　会话仍有效时填写要求，例如“请对照 `source_digest` 更正前缀说明，并给出拒绝示例”。可用「定向返工」选产物，或用「据此返工」引用一条评审意见。核对目标后提交。下一版重新检查。
+- **提交结果不明**　`Retry Task decision` 只重试原决定。遇到 `stale_target` 时先「刷新交付」，对新版本重新判断。
+
+[表单与列表](../../web/src/features/tasks/TasksPage.tsx) · [操作权限和重试](../../web/src/features/worker/WorkerDetailPage.tsx) · [状态判定](../../internal/taskorchestration/domain/acceptance.go)

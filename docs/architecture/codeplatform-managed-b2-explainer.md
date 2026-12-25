@@ -1,12 +1,14 @@
-# Managed B2 CodePlatform Access Guide
+# 受管 B2 仓库访问设计
+
+这里描述长期方案。M1 的身份和仓库凭据边界见 [ADR 0058](../adr/0058-use-single-user-local-profile-for-m1.md)。准备本地任务请用[只读提交快照](../runbooks/repository-coding.md)，Worker 无需远端仓库凭据。
 
 本文记录 Switchback 接受的 CodePlatform 受管 B2 方案：Worker 镜像预装原生 `git`、GitHub CLI 和相关 Skills；Agent 在 RepositoryAccessGrant 范围内直接操作 GitHub，Switchback 负责身份、短期 Token、续期、撤权、网络和结果追踪，而不代理每一条 GitHub 命令。
 
-详细官方资料与 A/B/C 对比见 [CodePlatform Worker Git Flexibility And Token Renewal Trade-offs](../research/codeplatform-worker-git-auth-tradeoffs.md)。
+[方案比较与后续范围](../research/README.md#worker-的启动和恢复) · [ADR 0030](../adr/0030-managed-native-codeplatform-cli-with-fallbacks.md)
 
 ## 决策摘要
 
-| 问题 | P0 答案 |
+| 问题 | B2 方案 |
 | --- | --- |
 | Agent 是否直接运行 `git`/`gh` | 是 |
 | 是否每次 push/PR 都调用控制面 Adapter | 否；Grant 生效后由 Agent 自主操作 |

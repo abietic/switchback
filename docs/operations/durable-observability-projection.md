@@ -1,8 +1,25 @@
-# Durable Worker observation projection
+# 排查 Worker 观测投影
+
+从一个确定的 WorkerRun 和 Turn 开始。模型结果可能在结算后才到。只有对应来源的目标版本作业为 `passed`，才有远端核对成功的证据。
+
+| 症状 | 先查什么 |
+| --- | --- |
+| Backend 健康，Langfuse 没有新数据 | [导出配置](#启用与停用)与[只读 SQL](#sql-diagnostics)。区分未启用、未发布、等待重试和永久失败 |
+| 只有旧任务查不到 | [首次启用时的排除范围](#worker-lifecycle-and-retry)和[按来源选择历史记录](#exact-historical-selection-and-coverage)。不要批量重置任务 |
+| Turn 已结算，模型记录数仍在变 | [迟到的模型结果](#historical-physical-gate-failure-late-model-observations)与[不可变补充来源](../architecture/observability/model-sources.md) |
+| 需要检查丢日志、仪表盘或告警 | [本地观测手册](../runbooks/local-observability.md) |
+
+以下前半部分解释状态和只读诊断。后半部分的[隔离演练](#controlled-instrumentation-procedure)会启停服务，只适用于独立测试部署。
+
+## 启用与停用
 
 The Backend assembles only the `langfuse.projection.v3` fragment publisher/projector. Immutable `observation.fragment.v1` Run basis, Turn basis, and model sources share one publication owner. All accepted model observations, including callbacks after terminal, use this source path. Zero-model basis sources remain valid. Original `turn.observation.source.v1`, TraceManifest, settlement checkpoint and v2 job facts remain unchanged; v2 classes/constants remain available for read-only compatibility checks.
 
-Configure `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` together. All empty disables the workers; partial, malformed, or unusable optional configuration reports only safe configuration codes. Complete configuration activates v3 synchronously in App composition, before the Handler is returned or Runtime/Assistant dispatch starts. This database-only boundary has a one-second timeout; failure disables the optional workers without a v2 fallback. Activation does not contact Langfuse or ObjectStore. Langfuse can be unavailable while Backend remains ready and independent workers retry. Object publication requires no Langfuse health check.
+Configure `LANGFUSE_BASE_URL`, `LANGFUSE_PUBLIC_KEY`, and `LANGFUSE_SECRET_KEY` together. All empty disables the workers; partial, malformed, or unusable optional configuration reports only safe configuration codes.
+
+Complete configuration activates v3 synchronously in App composition, before the Handler is returned or Runtime/Assistant dispatch starts. This database-only boundary has a one-second timeout; failure disables the optional workers without a v2 fallback. Activation does not contact Langfuse or ObjectStore.
+
+Langfuse can be unavailable while Backend remains ready and independent workers retry. Object publication requires no Langfuse health check.
 
 Rollback starts by disabling export: omit the three values and restart the **new binary**, cancel/join the active workers, and stop any old v2 worker or orphan process. Preserve schema and frozen evidence; never downgrade migrations or delete receipts, requests, exclusions, publications or checkpoints. A pre-source binary may not decode new checkpoint fields. v2 and v3 use different projection identities: adding their historical observations/counts can double count the same model call. Existing v2 job rows are not claimed, retried or rewritten by this assembly.
 
@@ -22,17 +39,27 @@ First activation records exclusions for all visible Runs, including live Runs wi
 
 ## Exact historical selection and coverage
 
-`FragmentHistory.Request` is a Backend-internal boundary, not a console, HTTP API, free SQL facility or Worker tool. Its server configuration uses the same fixed M1 tenant/actor as Gateway. An explicit request supplies that actor, the exact five-part observation scope, `langfuse.projection.v3`, initial/target Turn IDs and manifest checksums, selected model message IDs/sequences/envelope digests, and an idempotency key. Models are canonicalized as a stable set; duplicates are rejected. Same-key replay returns the original request digest without a registry scan. Changed actor/scope/version/model membership is rejected.
+`FragmentHistory.Request` is a Backend-internal boundary, not a console, HTTP API, free SQL facility or Worker tool. Its server configuration uses the same fixed M1 tenant/actor as Gateway.
 
-Existing valid receipts can be selected after registry cleanup. A legitimately excluded historical source without a candidate can be captured only while its original registry remains readable. New candidates carry `capture_kind=historical_request` and the exact immutable request digest inside the existing provenance schema: this attests to present revalidation, not a past first-freeze scan. Objects and bounded capture run outside SQL; the short transaction locks selected settlements before Session/Run rows, revalidates exact snapshots/core references and accepted model outcomes, and commits candidates plus request/source set atomically. Subsequent legitimate cumulative checkpoint extensions do not invalidate this historical attestation. Missing applicable-v3 proof, conflicts, ignored/rejected outcomes, missing original registry and changed snapshots are rejected. Existing no-content gaps may be selected for honest coverage but are never replaced.
+An explicit request supplies that actor, the exact five-part observation scope, `langfuse.projection.v3`, initial/target Turn IDs and manifest checksums, selected model message IDs/sequences/envelope digests, and an idempotency key. Models are canonicalized as a stable set; duplicates are rejected.
+
+Same-key replay returns the original request digest without a registry scan. Changed actor/scope/version/model membership is rejected.
+
+Existing valid receipts can be selected after registry cleanup. A legitimately excluded historical source without a candidate can be captured only while its original registry remains readable. New candidates carry `capture_kind=historical_request` and the exact immutable request digest inside the existing provenance schema: this attests to present revalidation, not a past first-freeze scan.
+
+Objects and bounded capture run outside SQL; the short transaction locks selected settlements before Session/Run rows, revalidates exact snapshots/core references and accepted model outcomes, and commits candidates plus request/source set atomically. Subsequent legitimate cumulative checkpoint extensions do not invalidate this historical attestation.
+
+Missing applicable-v3 proof, conflicts, ignored/rejected outcomes, missing original registry and changed snapshots are rejected. Existing no-content gaps may be selected for honest coverage but are never replaced.
 
 Selection unlocks only the explicit Run/target basis and model members. It never deletes a Run exclusion or authorizes later unselected events in that Run. No historical requests are executed during startup.
 
-`FragmentCoverageReader.Read(actor, scope, version)` reads accepted selected core sources and candidate/publication/job state in one PostgreSQL repeatable-read, read-only snapshot. It returns stable source refs, accepted/sealed/published/verified counts and safe gap codes, including no-content and missing-proof members. Verified counts use only the requested version's `passed` jobs. Other actors/scopes are rejected and unselected old-Run sources are omitted. “Accepted N / verified M” describes that explicit membership; it does not prove callback closure. There is no `all_models_complete` field.
+`FragmentCoverageReader.Read(actor, scope, version)` reads accepted selected core sources and candidate/publication/job state in one PostgreSQL repeatable-read, read-only snapshot. It returns stable source refs, accepted/sealed/published/verified counts and safe gap codes, including no-content and missing-proof members. Verified counts use only the requested version's `passed` jobs.
+
+Other actors/scopes are rejected and unselected old-Run sources are omitted. “Accepted N / verified M” describes that explicit membership; it does not prove callback closure. There is no `all_models_complete` field.
 
 ## SQL diagnostics
 
-The following queries contain metadata only:
+Use a read-only connection to the intended deployment. These [fragment tables](../../migrations/000024_observation_fragments.sql) contain jobs from multiple Runs. Global counts alone cannot establish coverage for a specific Turn.
 
 ```sql
 SELECT version, activated_at FROM observation_fragment_activations;
@@ -67,9 +94,9 @@ This was not a transient Langfuse error: resetting retry eligibility, restarting
 
 The Task 6 tooling is independently reviewed, including strict failure on uncollected service-interval/fault/residue evidence. Full physical 20-pair/fault/recovery acceptance and provider-specific operational acceptance remain incomplete. No `slice-ready` or complete G4/G5 claim is supported by the single controlled smoke.
 
-## 🔧 Task 9 controlled instrumentation procedure
+## Controlled instrumentation procedure
 
-This procedure is prepared for the authorized physical operator, not a record of a passing run. Use the reviewed Task 9 commit in its isolated worktree. The driver adds `collect-intervals` and `run-matrix`; old modes and `produce-report -report recipe.json -output result.json` remain supported. The directory form reads only the exact claim's `matrix-recipe.json`. A recipe/pass label alone cannot satisfy validation.
+This procedure is prepared for the authorized physical operator, not a record of a passing run. Use a reviewed commit in an isolated worktree. Match the options to its [driver](../../test/acceptance/observability/driver.go). The driver adds `collect-intervals` and `run-matrix`; old modes and `produce-report -report recipe.json -output result.json` remain supported. The directory form reads only the exact claim's `matrix-recipe.json`. A recipe/pass label alone cannot satisfy validation.
 
 ### Claim and fresh images
 
@@ -91,7 +118,13 @@ docker image inspect --format '{{json .RepoDigests}}' "$OBSV_PROJECT-worker-base
 
 Set `OBSV_WORKER_BASE` to the actual immutable `name@sha256:...` returned for this fresh build (not its mutable tag or an invented registry reference). Record the base digest, source commit and final image IDs without dumping environment/configuration. If the builder produces no usable local RepoDigest, stop and resolve pinning explicitly.
 
-A Docker Engine-local RepoDigest is not necessarily resolvable by BuildKit's registry image source. If the freshly built local-only base fails remote metadata resolution, preserve the failed log. A supported local alternative is an [OCI-layout named context pinned to the same digest](https://docs.docker.com/reference/cli/docker/buildx/build/#additional-build-contexts). Export only the exact fresh base, verify the archive is an OCI layout, validate member paths before extraction into a new private directory, then check `index.json` references the original digest and every blob SHA256 matches its filename. Do not assume every Docker version/image store makes `docker image save` OCI-compatible. When those checks pass, the controlled build can use `--build-arg WORKER_BASE=workerbase --build-context "workerbase=oci-layout://${OBSV_BASE_LAYOUT}@${OBSV_WORKER_BASE##*@}"`, with `OBSV_BASE_LAYOUT` the verified absolute layout path and the inspected target platform. This changes the local source transport, not the immutable base contents. It requires no registry push, new builder, mutable tag or Docker configuration change. The first physical run's checked archive and exact invocation are recorded in `.superpowers/sdd/supplements-task-9-physical-run.md`.
+#### If BuildKit cannot resolve the local base
+
+A Docker Engine-local RepoDigest is not necessarily resolvable by BuildKit's registry image source. If the freshly built local-only base fails remote metadata resolution, preserve the failed log. A supported local alternative is an [OCI-layout named context pinned to the same digest](https://docs.docker.com/reference/cli/docker/buildx/build/#additional-build-contexts).
+
+Export only the exact fresh base, verify the archive is an OCI layout, validate member paths before extraction into a new private directory, then check `index.json` references the original digest and every blob SHA256 matches its filename. Do not assume every Docker version/image store makes `docker image save` OCI-compatible.
+
+When those checks pass, the controlled build can use `--build-arg WORKER_BASE=workerbase --build-context "workerbase=oci-layout://${OBSV_BASE_LAYOUT}@${OBSV_WORKER_BASE##*@}"`, with `OBSV_BASE_LAYOUT` the verified absolute layout path and the inspected target platform. The immutable base contents stay the same. It requires no registry push, new builder, mutable tag or Docker configuration change. The initial trial's exact invocation and archive checks stayed in its private operator record. Save fresh evidence for the current claim.
 
 ```bash
 test -n "${OBSV_WORKER_BASE:?verified immutable RepoDigest}"
@@ -123,7 +156,11 @@ Never use `make local-up` or `pin-worker-image.sh` here: they manage the default
 
 ### Cold start, then smoke before any matrix
 
-All five Langfuse services must still be absent/stopped. Start collection before the before-capture and Backend. In a dedicated foreground bash terminal print the shell PID and `exec` the native binary (not a background `go run` wrapper); wait for its exact `collector_ready project=...` line. Keep it running through cold smoke and the after-capture. **Before restoring any Langfuse service**, independently verify the printed PID still identifies the exact claim's native collector, then send SIGINT to that PID only. Do not use terminal Ctrl-C: it broadcasts to the foreground process group and can interrupt an in-flight Docker probe or the events reader before the collector finishes. Require the collector's final recorded probe, subscription join, persisted `intervals-*.json`, and exit 0. The collector validates the cold window against `smoke-pending.json` and `cold-before.json`; the pending source need not yet have passed readback. EOF, duration expiry, failed final probes or incomplete coverage fail closed and retain the evidence. Readiness alone is not proof of uninterrupted coverage.
+All five Langfuse services must still be absent/stopped. Start collection before the before-capture and Backend. In a dedicated foreground bash terminal print the shell PID and `exec` the native binary (not a background `go run` wrapper); wait for its exact `collector_ready project=...` line. Keep it running through cold smoke and the after-capture. **Before restoring any Langfuse service**, independently verify the printed PID still identifies the exact claim's native collector, then send SIGINT to that PID only.
+
+Do not use terminal Ctrl-C: it broadcasts to the foreground process group and can interrupt an in-flight Docker probe or the events reader before the collector finishes. Require the collector's final recorded probe, subscription join, persisted `intervals-*.json`, and exit 0.
+
+The collector validates the cold window against `smoke-pending.json` and `cold-before.json`; the pending source need not yet have passed readback. EOF, duration expiry, failed final probes or incomplete coverage fail closed and retain the evidence. Readiness alone is not proof of uninterrupted coverage.
 
 ```bash
 echo "collector_pid=$$"
@@ -149,7 +186,9 @@ kill -INT "$OBSV_COLLECTOR_PID"
 "$OBSV_OUTPUT/observability-driver" -mode snapshot -project "$OBSV_PROJECT" -output "$OBSV_OUTPUT" -backend "$OBSV_BACKEND"
 ```
 
-The smoke driver freezes the exact IDs returned by LiteLLM's real `x-litellm-call-id` response headers after first SSE readiness and before releasing either completion. Registration alone cannot release: both exact Turns must have real terminal/settlement/idle facts. The process-owned bounded readers survive `EndTurn`; completion/error is checked in the fixture ledger. No real model/provider calls are made. `smoke-passed.json` requires exact v3 Run/Turn/model sources, passed-source readback, completed cold coverage, and finite nonnegative settlement/next-command ACK latencies at most 5000 ms matching their original timestamps. LF health alone is insufficient. A legal old `source_incomplete` v2 marker is verified through immutable manifest/segment/report bytes and retained unchanged, not forced through the v2 projector's projectability requirement.
+The smoke driver freezes the exact IDs returned by LiteLLM's real `x-litellm-call-id` response headers after first SSE readiness and before releasing either completion. Registration alone cannot release: both exact Turns must have real terminal/settlement/idle facts. The process-owned bounded readers survive `EndTurn`; completion/error is checked in the fixture ledger. No real model/provider calls are made.
+
+`smoke-passed.json` requires exact v3 Run/Turn/model sources, passed-source readback, completed cold coverage, and finite nonnegative settlement/next-command ACK latencies at most 5000 ms matching their original timestamps. LF health alone is insufficient. A legal old `source_incomplete` v2 marker is verified through immutable manifest/segment/report bytes and retained unchanged, not forced through the v2 projector's projectability requirement.
 
 Any failure stops here: preserve diagnostics, do not run the 20 pairs, enlarge the 10-second fixture request budget, rewrite cut/marker, reset a job, or add a production hook. The actual pinned LiteLLM streaming/callback path is a required fresh smoke test, not established by native unit tests.
 
@@ -163,16 +202,30 @@ After a successful smoke/snapshot and a cleanly completed cold collector, the au
 "$OBSV_OUTPUT/observability-driver" -mode validate -report "$OBSV_OUTPUT/report.json"
 ```
 
-`run-matrix` is a mutating physical operation: it starts/stops the exact five LF containers, issues fresh explicit follow-ups to the original resident Session, stops/restarts the exact Backend, stops the original Worker for production reconciliation, and removes exact owned Compose containers/networks at the end. It never creates additional Sessions or changes quotas. Twenty pairs contain forty distinct two-Turn measurements; fault warmups and recovery Turns are additional and never reused as latency samples. Failed matrix claims cannot be rerun; preserve their evidence and review before a fresh claim.
+`run-matrix` is a mutating physical operation: it starts/stops the exact five LF containers, issues fresh explicit follow-ups to the original resident Session, stops/restarts the exact Backend, stops the original Worker for production reconciliation, and removes exact owned Compose containers/networks at the end. It never creates additional Sessions or changes quotas.
 
-Each measured pair, fault, warmup and cleanup source has its own real event subscription. Initial exact-state probes must be recorded before measurement begins; a new same-state probe must close its actual endpoint and the subscription must finish before service restoration. Each finished window is validated immediately, all completed windows are checked before original Worker cleanup, and final source/coverage evidence is checked before infrastructure cleanup. These subscriptions prove only their recorded windows; gaps between measurements are never bridged. Both connected-unanswered windows require independently healthy actual Langfuse services while the separate proxy blocks requests. Additional measurements are retained in `additional_measurements` and receive the same timestamp/identity/5000 ms validation, but are excluded from the twenty pairs and p95 calculations. Collector handshake time never replaces or shifts the journal receipt, settlement, or exact command ACK timestamps.
+Twenty pairs contain forty distinct two-Turn measurements; fault warmups and recovery Turns are additional and never reused as latency samples. Failed matrix claims cannot be rerun; preserve their evidence and review before a fresh claim.
 
-Subscription readiness includes a fixed read-only `pg_isready` executed in the exact claim's independently revalidated `postgres` container. The collector must actually record matching `exec_create`/`exec_die` events with the same Docker exec ID, exact container/project, and current handshake time range before readiness. Starting the CLI process or seeing `pg_isready` return successfully alone is insufficient. Only safe identity/action/timestamp fields are retained; raw Docker action command strings, output, Env and credentials are not archived. This targets the fresh claim's PostgreSQL, never the separate native-test database.
+Each measured pair, fault, warmup and cleanup source has its own real event subscription. Initial exact-state probes must be recorded before measurement begins; a new same-state probe must close its actual endpoint and the subscription must finish before service restoration. Each finished window is validated immediately, all completed windows are checked before original Worker cleanup, and final source/coverage evidence is checked before infrastructure cleanup.
+
+These subscriptions prove only their recorded windows; gaps between measurements are never bridged. Both connected-unanswered windows require independently healthy actual Langfuse services while the separate proxy blocks requests.
+
+Additional measurements are retained in `additional_measurements` and receive the same timestamp/identity/5000 ms validation, but are excluded from the twenty pairs and p95 calculations. Collector handshake time never replaces or shifts the journal receipt, settlement, or exact command ACK timestamps.
+
+Subscription readiness includes a fixed read-only `pg_isready` executed in the exact claim's independently revalidated `postgres` container. The collector must actually record matching `exec_create`/`exec_die` events with the same Docker exec ID, exact container/project, and current handshake time range before readiness. Starting the CLI process or seeing `pg_isready` return successfully alone is insufficient.
+
+Only safe identity/action/timestamp fields are retained; raw Docker action command strings, output, Env and credentials are not archived. This targets the fresh claim's PostgreSQL, never the separate native-test database.
 
 A separate subscription retains the Backend restart/original Worker cleanup lifecycle after the cleanup source's latency coverage has passed and before any stop operation. It finishes after exact source recovery, before infrastructure cleanup; this extra lifecycle record is never counted as a latency measurement.
 
-The test-only model service also proxies Backend `/api/public/*` to the fixed `http://langfuse-web:3000`; it is attached to `worker-control` and `observability`, with no host port. `fake-openai --control=status|release|fault|fault-status` uses fixed container-loopback `127.0.0.1:8080`. Release takes exact `--fixture-key` and `--evidence-digest`; fault takes `--fixture-key ingestion|query|off`. Fault state/ledger is separate from SSE/model state. Only natural production projection requests establish connected-unanswered proof. Independent LF health probes target actual services directly, never the proxy's health.
+The test-only model service also proxies Backend `/api/public/*` to the fixed `http://langfuse-web:3000`; it is attached to `worker-control` and `observability`, with no host port. `fake-openai --control=status|release|fault|fault-status` uses fixed container-loopback `127.0.0.1:8080`.
 
-Continuous evidence uses exact Compose labels/IDs, process start identity and bounded adjacent independent probes plus a live event subscription. EOF or a gap is not inferred healthy. Worker/secret-volume/populator evidence separately uses exact database Runtime/Session/generation plus managed labels, because Compose events do not include those siblings. Registry evidence inspects only the exact original `control-plane/observation-tokens.json` file's metadata/ownership, never token values. After production reconciliation it verifies registry absence, Worker absence and managed secret resource absence independently. `CleanupConfirmedAt` describes Runtime reconciliation; Compose infrastructure deletion occurs later and has separate per-resource timestamps. Data volumes remain explicitly retained; this is not zero-residue or private credential deletion. The operator must review exact retained volumes/private synthetic key material before separately authorized cleanup.
+Release takes exact `--fixture-key` and `--evidence-digest`; fault takes `--fixture-key ingestion|query|off`. Fault state/ledger is separate from SSE/model state. Only natural production projection requests establish connected-unanswered proof. Independent LF health probes target actual services directly, never the proxy's health.
+
+Continuous evidence uses exact Compose labels/IDs, process start identity and bounded adjacent independent probes plus a live event subscription. EOF or a gap is not inferred healthy. Worker/secret-volume/populator evidence separately uses exact database Runtime/Session/generation plus managed labels, because Compose events do not include those siblings. Registry evidence inspects only the exact original `control-plane/observation-tokens.json` file's metadata/ownership, never token values.
+
+After production reconciliation it verifies registry absence, Worker absence and managed secret resource absence independently. `CleanupConfirmedAt` describes Runtime reconciliation; Compose infrastructure deletion occurs later and has separate per-resource timestamps.
+
+Data volumes remain explicitly retained; this is not zero-residue or private credential deletion. The operator must review exact retained volumes/private synthetic key material before separately authorized cleanup.
 
 Do not describe instrumentation readiness, a controlled ACP/model run, or one smoke as real Codex/provider acceptance, complete G4/G5, remote CI, merge or release.

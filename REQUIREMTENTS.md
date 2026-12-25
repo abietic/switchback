@@ -1,12 +1,10 @@
-# Switchback / Switchback Requirements Draft
+# Switchback 产品需求草案
 
-> 状态：v0.3 需求细化草案。本文基于多轮需求澄清整理；已决项按当前基线执行，未决项继续通过 grilling 收敛。
->
-> 文件名按当前请求保留为 `REQUIREMTENTS.md`；若需要标准拼写，建议后续重命名为 `REQUIREMENTS.md`。
+v0.3 记录各阶段的目标和取舍。查[成功标准](#3-成功标准)、[模块需求](#5-模块需求)或[里程碑](#9-初步里程碑)。判断当前可用性时对照[实际部署条件](docs/guides/README.md)与[验收记录](docs/status/README.md)。
 
 ## 1. 项目定位
 
-Switchback（Switchback）是一个面向公司内部的云端端到端需求交付平台。它的目标不是只提供一个聊天机器人，而是把公司内中台能力、研发工具链、Coding Agent、Skill/MCP、知识演进、飞书入口和交付流程整合起来，让用户可以从自然语言需求出发，完成需求澄清、任务拆解、执行派发、异步交付、过程追踪、结果沉淀和后续个性化演进。
+Switchback是一个面向公司内部的云端端到端需求交付平台。它的目标不是只提供一个聊天机器人，而是把公司内中台能力、研发工具链、Coding Agent、Skill/MCP、知识演进、飞书入口和交付流程整合起来，让用户可以从自然语言需求出发，完成需求澄清、任务拆解、执行派发、异步交付、过程追踪、结果沉淀和后续个性化演进。
 
 核心判断：
 
@@ -710,36 +708,4 @@ P0 已冻结为“轻量 Task + WorkerSession 主交互面”：Task 只保留�
 
 ## 12. 细化文档索引
 
-本文件保留项目定位和需求总览；更细的需求、领域、协议和图建议优先维护在以下文档：
-
-- [0001-requirements-technical-design.md](docs/grilling/0001-requirements-technical-design.md)：针对本文件和 `TECHNICAL_DESIGN.md` 的第一轮 grilling 问题清单。
-- [requirements-matrix.md](docs/requirements/requirements-matrix.md)：P0/P1/P2 需求、验收标准、owner context 和未决问题。
-- [CONTEXT.md](CONTEXT.md)：领域词汇表。
-- [context-map.md](docs/architecture/context-map.md)：DDD bounded context、published language 和依赖规则。
-- [frontend-information-architecture.md](docs/architecture/frontend-information-architecture.md)：WorkerSession 主交互面、轻量 Task 索引、Workspace/Artifact/Memory 页面边界与读模型 identity。
-- [frontier-projection-sync-protocol.md](docs/architecture/frontier-projection-sync-protocol.md)：ProjectionSnapshot、typed SSE delta、ViewCursor、replay/resync、command convergence 与浏览器鉴权。
-- [agent-display-stream-durability.md](docs/architecture/agent-display-stream-durability.md)：DisplayCheckpoint/TransientDisplayDelta 双 lane、checkpoint triggers、客户端 reducer、背压和故障恢复。
-- [display-part-schema-and-adapters.md](docs/architecture/display-part-schema-and-adapters.md)：Switchback-owned DisplayPart v1、8 种 payload、外部协议 adapter、未知事件与 renderer/versioning 规则。
-- [frontend-runtime-and-state-ownership.md](docs/architecture/frontend-runtime-and-state-ownership.md)：React/Vite SPA、同源部署、Router/Query/View store 分工、assistant-ui adapter、安全和兼容发布。
-- [delivery-card-projection-and-callbacks.md](docs/architecture/delivery-card-projection-and-callbacks.md)：DeliveryCardProjection、CardInstance、卡片类型/动作、callback fencing、provider capability 与过期降级。
-- [delivery-interaction-design.md](docs/architecture/delivery-interaction-design.md)：Delivery 端到端交互总设计，覆盖共享 Conversation 角色、入站路由、Workspace/Task/Worker/卡片流程、状态所有权、幂等和失败恢复。
-- [channel-thread-binding-and-routing.md](docs/architecture/channel-thread-binding-and-routing.md)：ChannelThreadBinding、Assistant-default 路由、显式 InteractionTargetRef、幂等、授权与 topic fallback。
-- [channel-workspace-resolution.md](docs/architecture/channel-workspace-resolution.md)：未解析 Conversation、显式 Workspace 选择/CreateWorkspace、TaskSpec snapshot、rebind、撤权与不迁移规则。
-- [conversation-rollover-on-workspace-rebind.md](docs/architecture/conversation-rollover-on-workspace-rebind.md)：Workspace boundary 变化时的 Conversation successor、handoff、并发消息边界、scope 隔离和 lineage。
-- [workspace-channel-share-and-disclosure.md](docs/architecture/workspace-channel-share-and-disclosure.md)：WorkspaceChannelShareGrant、ChannelDisclosureDecision、共享字段 allowlist、audience reconciliation、ephemeral/Web 降级与历史披露残余风险。
-- [m2-assistant-task-dispatch.md](docs/architecture/m2-assistant-task-dispatch.md)：M2 Assistant 架构、所有权、时序、API、配置、数据位置、故障恢复、回滚和已知边界。
-- [m2-assistant-task-dispatch-manual-acceptance.md](docs/architecture/m2-assistant-task-dispatch-manual-acceptance.md)：真实 Assistant provider + 真实 Codex Worker 的本地验收、浏览器检查和降级操作手册。
-- [m2-assistant-task-dispatch-requirement-audit.md](docs/architecture/m2-assistant-task-dispatch-requirement-audit.md)：49 个 M2 delta scenario 到 unit/integration/Web/failure/real evidence 的审计矩阵。
-- [graphql-sse-client-server-basics.md](docs/research/graphql-sse-client-server-basics.md)：GraphQL、SSE、Agent C/S 四通道和 P0 选型解释。
-- [agent-frontend-technology-landscape.md](docs/research/agent-frontend-technology-landscape.md)：Vercel AI SDK、assistant-ui、AG-UI/CopilotKit 等 Agent 前端技术的一手资料对比与 Switchback 映射。
-- [workspace-storage-and-apply-explainer.md](docs/architecture/workspace-storage-and-apply-explainer.md)：WorkingCopy 持久布局、StagingRevision、fencing 和原子 Apply 示例。
-- [tenant-workspace-authorization-explainer.md](docs/architecture/tenant-workspace-authorization-explainer.md)：Tenant 硬边界、Workspace 角色、Worker 委托授权和外部权限分层。
-- [trace-artifact-retention-and-analytics-explainer.md](docs/architecture/trace-artifact-retention-and-analytics-explainer.md)：TraceManifest、冷热分层、轻量运营、删除与效果看板。
-- [codeplatform-managed-b2-explainer.md](docs/architecture/codeplatform-managed-b2-explainer.md)：受管 B2 信任边界、权限 Profile、Token 续期、provider 结果核查和 A/C fallback。
-- [postgresql-tasksaga-explainer.md](docs/architecture/postgresql-tasksaga-explainer.md)：历史 TaskSaga 方案和仍可复用的 PostgreSQL 同事务、持久调度、poller fencing 机制；P0 领域基线以 ADR 0048 为准。
-- [diagrams.md](docs/architecture/diagrams.md)：系统上下文、容器图、时序图、状态机和概念数据模型。
-- [core-protocols.md](docs/contracts/core-protocols.md)：核心协议字段、约束和版本策略。
-- [acp-codex-runtime-liveness-and-session-recovery.md](docs/research/acp-codex-runtime-liveness-and-session-recovery.md)：固定版 ACP/Codex 能力、活性证据、会话恢复、未知事件兼容和 Docker spike 验收。
-- [execution-budget-defaults.md](docs/research/execution-budget-defaults.md)：已被 ADR 0055 取代的分层预算调研历史，仅用于解释早期取舍。
-- [codeplatform-worker-git-auth-tradeoffs.md](docs/research/codeplatform-worker-git-auth-tradeoffs.md)：Git/GitHub/GitLab 鉴权续期事实和 A/B2/C 灵活性比较。
-- [refine-switchback-platform-design](openspec/changes/refine-switchback-platform-design/proposal.md)：当前 OpenSpec change。
+[需求矩阵](docs/requirements/requirements-matrix.md)按优先级列出验收条件。[架构与协议](docs/architecture/README.md)按设计问题链接各领域、决策和详细契约。早期疑问与被替代的方案见[需求澄清和选型](docs/research/README.md)。

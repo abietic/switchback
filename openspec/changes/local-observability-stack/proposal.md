@@ -2,7 +2,7 @@
 
 ## Why
 
-The durable Langfuse projection is complete, but operators still lack production metrics, safe searchable runtime diagnostics, and real local dashboards/alerts. This implements slice 2 of the user-approved [observability design](../../../docs/superpowers/specs/2026-09-05-observability-and-yhc-harness-design.md), without changing execution authority.
+The durable Langfuse projection is complete, but operators still lack production metrics, safe searchable runtime diagnostics, and real local dashboards/alerts. This implements slice 2 of the user-approved [observability design](../../../docs/architecture/observability/harness.md), without changing execution authority.
 
 ## What Changes
 

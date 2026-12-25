@@ -55,7 +55,7 @@ The adapter does not turn Display into an authority store. Tool, Approval, Artif
 
 | Type | Minimum payload | Durable boundaries |
 | --- | --- | --- |
-| `text` | `format: plain|markdown|code`, `content`, optional `language` | start, periodic/byte policy, semantic boundary, terminal |
+| `text` | `format` (one of `plain`, `markdown`, `code`), `content`, optional `language` | start, periodic/byte policy, semantic boundary, terminal |
 | `reasoning_summary` | `format`, `content` | summary boundary and terminal; only explicitly user-visible summary |
 | `tool` | `tool_invocation_id`, display name, normalized filtered arguments/result summary, effect/risk summary, timing | accepted, started, waiting, every terminal result |
 | `activity` | `activity_id`, `kind`, label, status, optional progress/detail summary | stage/status boundary and terminal |

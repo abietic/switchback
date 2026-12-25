@@ -1,4 +1,14 @@
-# Local Backend telemetry
+# 本地指标、日志与诊断
+
+| 要回答的问题 | 去哪里查 |
+| --- | --- |
+| 从 Worker 详情如何定位时间窗 | [诊断入口](#worker-diagnostic-navigation)。先核对 Session、Run、Turn，别把聚合指标当成单次执行证据 |
+| 服务健康但没有指标 | [监听与采样](#configuration-and-isolation) · [首次采样、过期和丢失](#staleness-and-log-loss) |
+| Alloy 返回 204，为什么 Loki 查不到 | [队列与丢弃计数](#alloy-delivery) · [按日志字段查询](#dashboards-and-local-alert-semantics) |
+| 要在本机查看仪表盘 | [启动观测服务](#start-the-local-services)，确认 Engine 和数据卷归属 |
+| Langfuse 漏了一条模型调用 | [单独检查持久投影](../operations/durable-observability-projection.md) |
+
+[全栈故障演练](#controlled-full-stack-paired-outage-acceptance)会启停九项服务，仅在专用隔离部署执行。
 
 PostgreSQL and Trace JSONL/ObjectStore remain authoritative. Telemetry is optional derived data; a successful Alloy push proves receiver acceptance only, not Loki durability.
 
@@ -43,19 +53,29 @@ The sender has a 1,024-record queue, 4 KiB maximum event, at most 64 events per 
 
 ### Worker diagnostic navigation
 
-The production Worker Runtime sidebar provides read-only diagnostic links independently of command controls. `SWITCHBACK_GRAFANA_BROWSER_BASE_URL` is empty/disabled outside Compose; Compose defaults to `http://localhost:${SWITCHBACK_GRAFANA_PORT:-3001}` and honors an explicitly empty value. Only an HTTP(S) loopback origin (`localhost`, IPv4 loopback, or IPv6 `::1`), optionally with a port, is accepted. IPv4-mapped IPv6 spellings such as `[::ffff:127.0.0.1]` and `[::ffff:7f00:1]` are rejected to keep server availability consistent with the browser client. Paths, credentials, query strings, fragments, remote hosts and internal service names such as `grafana` are rejected. Invalid configuration disables links with `invalid_config`; it never prevents Backend startup/readiness. `deploy/local/bootstrap-env.sh` generates the ignored `.env`; no credential or extra env template is needed for these optional values.
+The production Worker Runtime sidebar provides read-only diagnostic links independently of command controls. `SWITCHBACK_GRAFANA_BROWSER_BASE_URL` is empty/disabled outside Compose; Compose defaults to `http://localhost:${SWITCHBACK_GRAFANA_PORT:-3001}` and honors an explicitly empty value.
 
-`GET /api/v1/views/worker_detail/{session}/diagnostics` accepts optional `worker_run_id` and `agent_turn_id` (Turn requires Run). It reads current Session/Run/Turn rows together, verifies the fixed Frontier Tenant/User plus the current server-configured Workspace, and verifies both relationships. Unknown or out-of-scope targets return 404 even if a projection still exists; authorized closed/expired Sessions remain readable. Duplicate, unknown, malformed or incomplete query parameters return 400. Responses use `private, no-store`. This is M1 fixed-profile authorization, not dynamic Membership/RBAC revocation; ADR 0058 defers that service.
+Only an HTTP(S) loopback origin (`localhost`, IPv4 loopback, or IPv6 `::1`), optionally with a port, is accepted. IPv4-mapped IPv6 spellings such as `[::ffff:127.0.0.1]` and `[::ffff:7f00:1]` are rejected to keep server availability consistent with the browser client. Paths, credentials, query strings, fragments, remote hosts and internal service names such as `grafana` are rejected.
+
+Invalid configuration disables links with `invalid_config`; it never prevents Backend startup/readiness. `deploy/local/bootstrap-env.sh` generates the ignored `.env`; no credential or extra env template is needed for these optional values.
+
+`GET /api/v1/views/worker_detail/{session}/diagnostics` accepts optional `worker_run_id` and `agent_turn_id` (Turn requires Run). It reads current Session/Run/Turn rows together, verifies the fixed Frontier Tenant/User plus the current server-configured Workspace, and verifies both relationships.
+
+Unknown or out-of-scope targets return 404 even if a projection still exists; authorized closed/expired Sessions remain readable. Duplicate, unknown, malformed or incomplete query parameters return 400. Responses use `private, no-store`. This is M1 fixed-profile authorization, not dynamic Membership/RBAC revocation; ADR 0058 defers that service.
 
 The response contains `links: [{kind,url}]`, `grafana_status: configured|disabled|invalid_config` and `langfuse_status: identity_unavailable`. Disabled/invalid Grafana returns an empty link list after authorization. `configured` means a usable browser origin, not verified service health. Link construction makes no Grafana/Loki/Langfuse network requests. If a service is stopped, navigation may fail while Worker execution remains available.
 
-The Grafana link opens the existing **Worker Runtime aggregate overview**, with the authorized target's stored start/end window padded by one minute (ongoing targets end at database current time). Metrics have no Session/Run/Turn ID labels; this is not an exact Run metrics view. Logs open Grafana Explore with JSON-path aliases for the verified Tenant/Workspace/Session and optional Run/Turn. User ownership is checked in PostgreSQL; safe log envelopes deliberately have no `user_id`. Session-wide suppressed container output has no Run/Turn attribution and therefore does not appear under a Run/Turn filter. These links follow the checked-in dashboard Explore format (`schemaVersion=1`, JSON `panes`, datasource `switchback-loki`).
+The Grafana link opens the existing **Worker Runtime aggregate overview**, with the authorized target's stored start/end window padded by one minute (ongoing targets end at database current time). Metrics have no Session/Run/Turn ID labels; this is not an exact Run metrics view. Logs open Grafana Explore with JSON-path aliases for the verified Tenant/Workspace/Session and optional Run/Turn.
+
+User ownership is checked in PostgreSQL; safe log envelopes deliberately have no `user_id`. Session-wide suppressed container output has no Run/Turn attribution and therefore does not appear under a Run/Turn filter. These links follow the checked-in dashboard Explore format (`schemaVersion=1`, JSON `panes`, datasource `switchback-loki`).
 
 Langfuse navigation is deliberately absent: the legacy, durable and fragment projection paths do not expose one proven reusable navigation identity through this reader. Do not derive it from Run IDs, `langfuse-{turn}` fields or duplicate projector hashes. Existing `LANGFUSE_BASE_URL` is an internal ingest origin, not a browser base. A future link requires a proven projected identity and configured browser project together; no schema migration or fabricated identity is introduced here.
 
 Grafana/Langfuse are local operator tools with their own authentication. Generated links authorize the Switchback target read; they are not row-level authorization inside Grafana. Do not expose these loopback operator interfaces as a multi-tenant product surface. The UI opens links with `noopener noreferrer` and no referrer, rejects unsafe external destinations, and immediately discards links when Session/Run/Turn changes. Native query results, alerts, Langfuse correlation, all-services-absent cold start and physical retention expiry remain separate acceptance work.
 
-Run `make local-env` first. Bootstrap adds `SWITCHBACK_GRAFANA_PASSWORD` to the ignored local `.env` only when absent; an existing password is preserved. Grafana consumes it only when initially creating its admin account. Changing the environment later does not reset an existing Grafana database password.
+### Start the local services
+
+From the repository root, follow the [credential checks and initialization](../guides/local-stack.md#先检查配置) first. Confirm the Engine, Compose project and ownership of any existing volumes. Bootstrap adds `SWITCHBACK_GRAFANA_PASSWORD` to the ignored local `.env` only when absent; an existing password is preserved. Grafana consumes it only when initially creating its admin account. Changing the environment later does not reset an existing Grafana database password.
 
 ```sh
 docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml config --quiet
@@ -68,13 +88,19 @@ Backend has no telemetry `depends_on` or readiness edge. Its optional metrics/se
 
 Each service owns a named data volume and has dropped capabilities / no-new-privileges; only Backend owns the Docker Socket. None receives provider, PostgreSQL or Langfuse credentials. Prometheus scrapes every 15 seconds and retains seven days. Loki uses filesystem TSDB v13 with a 24-hour index period and 168-hour compactor retention; the persistent Loki volume includes compactor markers. Retention is asynchronous, not a disk quota or a seven-day deletion SLA. Do not delete existing data volumes to upgrade or diagnose telemetry.
 
-Alloy receives pushes at `:12345/loki/api/v1/push`; its separate diagnostics listener is `:12346/metrics`. Incoming event timestamps are preserved. The writer has 64 active streams maximum, 256 KiB batches, a one-shard 1 MiB queue, drop-on-overflow, two retries with 100–500 ms backoff, a two-second request deadline and a three-second shutdown drain. The pinned Alloy version requires `--stability.level=experimental` for queue_config; revalidate this contract before upgrading. Its volume is runtime storage, not a configured WAL: queued events can be lost on restart. Monitor `loki_write_dropped_entries_total` and `loki_write_dropped_bytes_total` alongside Backend loss counters. HTTP 204 proves receiver acceptance; a later Loki query proves queryability at that instant, not durable authority.
+### Alloy delivery
+
+Alloy receives pushes at `:12345/loki/api/v1/push`; its separate diagnostics listener is `:12346/metrics`. Incoming event timestamps are preserved. The writer has 64 active streams maximum, 256 KiB batches, a one-shard 1 MiB queue, drop-on-overflow, two retries with 100–500 ms backoff, a two-second request deadline and a three-second shutdown drain. The pinned Alloy version requires `--stability.level=experimental` for queue_config; revalidate this contract before upgrading.
+
+Its volume is runtime storage, not a configured WAL: queued events can be lost on restart. Monitor `loki_write_dropped_entries_total` and `loki_write_dropped_bytes_total` alongside Backend loss counters. HTTP 204 proves receiver acceptance; a later Loki query proves queryability at that instant, not durable authority.
 
 ## Dashboards and local alert semantics
 
 Provisioning is read-only for the two datasource UIDs `switchback-prometheus` and `switchback-loki`, and for four dashboards: Platform Health, Worker Runtime, Harness & Model, Projection Health. Model TTFT/cost/usage remain explicitly unavailable. Terminal totals are absolute retained-row gauges; dashboards do not apply rate() to them. The duration means describe retained terminal observations, not current request latency or TTFT.
 
-Dashboard Explore links carry the selected time range and explicitly extract the typed Event field with `| json run_id="scope.worker_run_id" | run_id = "${run_id}"`. Here `run_id` is a query-time alias for the nested `scope.worker_run_id`, never an indexed identity label or a top-level Event field. Enter only safe IDs containing letters, digits, underscores and hyphens. Committed Run/Turn terminal events carry their exact persisted Run identity. Container output metadata carries only Session/Runtime scope, so a Run query deliberately excludes it. Loki automatic service-name discovery is disabled with `limits_config.discover_service_name: []`, keeping exactly service/environment/component/level indexed. Query-extracted JSON fields are not indexed labels.
+Dashboard Explore links carry the selected time range and explicitly extract the typed Event field with `| json run_id="scope.worker_run_id" | run_id = "${run_id}"`. Here `run_id` is a query-time alias for the nested `scope.worker_run_id`, never an indexed identity label or a top-level Event field. Enter only safe IDs containing letters, digits, underscores and hyphens.
+
+Committed Run/Turn terminal events carry their exact persisted Run identity. Container output metadata carries only Session/Runtime scope, so a Run query deliberately excludes it. Loki automatic service-name discovery is disabled with `limits_config.discover_service_name: []`, keeping exactly service/environment/component/level indexed. Query-extracted JSON fields are not indexed labels.
 
 | Rule | Meaning and pending window |
 | --- | --- |
@@ -115,7 +141,9 @@ Verified releases on 2026-09-29, Docker Hub multiarch index digests (linux/amd64
 | [Grafana 13.2.2](https://github.com/grafana/grafana/releases/tag/v13.2.2) | `sha256:ac461fb352abc50da10a51c7d02462e9c05488f11f53f14b3ad79a8145f638a0` |
 | [Alloy v1.20.0](https://github.com/grafana/alloy/releases/tag/v1.20.0) | `sha256:f111cce835516c5f99166342be7038496b52ced16667be5a11e19258a3e4cd30` |
 
-Registry evidence: [Prometheus tag metadata](https://hub.docker.com/v2/repositories/prom/prometheus/tags/v3.15.0), [Loki](https://hub.docker.com/v2/repositories/grafana/loki/tags/3.7.8), [Grafana](https://hub.docker.com/v2/repositories/grafana/grafana/tags/13.2.2), [Alloy](https://hub.docker.com/v2/repositories/grafana/alloy/tags/v1.20.0). Configuration references: [pinned Alloy writer](https://github.com/grafana/alloy/blob/v1.20.0/docs/sources/reference/components/loki/loki.write.md), [Loki retention](https://grafana.com/docs/loki/latest/operations/storage/retention/), [Grafana empty default receiver](https://github.com/grafana/grafana/blob/v13.2.2/pkg/setting/setting_unified_alerting.go).
+Registry evidence: [Prometheus tag metadata](https://hub.docker.com/v2/repositories/prom/prometheus/tags/v3.15.0), [Loki](https://hub.docker.com/v2/repositories/grafana/loki/tags/3.7.8), [Grafana](https://hub.docker.com/v2/repositories/grafana/grafana/tags/13.2.2), [Alloy](https://hub.docker.com/v2/repositories/grafana/alloy/tags/v1.20.0).
+
+Configuration references: [pinned Alloy writer](https://github.com/grafana/alloy/blob/v1.20.0/docs/sources/reference/components/loki/loki.write.md), [Loki retention](https://grafana.com/docs/loki/latest/operations/storage/retention/), [Grafana empty default receiver](https://github.com/grafana/grafana/blob/v13.2.2/pkg/setting/setting_unified_alerting.go).
 
 Native acceptance runs `promtool check config`, Loki `-verify-config`, Alloy `validate --stability.level=experimental`, and isolated Grafana startup plus health/datasource/dashboard/rule APIs. Use synthetic fixture envs and task-owned tmpfs overrides; start only the four monitoring services with `--no-deps`. Preserve existing volumes. An infrastructure-only run intentionally has a down Backend target and must not be reported as healthy business execution.
 
@@ -125,31 +153,40 @@ G3 collection/query/dashboard/alert and exact scoped correlation are recorded in
 
 When the safe sender is enabled, the optional telemetry runner uses the same private maximum-two-connection pool for Worker discovery and committed terminal observations. No execution-side hook, readiness dependency, settlement query, domain counter increment or durable telemetry ledger is added. PostgreSQL operations use read-only transactions and a two-second deadline including pool acquisition. The Backend alone accesses Docker; neither Alloy nor a Worker needs the Socket.
 
-Discovery runs every five seconds, selecting at most eleven configured tenant/user candidates to detect excess, admitting at most ten concurrent readers (closing readers retain their slots). It requires the Session's current Runtime identity/generation, a nonterminal unexpired Session, active Runtime, exact server-recorded container ID, verified server Agent/resource/network profiles and matching immutable Docker labels. The Runtime's Run reference must belong to that Session; it is used only for immutable AgentProfile verification. The container's creation-time Run label is ignored because a resident container can serve later Runs. All output events therefore have Session/Runtime ID and generation, never guessed Run/Turn attribution.
+Discovery runs every five seconds, selecting at most eleven configured tenant/user candidates to detect excess, admitting at most ten concurrent readers (closing readers retain their slots). It requires the Session's current Runtime identity/generation, a nonterminal unexpired Session, active Runtime, exact server-recorded container ID, verified server Agent/resource/network profiles and matching immutable Docker labels.
+
+The Runtime's Run reference must belong to that Session; it is used only for immutable AgentProfile verification. The container's creation-time Run label is ignored because a resident container can serve later Runs. All output events therefore have Session/Runtime ID and generation, never guessed Run/Turn attribution.
 
 Each real Docker HTTP stream follows with `Tail="0"`, stdout and stderr enabled, timestamps/details disabled. Authority is fresh for at most seven seconds from discovery start. A separate expiry timer cancels and closes the real stream even if a later discovery is blocked. Replacement, terminality, label mismatch or failed authority cancels old readers. Retry starts at the current tail, without replay. Shutdown allows two seconds for all readers together; a boundary that fails to close is disclosed as a shutdown gap. No reader slot is reused before its old reader completes.
 
-Raw bytes never leave the fixed discard buffer. Multiplex headers are eight bytes; declared frames over 1 MiB, unknown sources, reserved-header changes and truncated frames stop collection. TTY bytes use the finite `combined` source. Buffers are 16 KiB; rate debt includes headers and caps consumption at 256 KiB/s per reader with a single fixed-chunk burst. Rate waits are cancellable. Numeric byte totals are flushed every second (and once on termination) as `runtime_output_suppressed`, with only `stdout`, `stderr` or `combined` source. These totals describe consumed bytes, not full process output or a complete byte-loss estimate.
+Raw bytes never leave the fixed discard buffer. Multiplex headers are eight bytes; declared frames over 1 MiB, unknown sources, reserved-header changes and truncated frames stop collection. TTY bytes use the finite `combined` source. Buffers are 16 KiB; rate debt includes headers and caps consumption at 256 KiB/s per reader with a single fixed-chunk burst. Rate waits are cancellable.
 
-Run/Turn semantic events are read every five seconds from committed terminal rows. They include finite outcomes and duration only when both valid timestamps exist; content, terminal reason/error strings and model fields are never selected. Startup excludes older history. The lookback is sixty seconds, returning at most 1,025 rows to detect overflow and emitting at most 1,024 with a maximum-1,024-entry in-memory dedup window. Late commits are observable only while their terminal timestamp remains in that window. Restart, overflow, a longer outage or a queue drop can lose events; there is no durable backfill or exactly-once log guarantee. Terminal metrics continue to replace aggregate values from unique committed rows, independently of logging or replay.
+Numeric byte totals are flushed every second (and once on termination) as `runtime_output_suppressed`, with only `stdout`, `stderr` or `combined` source. These totals describe consumed bytes, not full process output or a complete byte-loss estimate.
 
-`switchback_telemetry_worker_readers` and `switchback_telemetry_worker_authority_current` show admission/authority health. `switchback_telemetry_worker_gaps_total` uses only `authority`, `capacity`, `stream`, `frame`, `shutdown`, `lifecycle_overflow`, `lifecycle`, `unavailable`; each value counts a collection gap, not lost bytes. Expected cancellations can count stream gaps. Sender queue/drop/timestamp measurements remain separate. The existing sender remains 1,024 events, 4 KiB/event, 64/request, one-second HTTP timeout, no spool and no retry/backfill guarantee. An empty successful discovery means no eligible readers, not proof that every process is covered.
+Run/Turn semantic events are read every five seconds from committed terminal rows. They include finite outcomes and duration only when both valid timestamps exist; content, terminal reason/error strings and model fields are never selected. Startup excludes older history. The lookback is sixty seconds, returning at most 1,025 rows to detect overflow and emitting at most 1,024 with a maximum-1,024-entry in-memory dedup window.
 
-Controlled native verification (explicit opt-in; ordinary test runs skip it):
+Late commits are observable only while their terminal timestamp remains in that window. Restart, overflow, a longer outage or a queue drop can lose events; there is no durable backfill or exactly-once log guarantee. Terminal metrics continue to replace aggregate values from unique committed rows, independently of logging or replay.
+
+`switchback_telemetry_worker_readers` and `switchback_telemetry_worker_authority_current` show admission/authority health. `switchback_telemetry_worker_gaps_total` uses only `authority`, `capacity`, `stream`, `frame`, `shutdown`, `lifecycle_overflow`, `lifecycle`, `unavailable`; each value counts a collection gap, not lost bytes. Expected cancellations can count stream gaps.
+
+Sender queue/drop/timestamp measurements remain separate. The existing sender remains 1,024 events, 4 KiB/event, 64/request, one-second HTTP timeout, no spool and no retry/backfill guarantee. An empty successful discovery means no eligible readers, not proof that every process is covered.
+
+For the opt-in native test, set `SWITCHBACK_TEST_DATABASE_URL` to an isolated test database and `DOCKER_HOST` to the local test Engine. Confirm both are dedicated to this run. Start the Alloy and Loki services described below before testing.
 
 ```sh
-SWITCHBACK_TEST_DATABASE_URL='<owned-test-database-url>' \
+SWITCHBACK_TEST_DATABASE_URL="${SWITCHBACK_TEST_DATABASE_URL:?set a dedicated test database}" \
 SWITCHBACK_TEST_WORKER_TELEMETRY_DOCKER=1 \
 SWITCHBACK_TEST_WORKER_ALLOY_URL=http://127.0.0.1:59632/loki/api/v1/push \
 SWITCHBACK_TEST_WORKER_LOKI_URL=http://127.0.0.1:59631 \
-DOCKER_HOST='<local-docker-endpoint>' \
-GOCACHE=/private/tmp/Switchback-supplements-go-build \
+DOCKER_HOST="${DOCKER_HOST:?set the dedicated local Engine}" \
 go test -race -tags=integration ./internal/localproduct -run '^TestTelemetryWorkerDockerNative' -count=1 -v
 ```
 
-Start owned digest-pinned Alloy/Loki fixtures with the checked-in configs first; Alloy needs the checked-in `--stability.level=experimental` argument. The test uses the existing pinned Alloy image solely as a shell output fixture, with no network, mounts, privileges, provider or Agent. It creates and removes only its exact output-container IDs and never removes volumes. The production collector and sender must deliver numeric stdout/stderr observations from two real Runtime generations to Loki, with the sentinel absent and the old real HTTP reader closed. This proves this collection seam only; no real model, alerts/Langfuse correlation, cold-start outage matrix or seven-day expiry is exercised.
+Start owned digest-pinned Alloy/Loki fixtures with the checked-in configs first; Alloy needs the checked-in `--stability.level=experimental` argument. The test uses the existing pinned Alloy image solely as a shell output fixture, with no network, mounts, privileges, provider or Agent. It creates and removes only its exact output-container IDs and never removes volumes.
 
-## 🔍 Controlled full-stack paired outage acceptance
+The production collector and sender must deliver numeric stdout/stderr observations from two real Runtime generations to Loki, with the sentinel absent and the old real HTTP reader closed. This proves this collection seam only; no real model, alerts/Langfuse correlation, cold-start outage matrix or seven-day expiry is exercised.
+
+## Controlled full-stack paired outage acceptance
 
 The additive `test/acceptance/observability` modes `run-full-stack-matrix` and `verify-full-stack-matrix` test nine services, including Prometheus, Alloy, Loki, Grafana and the five Langfuse services. They do not replace the legacy five-service report or the cold-only verifier.
 
@@ -164,6 +201,8 @@ go build -o "$obsv_root/driver" ./test/acceptance/observability
   -project "$obsv_project" -output "$obsv_root"
 ```
 
-The runner uses real Gateway commands for twenty healthy/outage pairs, two Turns per measurement, with a five-minute bound per state. It stops only the nine observation services, restores them and verifies the original immutable sources. Each measurement has one continuous Docker event subscription covering the exact project and server-verified resident Worker; readiness is independently probed. Initial/final Backend, PostgreSQL, fixture and Worker identities are retained. The verifier rejects impossible creation/ACK ordering, lifecycle changes, missing services, stitched subscriptions, duplicate Turns, changed sources, any transition over five seconds or per-metric outage p95 increase over one second.
+The runner uses real Gateway commands for twenty healthy/outage pairs, two Turns per measurement, with a five-minute bound per state. It stops only the nine observation services, restores them and verifies the original immutable sources.
+
+Each measurement has one continuous Docker event subscription covering the exact project and server-verified resident Worker; readiness is independently probed. Initial/final Backend, PostgreSQL, fixture and Worker identities are retained. The verifier rejects impossible creation/ACK ordering, lifecycle changes, missing services, stitched subscriptions, duplicate Turns, changed sources, any transition over five seconds or per-metric outage p95 increase over one second.
 
 A failure leaves partial evidence and the start marker; use a fresh claim rather than overwrite or resume it as a successful run. The runner never cleans up resources automatically. After separately collecting loss/recovery queries, stop and remove only the exact owned containers/networks and synthetic secret volume; preserve data volumes and private evidence. `full-stack-matrix-passed.json` is explicitly `paired_outage_only`: it does not certify log backfill, retention expiry, real Codex/provider or YHC execution.

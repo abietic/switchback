@@ -1,32 +1,21 @@
 # Switchback
 
-Switchback 是面向需求交付的 Agent 平台，包含 Assistant、隔离 Worker、Task 与产物、事件投影、轨迹和可观测性。
+把一项需求交给隔离的 Worker，在工作台核对报告、代码补丁和 Argus 评审。需要修改时，可以指出具体产物或代码行，让 Worker 在同一项任务里再交一版。
 
-主分支保存已提交实现和可移植进度。新增容量准入／资格切片仍在独立功能分支推进，尚未完成返工、续作、驻留后续 Turn 与恢复入口，不能将其离线测试或候选封存当成完整产品验收。
+## 从哪里开始
 
-- [当前进度与问题入口](docs/status/README.md)
-- [运行及发布清单](docs/status/runtime-checklist.md)
-- [问题跟踪表](docs/status/runtime-issues.tsv)
-- [真实运行推进复盘](docs/status/2026-11-02-runtime-progress.md)
-- [源码导航](docs/agent-navigation.md)
-- [公开快照 CI](docs/ci-public-snapshot.md)
-- [本地部署配置](deploy/local/compose.yaml)
-- [关闭本地 WorkerSession](docs/operations/worker-session-close.md)
+| 你手头有什么 | 下一步 |
+| --- | --- |
+| 已经能打开工作台 | [创建第一项任务](docs/guides/delivery.md#创建任务)，或从「最近交付」[检查待验收版本](docs/guides/delivery.md#核对这一版) |
+| 只有这个仓库 | [离线试一次补丁重放](docs/guides/first-run.md)。需要 Git 和 Python 3.10+，无需账号或 Docker |
+| 要搭自己的环境 | [选择部署](docs/guides/README.md)。默认本地栈、仓库快照和个人订阅需要不同的配置 |
+| 已下载补丁 | [用原提交复测](docs/runbooks/repository-coding.md#重放交付的补丁)，即使分支已经前进也能核对 |
+| Worker 断线或任务停住 | [按症状排查](docs/guides/troubleshooting.md) · [核对这个版本实际跑过什么](docs/status/README.md) |
 
-后端使用 Go，生产前端位于 `web/`；`web-demo/` 是原型。基础检查：
+## 一次交付的终点
 
-```sh
-make fmt-check migration-check generated-protocol-check worker-image-check
-make unit
-make race
-make vet
-make publication-check python-check
-cd web
-npm ci
-npm test
-npm run build
-```
+例如，你要求 Worker 修复一个解析错误并补测试。第一次交付漏了空输入，选择对应补丁「定向返工」，写明空输入的预期结果。下一版仍用原 Task ID，WorkerRun 和补丁已更新。复测通过后由发起人验收，刷新同一 Task 确认 `completed`。合入仓库和关闭会话另行操作。
 
-PostgreSQL 集成测试使用显式配置的独立测试数据库。真实模型调用、Worker 部署和主机存储各有运行前提；普通 CI 通过不代表这些现场验收已完成。
+[文档首页](docs/README.md) · [定位源码](docs/agent-navigation.md) · [参与开发](docs/contributing/README.md) · [项目技能](docs/tooling/project-skills.md)
 
-公开快照不包含原开发 Git 历史、本机凭据、原始现场审计或私有执行目录。未完成源码保持独立 PR 和明确失败记录，不通过削弱测试让主分支接受未集成行为。
+公开仓库保留可复核的实现与验收摘要。早期私有 Git 历史、个人凭据和原始现场回执留在原环境。

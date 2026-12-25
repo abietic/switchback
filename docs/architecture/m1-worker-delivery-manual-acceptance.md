@@ -55,7 +55,7 @@ sequenceDiagram
 
 ### 启动
 
-在仓库根目录执行：
+先按[本地配置说明](../guides/local-stack.md#先检查配置)核对密钥文件和部署归属，再从仓库根目录运行。
 
 ```bash
 make local-config
@@ -91,13 +91,7 @@ docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml ps
 | Langfuse | `http://127.0.0.1:3000/` |
 | Langfuse Switchback M1 项目 | `http://127.0.0.1:3000/project/switchback-m1` |
 
-Langfuse 本地账号固定为 `switchback@localhost.invalid`。密码由 `make local-env` 首次生成，不提交到 Git，可执行：
-
-```bash
-awk -F= '$1 == "LANGFUSE_INIT_USER_PASSWORD" {print $2}' deploy/local/.env
-```
-
-本机当前已验证凭据记录在 ignored 文件 `runtime-data/manual-acceptance/current-local-access.md`。若数据库 volume 来自另一份 `.env`，以能实际登录的旧初始化密码为准；修改环境变量不会更新已有 Langfuse 用户密码。
+这份部署使用 `switchback@localhost.invalid`。首次初始化时从受保护的 `deploy/local/.env` 读取 `LANGFUSE_INIT_USER_PASSWORD`。凭据只用于本机登录，避免输出到命令日志或验收记录。已有数据库卷沿用原账号密码，修改环境变量不会更新已有用户密码。
 
 ## 主链路验收
 

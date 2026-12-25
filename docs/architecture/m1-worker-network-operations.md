@@ -49,7 +49,7 @@ flowchart LR
 - Worker 的 Docker Engine API `ExtraHosts` 包含 `host.docker.internal:host-gateway`。
 - 服务端 deployment profile 为 `single_user_local_v1`；其他部署 profile 必须拒绝 `trusted_full_network_v1`。
 
-常规启动：
+核对[本地密钥路径与部署归属](../guides/local-stack.md#先检查配置)后启动。
 
 ```bash
 make local-env

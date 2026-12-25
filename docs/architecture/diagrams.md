@@ -11,10 +11,10 @@ C4Context
     accTitle: Switchback System Context
     accDescr: C4 context diagram showing internal users, Switchback, and external platform dependencies.
 
-    title Switchback / Switchback - System Context
+    title Switchback - System Context
 
     Person(user, "Internal User", "Creates delivery requests")
-    System(switchback, "Switchback / Switchback", "End-to-end requirement delivery")
+    System(switchback, "Switchback", "End-to-end requirement delivery")
     System_Ext(code, "Code Platform", "Repos and PRs")
     System_Ext(feishu, "Feishu", "Chat and approvals")
     System_Ext(model, "Model Providers", "LLM APIs")

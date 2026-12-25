@@ -340,6 +340,8 @@ explicit user Retry creates a new Run under the configured profile.
 
 ## Local Operations
 
+Check [provider files and deployment ownership](../guides/local-stack.md#先检查配置) before bootstrap. Use an isolated checkout for this deployment.
+
 ```bash
 make local-env
 SWITCHBACK_ASSISTANT_MODEL_PROFILE=deepseek-assistant-openai-v1 make local-up
