@@ -101,7 +101,9 @@ make local-key-check
 
 ## 启动默认栈
 
-先运行 `docker buildx version` 和 `docker info --format '{{.ID}}'`，记录 Engine、数据根和项目名（默认 `switchback-m1`）。核对 `4173`、`8080`、`3000`、`3001`、`9090`、`9091` 六个端口。只改项目名仍会共用 Worker 网络名、本地镜像标签和端口。已有部署时，另用独立 Engine 和新工作目录。
+先运行 `docker buildx version` 和 `docker info --format '{{.ID}}'`，记录 Engine、数据根和项目名（默认 `switchback-m1`）。只改项目名仍会共用 Worker 网络名、本地镜像标签和端口。已有部署时，另用独立 Engine 和新工作目录。
+
+核对宿主端口是否空闲。默认 Web 用 `4173`，Backend 用 `8080`，Langfuse 用 `3000`，Grafana 用 `3001`。特别留意 [Compose 端口映射](../../deploy/local/compose.yaml)，宿主的 `9090` 给 Langfuse 对象存储，`9091` 才转到 Prometheus 容器的 `9090`。
 
 确认当前 shell 没有 `SWITCHBACK_WORKER_IMAGE` 覆盖，启动命令会把新构建的 Worker 镜像 ID 写入配置。默认栈只用 [测试仓库](../../test/fixtures/m1/workspace-repository)，设置过 `SWITCHBACK_REPOSITORY_BUNDLE` 时改用[快照启动](../runbooks/repository-coding.md#启动和停止快照栈)。
 
