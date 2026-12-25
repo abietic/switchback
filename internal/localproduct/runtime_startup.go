@@ -666,8 +666,27 @@ JOIN LATERAL (
     JOIN worker_runs previous ON previous.worker_run_id=lineage.previous_worker_run_id
     WHERE lineage.depth < 64
   )
+  -- The checkpoint can predate this generation. A recovered Runtime was
+  -- provisioned for the Run bound to its fenced predecessor, even if a
+  -- later rework has since moved the live Runtime to another Run.
   SELECT lineage.start_snapshot->>'working_copy_checkpoint_digest' AS digest,
-         lineage.worker_run_id
+         COALESCE((
+           SELECT failed.worker_run_id
+           FROM runtime_recovery_incidents incident
+           JOIN runtime_instances failed
+             ON failed.runtime_instance_id=incident.failed_runtime_instance_id
+            AND failed.worker_session_id=incident.worker_session_id
+            AND failed.generation=incident.failed_generation
+            AND failed.control_channel_epoch=incident.failed_channel_epoch
+           WHERE incident.tenant_id=session.tenant_id
+             AND incident.worker_session_id=session.worker_session_id
+             AND incident.replacement_runtime_instance_id=runtime.runtime_instance_id
+             AND incident.replacement_generation=runtime.generation
+             AND incident.replacement_channel_epoch=runtime.control_channel_epoch
+             AND incident.phase='recovered' AND incident.fence_status='confirmed'
+             AND incident.continuity_status='proven'
+             AND failed.worker_run_id IN (SELECT ancestor.worker_run_id FROM lineage ancestor)
+         ), lineage.worker_run_id) AS worker_run_id
   FROM lineage
   WHERE lineage.start_snapshot->>'working_copy_checkpoint_digest'
     ~ '^sha256:[0-9a-f]{64}$'
