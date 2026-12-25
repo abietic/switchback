@@ -30,6 +30,7 @@ export function WorkerCommandComposer({
   authorityGeneration = () => 0,
   onCommand,
   taskContinuationTarget,
+  interruptedRun = false,
   onTaskContinue,
   onStale,
 }: {
@@ -41,6 +42,7 @@ export function WorkerCommandComposer({
   authorityGeneration?: (attempt: ComposerAuthorityAttempt) => number;
   onCommand: (request: WorkerCommandRequest) => Promise<CommandResult>;
   taskContinuationTarget?: TaskContinuationTarget;
+  interruptedRun?: boolean;
   onTaskContinue?: (request: TaskContinuationRequest) => Promise<CommandResult>;
   onStale?: () => Promise<void>;
 }) {
@@ -50,6 +52,8 @@ export function WorkerCommandComposer({
     taskContinuationTarget.expectedTaskRevision,
     "chat",
   ));
+  const resuming = canContinueTask && interruptedRun;
+  const continuationLabel = resuming ? "继续当前 WorkerRun" : "Continue the delivered Task";
   const modes: ComposerAction[] = canContinueTask ? ["follow-up"] :
     (["follow-up", "queue", "steer"] as const).filter((action) =>
       target && hasWorkerActionRef(availableActions, action, target));
@@ -142,10 +146,10 @@ export function WorkerCommandComposer({
       const request = createRequest(selectedMode, content);
       if (request) void submit({ type: "worker", request, draftSnapshot: message });
     }}>
-      <textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder="继续和 Worker 对话…" aria-label="Continue with this worker" disabled={!enabled} />
+      <textarea value={message} onChange={(event) => setMessage(event.target.value)} placeholder={resuming ? "核对已完成的操作后，输入下一步指令…" : "继续和 Worker 对话…"} aria-label="Continue with this worker" disabled={!enabled} />
       <div className="composer-toolbar">
         <div className="composer-modes" aria-label="Message delivery mode">
-          {modes.map((action) => <button type="button" className={selectedMode === action ? "selected" : ""} key={action} onClick={() => setMode(action)} title={canContinueTask ? "Continue the delivered Task" : modeTitle(action)} aria-label={canContinueTask ? "Continue the delivered Task" : modeTitle(action)}>{modeIcon(action)}<span>{modeLabel(action)}</span></button>)}
+          {modes.map((action) => <button type="button" className={selectedMode === action ? "selected" : ""} key={action} onClick={() => setMode(action)} title={canContinueTask ? continuationLabel : modeTitle(action)} aria-label={canContinueTask ? continuationLabel : modeTitle(action)}>{modeIcon(action)}<span>{resuming ? "继续当前任务" : modeLabel(action)}</span></button>)}
         </div>
         <div className="composer-actions">
           {pendingCount > 0 ? <span className="pending-count">{pendingCount} pending</span> : null}
@@ -157,7 +161,9 @@ export function WorkerCommandComposer({
         </div>
       </div>
     </form>
-    <span className="session-availability">Session remains available for follow-up</span>
+    <span className="session-availability">{resuming
+      ? "上一轮已中断，操作可能已生效。请先核对。发送后将在原 WorkerRun 开始新一轮。"
+      : "Session remains available for follow-up"}</span>
     {feedback ? <div className={`command-feedback feedback-${feedback.tone}`} role={feedback.tone === "error" ? "alert" : "status"}>
       <span>{feedback.message}</span>
       {attempt ? <button type="button" onClick={() => void submit(attempt)} disabled={submitting || retryIsBlocked}><RotateCcw size={13} /> Retry</button> : null}

@@ -322,6 +322,7 @@ export function WorkerDetailPage({
         </div>
         <div className="studio-composer" hidden={historical}>
           <WorkerCommandComposer
+            interruptedRun={worker.task_status === "waiting_user" && worker.run_status === "waiting_user"}
             target={commandTarget}
             taskContinuationTarget={taskContinuationTarget}
             availableActions={availableActions}

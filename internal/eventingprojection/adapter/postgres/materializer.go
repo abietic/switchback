@@ -17,6 +17,7 @@ import (
 	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 	projectionapp "github.com/abietic/switchback/internal/eventingprojection/application"
 	platformpostgres "github.com/abietic/switchback/internal/platform/postgres"
+	"github.com/abietic/switchback/internal/taskorchestration/adapter/postgres/recoveryreply"
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
@@ -1424,7 +1425,7 @@ FROM worker_runs WHERE worker_session_id=$1 ORDER BY created_at DESC LIMIT 1`, s
 	if runID != "" {
 		err = m.Pool.QueryRow(ctx, `
 SELECT agent_turn_id,status,revision,deadline_at FROM agent_turns
-WHERE worker_run_id=$1 ORDER BY created_at DESC LIMIT 1`, runID).Scan(
+WHERE worker_run_id=$1 ORDER BY created_at DESC,agent_turn_id DESC LIMIT 1`, runID).Scan(
 			&turnID, &turnStatus, &turnRevision, &deadlineAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil, nil, nil, fmt.Errorf("read latest AgentTurn: %w", err)
@@ -1522,6 +1523,20 @@ LIMIT 1`, sessionID).Scan(
 					ExpectedRevision: taskRevision,
 					Metadata:         json.RawMessage(`{"interaction_kinds":["chat","rework"]}`),
 				})
+			}
+		}
+		if status == "waiting_user" && taskStatus == "waiting_user" && runStatus == "waiting_user" &&
+			turnStatus == "failed" && sessionBoundTaskID != "" && recoveryPhase == "recovered" &&
+			replacementGeneration == runtimeGeneration && continuityStatus == "unproven" && outcomeReason == "recovery_continuity_unproven" {
+			target := recoveryreply.Target{TenantID: tenantID, UserID: m.UserID, TaskID: sessionBoundTaskID,
+				SessionID: sessionID, RunID: runID, TurnID: turnID, RuntimeID: activeRuntimeID}
+			eligible, err := target.Eligible(ctx, m.Pool, m.Now().UTC())
+			if err != nil {
+				return nil, nil, nil, nil, fmt.Errorf("read recovery reply eligibility: %w", err)
+			}
+			if eligible {
+				actions = append(actions, projectionapp.ActionRef{Action: "task.continue", TargetID: sessionBoundTaskID,
+					ExpectedRevision: taskRevision, Metadata: json.RawMessage(`{"interaction_kinds":["chat"]}`)})
 			}
 		}
 		if activeRun(runStatus) && activeTurn(turnStatus) {

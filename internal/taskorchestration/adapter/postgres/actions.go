@@ -11,6 +11,7 @@ import (
 
 	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 	platformpostgres "github.com/abietic/switchback/internal/platform/postgres"
+	"github.com/abietic/switchback/internal/taskorchestration/adapter/postgres/recoveryreply"
 	"github.com/abietic/switchback/internal/taskorchestration/application"
 	"github.com/abietic/switchback/internal/taskorchestration/domain"
 )
@@ -84,7 +85,10 @@ WHERE task_id=$1 AND tenant_id=$2 AND initiator_user_id=$3 FOR UPDATE`,
 			result = existing
 			return nil
 		}
-		if status != string(domain.TaskDelivered) ||
+		// Only an explicit chat targeting the interrupted Turn can resume a paused Run.
+		resume := status == string(domain.TaskWaitingUser) && requireExactTarget &&
+			record.Command.InteractionKind == application.TaskContinuationChat
+		if (!resume && status != string(domain.TaskDelivered)) ||
 			taskRevision != record.Command.ExpectedTaskRevision ||
 			sessionID == "" || previousRunID == "" {
 			return platformpostgres.ErrRevisionConflict
@@ -100,18 +104,12 @@ WHERE task_id=$1 AND tenant_id=$2 AND initiator_user_id=$3 FOR UPDATE`,
 active_runtime_instance_id,session_revision FROM worker_sessions
 WHERE worker_session_id=$1 AND tenant_id=$2 AND user_id=$3 FOR UPDATE`, sessionID, tenantID,
 			initiatorID).Scan(&sessionStatus, &boundTaskID, &activeRunID, &runtimeID, &sessionRevision); err != nil ||
-			boundTaskID != record.Command.TaskID || activeRunID != nil ||
+			boundTaskID != record.Command.TaskID || (!resume && activeRunID != nil) ||
+			(resume && (activeRunID == nil || *activeRunID != previousRunID)) ||
 			(sessionStatus != "interactive" && sessionStatus != "waiting_user" && sessionStatus != "idle") {
 			return platformpostgres.ErrRevisionConflict
 		}
 		if requireExactTarget && sessionRevision != record.Command.ExpectedSessionRevision {
-			return platformpostgres.ErrRevisionConflict
-		}
-		plan, err := domain.PlanSessionFollowUp(
-			record.Command.TaskID, domain.TaskStatus(status), initiatorID == record.Command.Actor.UserID, true,
-		)
-		if err != nil || plan.Kind != domain.FollowUpTaskRun || !plan.MutateTask ||
-			!plan.RequiresNewWorkerRun || plan.TargetTaskStatus != domain.TaskRunning {
 			return platformpostgres.ErrRevisionConflict
 		}
 		var runStatus, profileID, profileRevision, profileDigest string
@@ -119,7 +117,7 @@ WHERE worker_session_id=$1 AND tenant_id=$2 AND user_id=$3 FOR UPDATE`, sessionI
 		if err := tx.QueryRow(ctx, `SELECT status,revision,agent_profile_id,agent_profile_revision,
 agent_profile_digest FROM worker_runs WHERE worker_run_id=$1 AND worker_session_id=$2 FOR UPDATE`,
 			previousRunID, sessionID).Scan(&runStatus, &runRevision, &profileID, &profileRevision, &profileDigest); err != nil ||
-			!terminalRun(runStatus) {
+			(!resume && !terminalRun(runStatus)) || (resume && runStatus != "waiting_user") {
 			return platformpostgres.ErrRevisionConflict
 		}
 		if requireExactTarget && runRevision != record.Command.ExpectedRunRevision {
@@ -153,18 +151,41 @@ WHERE runtime_instance_id=$1 AND worker_session_id=$2 FOR UPDATE`, runtimeID, se
 				return err
 			}
 		}
-		startSnapshot, _ := json.Marshal(map[string]any{
-			"continued_from_worker_run_id": previousRunID,
-			"resident_runtime_instance_id": runtimeID,
-			"interaction_kind":             record.Command.InteractionKind,
-		})
-		if _, err := tx.Exec(ctx, `INSERT INTO worker_runs
+		if resume {
+			target := recoveryreply.Target{TenantID: tenantID, UserID: initiatorID, TaskID: record.Command.TaskID,
+				SessionID: sessionID, RunID: previousRunID, TurnID: previousTurnID, RuntimeID: runtimeID}
+			ok, err := target.Eligible(ctx, tx, record.Now)
+			if err != nil {
+				return fmt.Errorf("check interrupted Turn: %w", err)
+			}
+			if !ok {
+				return platformpostgres.ErrRevisionConflict
+			}
+			record.WorkerRunID = previousRunID
+			if _, err = tx.Exec(ctx, `UPDATE worker_runs SET status='running',revision=revision+1 WHERE worker_run_id=$1`, previousRunID); err != nil {
+				return err
+			}
+		} else {
+			plan, err := domain.PlanSessionFollowUp(
+				record.Command.TaskID, domain.TaskStatus(status), initiatorID == record.Command.Actor.UserID, true,
+			)
+			if err != nil || plan.Kind != domain.FollowUpTaskRun || !plan.MutateTask ||
+				!plan.RequiresNewWorkerRun || plan.TargetTaskStatus != domain.TaskRunning {
+				return platformpostgres.ErrRevisionConflict
+			}
+			startSnapshot, _ := json.Marshal(map[string]any{
+				"continued_from_worker_run_id": previousRunID,
+				"resident_runtime_instance_id": runtimeID,
+				"interaction_kind":             record.Command.InteractionKind,
+			})
+			if _, err := tx.Exec(ctx, `INSERT INTO worker_runs
   (worker_run_id,worker_session_id,task_id,trigger_type,previous_worker_run_id,start_snapshot,
    agent_profile_id,agent_profile_revision,agent_profile_digest,status,revision,created_at,started_at)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'running',1,$10,$10)`, record.WorkerRunID,
-			sessionID, record.Command.TaskID, plan.TriggerType, previousRunID, startSnapshot,
-			profileID, profileRevision, profileDigest, record.Now); err != nil {
-			return err
+				sessionID, record.Command.TaskID, plan.TriggerType, previousRunID, startSnapshot,
+				profileID, profileRevision, profileDigest, record.Now); err != nil {
+				return err
+			}
 		}
 		content, err := json.Marshal(prompt)
 		if err != nil {
@@ -193,8 +214,8 @@ WHERE runtime_instance_id=$1 AND revision=$3 AND status='active' RETURNING revis
 		}
 		if err := tx.QueryRow(ctx, `UPDATE worker_sessions SET status='running',active_worker_run_id=$2,
 session_revision=session_revision+1,updated_at=$3 WHERE worker_session_id=$1 AND session_revision=$4
-AND active_worker_run_id IS NULL RETURNING session_revision`, sessionID, record.WorkerRunID,
-			record.Now, sessionRevision).Scan(&sessionRevision); err != nil {
+AND active_worker_run_id IS NOT DISTINCT FROM $5 RETURNING session_revision`, sessionID, record.WorkerRunID,
+			record.Now, sessionRevision, activeRunID).Scan(&sessionRevision); err != nil {
 			return platformpostgres.ErrRevisionConflict
 		}
 		if err := refreshSessionIdleDeadline(ctx, tx, sessionID, sessionRevision, record.Now); err != nil {
@@ -203,8 +224,8 @@ AND active_worker_run_id IS NULL RETURNING session_revision`, sessionID, record.
 		var nextTaskRevision uint64
 		if err := tx.QueryRow(ctx, `UPDATE tasks SET status=$2,current_worker_run_id=$3,
 waiting_reason=NULL,revision=revision+1,updated_at=$4 WHERE task_id=$1 AND revision=$5
-AND status='delivered' RETURNING revision`, record.Command.TaskID, plan.TargetTaskStatus,
-			record.WorkerRunID, record.Now, taskRevision).Scan(&nextTaskRevision); err != nil {
+AND status=$6 RETURNING revision`, record.Command.TaskID, domain.TaskRunning,
+			record.WorkerRunID, record.Now, taskRevision, status).Scan(&nextTaskRevision); err != nil {
 			return platformpostgres.ErrRevisionConflict
 		}
 		transition := map[string]any{"worker_session_id": sessionID,
@@ -226,9 +247,9 @@ AND status='delivered' RETURNING revision`, record.Command.TaskID, plan.TargetTa
 		if _, err := tx.Exec(ctx, `INSERT INTO task_transitions
   (transition_id,task_id,idempotency_key,expected_revision,result_revision,from_state,to_state,
    trigger,result,occurred_at)
-VALUES ($1,$2,$3,$4,$5,'delivered','running',$6,$7,$8)`, record.TransitionID,
+VALUES ($1,$2,$3,$4,$5,$9,'running',$6,$7,$8)`, record.TransitionID,
 			record.Command.TaskID, record.Command.IdempotencyKey, taskRevision, nextTaskRevision,
-			transitionTrigger, transitionResult, record.Now); err != nil {
+			transitionTrigger, transitionResult, record.Now, status); err != nil {
 			return err
 		}
 		if err := store.appendTaskActionEvent(ctx, tx, record.EventID, tenantID, record.Command.TaskID,
@@ -241,7 +262,7 @@ VALUES ($1,$2,$3,$4,$5,'delivered','running',$6,$7,$8)`, record.TransitionID,
 			return err
 		}
 		result = application.ContinuedTask{
-			TaskID: record.Command.TaskID, Status: string(plan.TargetTaskStatus),
+			TaskID: record.Command.TaskID, Status: string(domain.TaskRunning),
 			Revision: nextTaskRevision, WorkerSessionID: sessionID, SessionRevision: sessionRevision,
 			WorkerRunID: record.WorkerRunID, AgentTurnID: record.AgentTurnID,
 			InteractionKind: record.Command.InteractionKind, EventID: record.EventID,

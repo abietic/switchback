@@ -488,7 +488,31 @@ describe("WorkerDetail exact command authority", () => {
     ));
   });
 
-  it("admits continue only for delivered Task plus terminal Run/Turn and exact metadata", () => {
+  it("accepts only chat on the current recovered Run with an interrupted Turn", () => {
+    const action = { ...terminalActions()[0], metadata: { interaction_kinds: ["chat"] } };
+    const recovery = {
+      ...workerData().runtime_recovery, continuity_status: "unproven",
+      outcome_reason: "recovery_continuity_unproven",
+    };
+    const waiting = workerData({
+      status: "waiting_user", status_tone: "waiting", task_status: "waiting_user",
+      task_status_label: "Waiting User", run_status: "waiting_user", turn_status: "failed",
+      agent_profile: "deepseek-codex-first-report-v1", runtime_recovery: recovery,
+      waiting_user: { reason: "worker_waiting_user", message: "Worker needs input before it can continue.", allowed_actions: ["reply", "cancel"] },
+    });
+    expect(() => decodeSnapshot(waiting, [action])).not.toThrow();
+    expectAuthorityViolation(() => decodeSnapshot(waiting, [terminalActions()[0]]));
+    for (const change of [
+      { runtime_generation: 3 }, { runtime_recovery: null }, { turn_status: "completed" },
+      { run_status: "failed" }, { agent_profile: "other" }, { task_revision: 4 },
+      { runtime_recovery: { ...recovery, continuity_status: "proven" } },
+      { runtime_recovery: { ...recovery, outcome_reason: "runtime_recovery_failed" } },
+    ]) {
+      expectAuthorityViolation(() => decodeSnapshot({ ...waiting, ...change }, [action]));
+    }
+  });
+
+  it("requires terminal Run/Turn and exact metadata for delivered Task continuation", () => {
     const action = terminalActions()[0];
     expect(() => decodeSnapshot(workerData(), [action])).not.toThrow();
     expectAuthorityViolation(() => decodeSnapshot(workerData(), [{

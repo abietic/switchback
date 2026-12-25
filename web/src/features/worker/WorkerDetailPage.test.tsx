@@ -361,6 +361,34 @@ describe("WorkerDetail", () => {
     expect(onCommand.mock.calls[1][0].idempotencyKey).not.toBe(oldIdempotencyKey);
   });
 
+  it("starts a new Turn on the waiting Run only after explicit input", async () => {
+    const onTaskContinue = vi.fn().mockResolvedValue({ command_id: "resume", status: "accepted" });
+    const onCommand = vi.fn();
+    renderWorker({
+      worker: worker({ artifacts: [], status: "waiting_user", task_status: "waiting_user",
+        run_status: "waiting_user", turn_status: "failed" }),
+      availableActions: [{ action: "task.continue", target_id: "task-switchback-counter",
+        expected_revision: 8, metadata: { interaction_kinds: ["chat"] } }],
+      onCommand, onTaskContinue, transient: [],
+    });
+    expect(screen.getByRole("button", { name: "继续当前 WorkerRun" })).toBeVisible();
+    expect(screen.getByText(/操作可能已生效/)).toBeVisible();
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "Continue with this worker" }), {
+      target: { value: "保留修改，交付补丁" },
+    });
+    expect(onTaskContinue).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    await waitFor(() => expect(onTaskContinue).toHaveBeenCalledTimes(1));
+    expect(onTaskContinue).toHaveBeenCalledWith(expect.objectContaining({
+      workerRunId: "run-03", expectedRunRevision: 7, agentTurnId: "turn-05",
+      expectedTurnRevision: 3, expectedTaskRevision: 8, expectedSessionRevision: 14,
+      interactionKind: "chat", message: "保留修改，交付补丁",
+    }));
+    expect(onCommand).not.toHaveBeenCalled();
+  });
+
   it("continues a delivered bound Task through the exact Task authority", async () => {
     const onTaskContinue = vi.fn().mockResolvedValue({ command_id: "command-continue", status: "accepted" });
     const onCommand = vi.fn();
