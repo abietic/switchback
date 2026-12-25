@@ -18,4 +18,4 @@
 
 [文档首页](docs/README.md) · [定位源码](docs/agent-navigation.md) · [参与开发](docs/contributing/README.md) · [项目技能](docs/tooling/project-skills.md)
 
-公开仓库保留可复核的实现与验收摘要。早期私有 Git 历史、个人凭据和原始现场回执留在原环境。
+公开仓库保留可复核的实现与[验收摘要](docs/status/README.md)。早期 Git 历史已单独私有归档。个人凭据和原始现场回执不随仓库分发。

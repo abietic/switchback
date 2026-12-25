@@ -95,11 +95,11 @@ docker volume ls --filter label=com.switchback.managed=runtime-secret
 
 [WorkerDetail 投影](../../internal/eventingprojection/adapter/postgres/materializer.go)只取 Session 最新事件，不返回 `incident_id`。[页面](../../web/src/features/worker/WorkerDetailPage.tsx)在当前代次恢复、原 Turn 结果未知且仍等待用户输入时保留提示。其他已恢复事件可在「运行诊断」查看最新状态。
 
-查历史事件时，在支持绑定参数的只读客户端把 `$1` 绑定到目标 Session ID，用发生时间、代次和 `evidence_at` 选中对应行，再取 `incident_id`、`trigger` 与 `fence_status`。不要把最新行直接配给旧轮次。
+查历史事件时，在支持绑定参数的只读客户端把 `$1` 绑定到目标 Session ID。按发生时间、代次和 `evidence_at` 找到对应行，核对 `incident_id`、`trigger` 与 `fence_status`。用该行的 `worker_run_id`、`agent_turn_id` 追踪当时的执行记录。两列都[允许为空](../../migrations/000013_single_runtime_recovery.sql)，不要用工作台当前的 ID 补填。
 
 ```sql
-SELECT incident_id, worker_session_id, opened_at, failed_runtime_instance_id,
-       failed_generation, replacement_runtime_instance_id,
+SELECT incident_id, worker_session_id, worker_run_id, agent_turn_id, opened_at,
+       failed_runtime_instance_id, failed_generation, replacement_runtime_instance_id,
        replacement_generation, trigger, phase, attempt_count,
        fence_status, continuity_status, outcome_reason,
        evidence_ref, evidence_at, revision, updated_at

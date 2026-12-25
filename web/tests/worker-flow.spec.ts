@@ -85,7 +85,9 @@ async function openRecoveryFromTask(page: Page, phase: "exhausted" | "recovered"
   await page.getByRole("searchbox", { name: "搜索任务" }).fill("task-switchback-counter");
   await page.getByRole("row").filter({ hasText: "task-switchback-counter" }).getByRole("button").click();
   await page.getByText("运行诊断", { exact: true }).click();
-  await expect(page.locator("details[open]").getByText(session, { exact: true })).toBeVisible();
+  const metadata = page.locator("details[open] .metadata-list");
+  await expect(metadata.getByText(session, { exact: true })).toBeVisible();
+  await expect(metadata.getByText(snapshot.data.active_worker_run_id ?? "None", { exact: true })).toBeVisible();
   await page.getByText("运行诊断", { exact: true }).click();
   return page.getByLabel("Runtime recovery");
 }
@@ -109,6 +111,18 @@ test("distinguishes a recovered Runtime from an interrupted turn with an unknown
   await expect(recovery).toContainText("Turn result unknown");
   await expect(recovery).toContainText("Check the interrupted turn");
   await expect(page.getByText("Worker needs input before it can continue.")).toBeVisible();
+});
+
+test("finds recovery evidence again after checking the waiting message on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const recovery = await openRecoveryFromTask(page, "recovered");
+  const views = page.getByRole("navigation", { name: "Worker views" });
+  await views.getByRole("button", { name: "对话与过程" }).click();
+  await expect(page.getByText("Worker needs input before it can continue.")).toBeVisible();
+  await expect(recovery).toBeHidden();
+  await views.getByRole("button", { name: "交付产物" }).click();
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toContainText("Turn result unknown");
 });
 
 test("fails closed when Artifact detail authority does not match the requested Artifact", async ({ page }) => {

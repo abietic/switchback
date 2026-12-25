@@ -32,6 +32,12 @@ test("Home uses canonical Worker and Artifact navigation", async ({ page }) => {
   await expect(page).toHaveURL(/\/workers\/worker-home-idle$/);
   await expect(page.getByLabel("Execution status")).toContainText("TaskWaiting User");
   await expect(page.getByText(/Generation 2/)).toBeHidden();
+  // Opening diagnostics checks whether the idle Session can close. Keep it on the mock Backend.
+  await page.route("**/api/v1/worker-sessions/worker-home-idle/close", (route) => {
+    expect(route.request().method()).toBe("GET");
+    const { worker_session_id, session_revision } = workerSnapshot.data;
+    return route.fulfill({ json: { worker_session_id, session_revision, can_close: false } });
+  });
   await page.getByText("运行诊断", { exact: true }).click();
   await expect(page.getByText(/Generation 2/)).toBeVisible();
   await expect(page.getByText("task-switchback-counter", { exact: true })).toHaveCount(0);
