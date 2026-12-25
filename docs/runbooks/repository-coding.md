@@ -21,7 +21,9 @@
 )
 ```
 
-`prepare` 从 Git 对象导出文件，忽略工作区未提交的改动。常规文件和可执行文件保留 Git 权限，遇到符号链接或子模块时拒绝导出。若 Engine 在另一台机器，连目录和文件模式一起传输 `base`，在 Engine 上指定实际挂载源。
+`prepare` 从 Git 对象导出文件，忽略工作区未提交的改动。保留 Git 可执行位，遇到符号链接或子模块时拒绝导出。若 Engine 在另一台机器，连目录和文件模式一起传输 `base`，在 Engine 上指定实际挂载源。
+
+Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。交付后用原快照和重放目录核对改动。
 
 **先看整段退出码。** 导出失败会跳过 Compose。遇到 `File exists` 时保留原件，换新的 `RUN_DIR`。即便旧目录能通过 Compose 检查，也不能用它代表刚选的提交。若只收到快照回执，仍要确认 Compose 解析是否成功。
 
@@ -64,6 +66,8 @@ make local-repository-up &&
 ```
 
 退出码非零时停止验收。原有的 `replay/manifest.json` 不能证明本次成功。退出码为 `0` 时核对[本次重放回执](../guides/first-run.md#怎样判断结果)和 `replay/manifest.json`。`commit` 和 `source_sha256` 应与原清单一致，`patch_sha256` 对应服务端回执。两种摘要[允许的前缀不同](../guides/first-run.md#三种值分别从哪里来)。
+
+用 `git diff --no-index -- "$RUN_DIR/base/source" "$RUN_DIR/replay/source"` 检查改动范围。退出码 `1` 表示有差异，`0` 表示相同，其他值要排查。文件的组写权限会受重放时的 `umask` 影响，Git 只比较可执行位。
 
 再把 `$RUN_DIR/replay/source` 作为项目根，在隔离的匹配工具链中运行约定的测试，保留命令、退出码、镜像摘要和输出。由发起人阅读 diff，按[交付版本](../guides/delivery.md#验收或返工)决定验收或返工。重试时使用新的输出目录。
 

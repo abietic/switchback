@@ -19,6 +19,38 @@ class SwitchbackModelObservationCallback(CustomLogger):
     def __init__(self):
         super().__init__(turn_off_message_logging=True)
 
+    async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response, request_data):
+        if os.getenv("SWITCHBACK_UPSTREAM_MODEL") != "anthropic/kimi-for-coding":
+            async for event in response:
+                yield event
+            return
+
+        # LiteLLM 1.93.0 opens only one item when reasoning precedes text.
+        # Its completed output still lists reasoning, message, then any tools.
+        # Codex needs the message opening before it can consume the first delta.
+        reasoning = None
+        sequence = None
+        async for event in response:
+            kind = getattr(event, "type", None)
+            index = getattr(event, "output_index", None)
+            if reasoning is not None and _starts_missing_message(event, reasoning):
+                sequence = reasoning.sequence_number + 1
+                for opening in _message_opening(event.item_id):
+                    yield opening.model_copy(update={"sequence_number": sequence})
+                    sequence += 1
+            reasoning = None
+            if sequence is not None and callable(getattr(event, "model_copy", None)):
+                fields = {"sequence_number": sequence}
+                if type(index) is int:
+                    fields["output_index"] = index + 1
+                event = event.model_copy(update=fields)
+                sequence += 1
+            elif (kind == "response.output_item.done" and index == 0
+                  and getattr(getattr(event, "item", None), "type", None) == "reasoning"
+                  and type(getattr(event, "sequence_number", None)) is int):
+                reasoning = event
+            yield event
+
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         call_id = _unique_litellm_call_id(data)
         if not call_id:
@@ -75,6 +107,37 @@ class SwitchbackModelObservationCallback(CustomLogger):
             await asyncio.to_thread(_post_observation, observation)
         except Exception:
             return
+
+
+def _starts_missing_message(event, reasoning):
+    # Only repair adjacent events that reuse the reasoning index with a
+    # different ID. Never infer text from reasoning or a completion summary.
+    item_id = getattr(event, "item_id", None)
+    return (
+        getattr(event, "type", None) == "response.output_text.delta"
+        and getattr(event, "output_index", None) == 0
+        and getattr(event, "content_index", None) == 0
+        and isinstance(item_id, str) and item_id
+        and getattr(reasoning.item, "id", None) and item_id != reasoning.item.id
+        and isinstance(getattr(event, "delta", None), str) and event.delta
+        and callable(getattr(event, "model_copy", None))
+    )
+
+
+def _message_opening(item_id):
+    from litellm.types.llms.openai import (
+        BaseLiteLLMOpenAIResponseObject, ContentPartAddedEvent, OutputItemAddedEvent,
+    )
+    yield OutputItemAddedEvent(
+        type="response.output_item.added", output_index=1,
+        item=BaseLiteLLMOpenAIResponseObject(
+            id=item_id, type="message", role="assistant", status="in_progress", content=[],
+        ),
+    )
+    yield ContentPartAddedEvent(
+        type="response.content_part.added", item_id=item_id, output_index=1, content_index=0,
+        part=BaseLiteLLMOpenAIResponseObject(type="output_text", text="", annotations=[]),
+    )
 
 
 def _observation(kwargs, response_obj, start_time, end_time, error):

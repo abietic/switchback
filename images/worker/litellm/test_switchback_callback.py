@@ -61,6 +61,86 @@ class ThrowingNumber:
         raise RuntimeError("float-secret")
 
 
+class StreamEvent(types.SimpleNamespace):
+    def model_copy(self, *, update):
+        return StreamEvent(**{**vars(self), **update})
+
+
+class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.reasoning = StreamEvent(
+            type="response.output_item.done", output_index=0, sequence_number=6,
+            item=StreamEvent(type="reasoning", id="rs_1", summary=["metadata"]),
+        )
+        self.delta = StreamEvent(
+            type="response.output_text.delta", output_index=0, content_index=0,
+            item_id="answer", delta="first",
+        )
+
+    async def collect(self, *events, model="anthropic/kimi-for-coding"):
+        async def stream():
+            for event in events:
+                yield event
+
+        api = types.SimpleNamespace(
+            OutputItemAddedEvent=StreamEvent, ContentPartAddedEvent=StreamEvent,
+            BaseLiteLLMOpenAIResponseObject=StreamEvent,
+        )
+        callback = switchback_callback.switchback_callback
+        with mock.patch.dict(sys.modules, {"litellm.types.llms.openai": api}), \
+                mock.patch.dict(os.environ, SWITCHBACK_UPSTREAM_MODEL=model):
+            return [event async for event in callback.async_post_call_streaming_iterator_hook(
+                user_api_key_dict=None, response=stream(), request_data={},
+            )]
+
+    async def test_reasoning_then_text_opens_one_empty_message_before_deltas_and_tools(self):
+        second = self.delta.model_copy(update={"delta": " second"})
+        tool = StreamEvent(
+            type="response.output_item.added", output_index=1,
+            item=StreamEvent(type="function_call", id="tool"),
+        )
+        done = StreamEvent(type="response.output_item.done", output_index=0, item=StreamEvent(id="answer"))
+        completed = StreamEvent(type="response.completed", response=object())
+        result = await self.collect(self.reasoning, self.delta, second, tool, done, completed)
+        self.assertEqual([e.sequence_number for e in result], list(range(6, 14)))
+        self.assertEqual([e.output_index for e in result[:-1]], [0, 1, 1, 1, 1, 2, 1])
+        self.assertIs(result[0], self.reasoning)
+        self.assertEqual(result[1].type, "response.output_item.added")
+        self.assertEqual(result[1].item, StreamEvent(
+            id="answer", type="message", role="assistant", status="in_progress", content=[],
+        ))
+        self.assertEqual(result[2].type, "response.content_part.added")
+        self.assertEqual((result[2].item_id, result[2].content_index), ("answer", 0))
+        self.assertEqual(result[2].part, StreamEvent(type="output_text", text="", annotations=[]))
+        self.assertEqual([e.delta for e in result[3:5]], ["first", " second"])
+        self.assertIs(result[5].item, tool.item)
+        self.assertIs(result[-1].response, completed.response)
+        self.assertEqual((self.delta.output_index, tool.output_index), (0, 1))
+
+    async def test_plain_tool_empty_and_already_open_streams_pass_through(self):
+        for events in (
+            (), (self.reasoning,), (self.delta,),
+            (self.reasoning, StreamEvent(type="response.completed")),
+            (self.reasoning, StreamEvent(type="response.output_item.added", output_index=1,
+                                         item=StreamEvent(type="function_call"))),
+            (self.reasoning, StreamEvent(type="response.output_item.added", output_index=1,
+                                         item=StreamEvent(type="message")), self.delta),
+            (self.reasoning, b"unknown", self.delta),
+        ):
+            with self.subTest(events=events):
+                self.assertEqual(await self.collect(*events), list(events))
+
+    async def test_other_profiles_and_ambiguous_text_are_unchanged(self):
+        pair = [self.reasoning, self.delta]
+        self.assertEqual(await self.collect(*pair, model="deepseek/deepseek-v4-pro"), pair)
+        for change in ({"delta": ""}, {"item_id": ""}, {"item_id": "rs_1"},
+                       {"content_index": 1}, {"output_index": 1},
+                       {"type": "response.reasoning_summary_text.delta"}):
+            events = [self.reasoning, self.delta.model_copy(update=change)]
+            with self.subTest(change=change):
+                self.assertEqual(await self.collect(*events), events)
+
+
 class SwitchbackCallbackTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.requests = []
