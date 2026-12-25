@@ -14,13 +14,13 @@
 
 表单使用手动验收。提交前核对「工作区版本」与[快照清单](../runbooks/repository-coding.md#启动和停止快照栈)的完整提交号。版本在打开表单时加载，切换部署后重新打开。在 Goal 中填另一个分支名不会切换快照。
 
-选择 **Create**。`Task accepted` 表示创建请求已受理。列表还没更新时保留响应中的 [`view_ref`](../agent-navigation.md#建单成功后为什么还没开始执行)，等新行出现后记下 Task ID。分配会话后，点这一行右侧的箭头进入 Worker 详情。
+选择 **Create**。`Task accepted` 表示创建请求已受理。复制旁边的 Task ID，到任务列表搜索。若仅看到提示，可从浏览器网络面板的 `POST /api/v1/tasks` 响应取 [`view_ref`](../agent-navigation.md#建单成功后为什么还没开始执行) 末尾的 ID。分配会话后，点这一行右侧的箭头进入 Worker 详情。
 
 | 看到的提示 | 如何处理 |
 | --- | --- |
 | `Reload profiles` | 重读部署的执行器选项。列表仍为空时查配置，暂不提交 |
 | `Retry creation` | 创建结果未知。用这个按钮重试原请求，保留同一幂等键 |
-| `queued`，还没有箭头 | 尚未分配会话。看「会话容量」与等待原因，避免重复下单 |
+| `queued`，还没有箭头 | 先看「会话容量」。列表不显示具体等待原因，长时间未分配时把 Task ID 交给维护者[查队列](../agent-navigation.md#建单成功后为什么还没开始执行)，避免重复下单 |
 | `waiting_user` | 按详情中的原因和可用动作处理。若在故障后出现，先查[恢复事件](troubleshooting.md#怎样判断恢复走到哪一步) |
 
 ## 核对这一版

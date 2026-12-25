@@ -150,6 +150,13 @@ test("switches three views and shows the inline comparison at 390 without overfl
   await expect(views.getByRole("button", { name: "交付产物" })).toHaveAttribute("aria-pressed", "true");
   await expectNoHorizontalOverflow(page);
   await page.screenshot({ path: info.outputPath("studio-390.png") });
+  const provenance = page.getByText("产物溯源", { exact: true });
+  await provenance.click();
+  const checksum = page.locator(".workbench-provenance").getByText(/^sha256:[a-f0-9]{64}$/);
+  await expect(checksum).toBeVisible();
+  expect(await checksum.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expectNoHorizontalOverflow(page);
+  await provenance.click();
   await views.getByRole("button", { name: "对话与过程" }).click();
   await expect(page.getByLabel("Worker timeline")).toBeVisible();
   await expectNoHorizontalOverflow(page);

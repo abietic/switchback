@@ -141,7 +141,7 @@ function CreateTaskForm({
   const [options, setOptions] = useState<TaskCreateOptions>();
   const [optionsUnavailable, setOptionsUnavailable] = useState(false);
   const [optionsAttempt, setOptionsAttempt] = useState(0);
-  const [feedback, setFeedback] = useState<string>();
+  const [feedback, setFeedback] = useState<React.ReactNode>();
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const [unknownRequest, setUnknownRequest] = useState<CreateTaskRequest>();
@@ -178,9 +178,11 @@ function CreateTaskForm({
     setSubmitting(true);
     setFeedback(undefined);
     try {
-      await createTask(fetch, request);
+      const result = await createTask(fetch, request);
       setUnknownRequest(undefined);
-      setFeedback("Task accepted. The live index will update when projection catches up.");
+      const taskId = /^\/api\/v1\/views\/task_summary\/(task-[a-z0-9]+)$/.exec(result.view_ref ?? "")?.[1];
+      setFeedback(taskId ? <>Task accepted. <code>{taskId}</code></>
+        : "Task accepted. The live index will update when projection catches up.");
       setTitle("");
       setGoal("");
     } catch (cause) {

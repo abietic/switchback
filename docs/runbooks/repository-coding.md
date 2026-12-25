@@ -46,7 +46,7 @@ make local-repository-up &&
 
 ## 重放交付的补丁
 
-从原 Task 进入 Worker 详情，在「Diff」选择交付版本。展开「产物溯源」核对 WorkerRun 和 Turn，把 `checksum` 填入 `ARTIFACT_SHA256`。「下载产物」链接中的 `/api/v1/artifacts/<id>/content` 给出 Artifact ID。下载该版冻结补丁，路径填入 `DOWNLOADED_PATCH`。
+从原 Task 进入 Worker 详情，在「Diff」选择交付版本。展开「产物溯源」核对 WorkerRun 和 Turn，把 `checksum` 填入 `ARTIFACT_SHA256`。「下载产物」链接中的 `/api/v1/artifacts/<id>/content` 给出 Artifact ID。摘要显示不全时，核对同一版本 `GET /api/v1/views/artifact_detail/<id>` 返回的 `data.checksum`。下载该版冻结补丁，路径填入 `DOWNLOADED_PATCH`。
 
 在 Switchback 根目录运行。沿用[准备快照](#准备只读快照)时的 `TARGET_REPO`、`RUN_DIR` 和可信的 `base/manifest.json`。缺原清单时先找交付方补齐，不能用当前分支的 `HEAD` 重建基线。
 

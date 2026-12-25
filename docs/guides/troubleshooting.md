@@ -8,7 +8,7 @@
 | `Review … before use` | `.env` 中是否指定对应密钥，文件是否仍由本次部署管理 | [确认路径](local-stack.md#遇到备用密钥提示)，不要清空文件或重建所有配置 |
 | `same read-only mount`、`requires a readable` | 先查[宿主文件与覆盖](local-stack.md#检查实际文件)，再查容器 UID 和文件内容格式 | 在 [Linux 上准备私有副本](local-stack.md#linux-上准备两份密钥)，保留原件 |
 | `prepare a repository snapshot first` 或工作区版本不符 | 检查 `SWITCHBACK_REPOSITORY_BUNDLE` 是否指向含清单和源码的目录 | 沿用[两份 Compose 文件](../runbooks/repository-coding.md#启动和停止快照栈)并核对版本，匹配后再提交 |
-| `Task accepted` 后没有新任务 | 同一工作区的列表是否已更新，是否只显示已结束任务 | 按响应 `view_ref` [追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。结果未知时[重试原请求](delivery.md#创建任务) |
+| `Task accepted` 后没有新任务 | 选「全部」，按[受理提示旁的 Task ID](delivery.md#创建任务)搜索 | 列表仍无记录时[追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。只有创建结果未知时才重试原请求 |
 | `source tree SHA-256 mismatch` | `--commit` 与清单的 `commit` 是否相同，预期的是干净树还是补丁 | 按[三种值](first-run.md#三种值分别从哪里来)核对来源。不要删掉预期摘要绕过校验 |
 | `Artifact SHA-256 mismatch` | 当前下载的 patch 是否与同一版 Artifact 的摘要对应 | 回到[交付版本](delivery.md)核对原字节。确认前停止应用 |
 | `requires a bare lowercase`、`patch does not apply` | 前者查[摘要格式](first-run.md#三种值分别从哪里来)，后者查原清单和交付版本 | 用[原基线和新输出目录](../runbooks/repository-coding.md#重放交付的补丁)复测 |

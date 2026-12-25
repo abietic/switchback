@@ -29,8 +29,10 @@ export SWITCHBACK_M2_DEEPSEEK_SCAN_FILE="${DEEPSEEK_SOURCE:?set DEEPSEEK_SOURCE}
 
 Both originals must have owner-only permissions and match the live Assistant
 mounts byte for byte. The gate checks them before calling a model and again
-before publishing evidence. If verification fails, check the container and
-the source paths. Keep the mounted copies private.
+before publishing evidence. Keep both files and the container fixed throughout
+the run. After a credential rotation, restart the stack and start a new gate.
+If verification fails, check the container and the source paths. Keep the
+mounted copies private.
 
 Do not export or print provider keys. Scripts use mounted files and emit only
 status, identity, checksum, and path metadata.
