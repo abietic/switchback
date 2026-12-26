@@ -23,3 +23,28 @@ func TestRedactDisplayTextCoversQuotedCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactToolOutputBeforePreview(t *testing.T) {
+	for _, input := range []string{
+		`{"api_key":"example","state":"ready"}`, `{"password":"private example"}`,
+		"{\"access_token\" :\n \"private example\"}", `"clientSecret":"private \"example\""`,
+		`API_KEY = 'private example'`, "Cookie: session=private; second=example",
+		"Set-Cookie: session=example; Path=/", `{"cookie":"a=private; b=example"}`,
+		"Authorization: Basic example", "TOKEN='private example' make check",
+		`{"state":"Bearer demo","api_key":"private example"}`,
+		"ACCESS_TOKEN=Bearer example", "token = Bearer example",
+		"PASSWORD=Authorization: Basic example", "TOKEN=Bearer \"private example\"",
+		"SECRET=Bearer\nexample", "api_key: example", "Authorization: token example",
+		"Authorization: ApiKey example", "Proxy-Authorization: Digest user=private, key=example",
+	} {
+		got := RedactToolOutput(input)
+		if !strings.Contains(got, "[REDACTED]") || strings.Contains(got, "example") || strings.Contains(got, "private") {
+			t.Errorf("partial credential displayed: %q", got)
+		}
+	}
+	for _, plain := range []string{`{"token_count":7,"cookies_enabled":false}`, "if token == nil { return err }"} {
+		if got := RedactToolOutput(plain); got != plain {
+			t.Errorf("ordinary output changed: %q", got)
+		}
+	}
+}

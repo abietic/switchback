@@ -9,6 +9,7 @@ const snapshot = productionWorkerSnapshot(worker);
 const taskTitle = "运营支持工单首次响应与服务质量复核";
 const title = "服务质量与响应报告";
 const longLabel = "regional_support_first_response_".repeat(6) + "verified.md";
+const historyOutput = "历史样本已核对\n" + "明细\n".repeat(120) + "[truncated]\n" + "明细\n".repeat(120) + "验证结束";
 const changedFiles = Array.from({ length: 4 }, (_, index) =>
   `internal/reports/${"first_response_".repeat(12)}channel_${index + 1}.go`);
 
@@ -19,6 +20,7 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
     const content = type === "report"
       ? `# ${title}\n\n## 执行摘要\n\n第 ${version} 版正文。\n\n## 证据与结论\n\n` +
         "报告提供可复核的窗口、场景和统计口径。\n\n".repeat(7) +
+        (version === 1 ? "核对中。```markdown\n已完成\n```\n\nNo files changed.\n\n" : "") +
         "## Verification Appendix\n- ACP read (completed, exit code 0) · `" +
         (version === 1 ? "5d7963c4f471e142" : "3e23e8160039594a") + "`\n"
       : changedFiles.map((path, index) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n` +
@@ -43,7 +45,7 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
     parts: [
       displayPart({ part_id: `tool-${index}-1`, ordinal: 0, part_type: "tool", payload: { title: "读取渠道数据", duration_ms: 24 } }),
       displayPart({ part_id: `tool-${index}-2`, ordinal: 1, part_type: "tool", payload: {
-        title: "核对样本", duration_ms: 31, output: index ? "当前样本已更新" : "历史样本已核对",
+        title: "核对样本", duration_ms: 31, output: index ? "当前样本已更新" : historyOutput, output_truncated: !index,
         tool_call_ref: index ? "3e23e8160039594a" : "5d7963c4f471e142", exit_code: 0,
       } }),
       displayPart({ part_id: `artifact-part-${index}`, ordinal: 2, part_type: "artifact", payload: {
@@ -119,7 +121,15 @@ async function expectNoHorizontalOverflow(page: Page) {
 }
 
 async function checkHistoricalOutput(page: Page, narrow = false) {
-  await expect(page.getByLabel("Artifact workbench").getByText("5d7963c4f471e142", { exact: true })).toBeVisible();
+  const workbench = page.getByLabel("Artifact workbench");
+  const appendix = workbench.getByRole("heading", { level: 2, name: "Verification Appendix" });
+  await workbench.getByRole("navigation", { name: "报告目录" }).getByRole("button", { name: "Verification Appendix" }).click();
+  await expect(appendix).toBeFocused();
+  await expect(workbench.locator(".report-markdown")).toContainText("No files changed.");
+  await expect(workbench.locator(".report-markdown pre")).not.toContainText("Verification Appendix");
+  const entry = workbench.getByRole("listitem").filter({ hasText: "5d7963c4f471e142" });
+  await expect(entry).toContainText("exit code 0");
+  expect(await entry.evaluate(el => el.scrollWidth <= el.clientWidth && !el.closest("pre"))).toBe(true);
   const provenance = page.getByText("产物溯源", { exact: true });
   await provenance.click();
   const artifact = page.locator(".workbench-provenance");
@@ -137,9 +147,19 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   await timeline.getByText("核对样本").click();
   await expect(timeline.getByText("5d7963c4f471e142", { exact: true })).toBeVisible();
   await expect(timeline.getByText("退出码", { exact: true }).locator("..").locator("dd")).toHaveText("0");
-  await expect(timeline.getByText("输出片段", { exact: true })).toBeVisible();
+  await expect(timeline.getByText("输出片段（已截断）", { exact: true })).toBeVisible();
   await expect(timeline.getByText("3e23e8160039594a")).toHaveCount(0);
-  await expect(timeline.getByText("历史样本已核对")).toBeVisible();
+  const preview = timeline.getByRole("region", { name: "输出片段（已截断） 5d7963c4f471e142" });
+  await expect(preview).toBeVisible();
+  expect(await preview.textContent()).toBe(historyOutput);
+  const end = timeline.getByRole("button", { name: "跳到末尾" });
+  await end.focus();
+  await end.press("Enter");
+  await expect(preview).toBeFocused();
+  expect(await preview.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1)).toBe(true);
+  await timeline.getByRole("button", { name: "跳到开头" }).click();
+  await expect(preview).toBeFocused();
+  expect(await preview.evaluate(el => el.scrollTop)).toBe(0);
   await expect(timeline.getByText("当前样本已更新")).toHaveCount(0);
 }
 

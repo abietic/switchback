@@ -10,12 +10,13 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 看到的证据 | 还要核对什么 |
 | --- | --- |
 | 实跑提交在新克隆里找不到 | 先查浅克隆，再找[公开 PR 的候选提交](../../../docs/status/README.md#复核公开候选)。分别核对实跑版、PR 最后提交和合并版。源码相同、补丁字节相同、重新实跑要分开写 |
-| 快照准备成功 | 用原清单的完整提交核对[工作区版本](../../../docs/runbooks/repository-coding.md#启动和停止快照栈)和该次请求。配置能解析、进程挂载正确、Task 确实使用它，各查一份证据 |
+| 快照准备成功 | 用原清单的完整提交核对表单的[「完整版本」](../../../docs/runbooks/repository-coding.md#启动和停止快照栈)和该次请求。配置能解析、进程挂载正确、Task 确实使用它，各查一份证据 |
 | 请求返回 `202`，列表没更新 | 用原请求的 `view_ref` 查同一 Task。由受理到执行还要看会话分配和 Run，结果未知时勿另建 |
 | Task 停在 `running` | 没有就绪记录时查[Worker 启动](../../../docs/guides/troubleshooting.md#检查-worker-镜像)。有工具结果后停滞，按[同一代容器](../../../docs/guides/troubleshooting.md#执行中断)对齐退出时间与页面采样。重启前后分列。模型观测条数不能代替账单 |
 | 报告很长或只有进度 | 报告与补丁[分别选版](../../../docs/guides/delivery.md#核对这一版)，核对各自摘要。按 Goal 检查正文，按[生成规则](../../../docs/agent-navigation.md#这条测试命令通过了吗)对照同一 Turn 的答复查遗漏或重复。只有文字片段、没有报告产物时记未交付 |
+| 页面能看到结束标记 | 用[同版下载原文](../../../docs/guides/delivery.md#用短日志核对每个用例)检查首尾，只排除系统后缀。保留进度、围栏和多余行。分别判断内容与格式，[按内容验收](../../../docs/status/README.md#七项齐全末行合格吗)仍可有格式失败 |
 | 工具显示 `completed` | 在同一 Run 和 Turn 用[调用标识](../../../docs/guides/delivery.md#查某一版交付的测试结果)配对，从[原始结果](../../../docs/agent-navigation.md#这条测试命令通过了吗)核对实际命令和整数 `exit_code`，再对照附录。标题、Goal 和日志里的 `OK` 不能补齐回执 |
-| 需要[逐项结果](../../../docs/guides/delivery.md#用短日志核对每个用例) | 对照原输出与正文的完整用例名、顺序和结果，另查总数与跳过项。改前、改后和独立复测分列，缺项记未知 |
+| 需要[逐项结果](../../../docs/guides/delivery.md#用短日志核对每个用例) | 按调用核对完整用例名、顺序、结果、总数和跳过项。[模型输入、ACP 回执、页面片段](../../../docs/status/README.md#日志在哪一步变短)分开看。缺项记未知，别从正文或独立复测倒填 |
 | 验收后仍有 Task 和 Run ID | 按 Session revision 查[关闭资格](../../../docs/operations/worker-session-close.md#验收后为什么还有-task-和-run-id)。分开记录命令退出码与关闭会话时的容器退出码 |
 | 文件、快照或补丁存在 | 对齐 Task、交付 revision、Run、Artifact 与[可信摘要](../../../docs/runbooks/repository-coding.md#重放交付的补丁)。报告中的 diff 与正式下载分别判断。区分旧文件、本次重放与独立测试。验收后读回同一 Task 的 `completed` |
 | Worker 回到 `waiting_user` | 先查原因。`runtime_lost` 按[默认部署](../../../docs/architecture/m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)分别核对当前 Run 的失败、容器清理、原单处置和会话关闭。其他恢复提示对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |

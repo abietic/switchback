@@ -92,6 +92,77 @@ func TestACPDisplayStreamCheckpointsSafeToolLifecycleAndTruncatesOutput(t *testi
 	}
 }
 
+func TestToolLogPreviewKeepsBothEndsWithinBudget(t *testing.T) {
+	const first, last = "BEGIN first test\n", "\nRan 321 tests\nFAILED (failures=1)\n"
+	const defaultLimit = 16 << 10
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		middle string
+	}{
+		{"under budget", 0, strings.Repeat("x", defaultLimit-len(first+last)-1)},
+		{"exact budget", 0, strings.Repeat("x", defaultLimit-len(first+last))},
+		{"one byte over", 0, strings.Repeat("x", defaultLimit-len(first+last)+1)},
+		{"long log", 0, strings.Repeat("x", 4*defaultLimit)},
+		{"whole rows", 256, strings.Repeat("测试一行 🧪\n", 60)},
+		{"long UTF-8 line", 256, strings.Repeat("界🧪", 65)},
+		{"redacted under budget", 256, "TOKEN=" + strings.Repeat("x", 512)},
+		{"overlapping credentials", 0, strings.Repeat("row\n", 4200) + "ACCESS_TOKEN=Bearer unpublished-value\nAuthorization: ApiKey unpublished-value"},
+		{"tail credentials", 0, strings.Repeat("row\n", 4200) + "{\"api_key\":\"unpublished-value\"}\nCookie: session=unpublished-value"},
+		{"credentials", 256, "TOKEN=unpublished-value\n" + strings.Repeat("z", 310) + "\nAuthorization: Bearer unpublished-value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			limit := tc.limit
+			if limit == 0 {
+				limit = defaultLimit
+			}
+			stream := displayStreamWithPolicy(t, projectionapp.ACPDisplayPolicy{MaxToolOutputBytes: tc.limit})
+			at := time.Now().UTC()
+			if _, err := stream.Start(at); err != nil {
+				t.Fatal(err)
+			}
+			log := first + tc.middle + last
+			applyDisplay(t, stream, 1, "tool_call", `{"toolCallId":"log","kind":"execute","status":"in_progress"}`, at)
+			raw, _ := json.Marshal(map[string]any{"toolCallId": "log", "rawOutput": map[string]any{
+				"formatted_output": log, "exit_code": 3,
+			}})
+			applyDisplay(t, stream, 2, "tool_call_update", string(raw), at)
+			finish := applyDisplay(t, stream, 3, "tool_call_update", `{"toolCallId":"log","status":"failed"}`, at)
+			var got struct {
+				Output    string `json:"output"`
+				Truncated *bool  `json:"output_truncated"`
+				Exit      int    `json:"exit_code"`
+			}
+			if err := json.Unmarshal(finish.Checkpoint.Parts[0].Payload, &got); err != nil {
+				t.Fatal(err)
+			}
+			expected := log
+			if tc.name == "redacted under budget" {
+				expected = first + "[REDACTED]" + last
+			}
+			if got.Truncated == nil || *got.Truncated != (len(expected) > limit) || got.Exit != 3 || len(got.Output) > limit {
+				t.Fatalf("unexpected log metadata: input=%d display=%d limit=%d exit=%d", len(log), len(got.Output), limit, got.Exit)
+			}
+			if len(expected) <= limit {
+				if got.Output != expected {
+					t.Fatal("short or redacted log changed")
+				}
+				return
+			}
+			head, tail, ok := strings.Cut(got.Output, "\n[truncated]\n")
+			if !ok || !strings.HasPrefix(head, first) || !strings.HasSuffix(tail, last) || strings.Contains(got.Output, "\ufffd") {
+				t.Fatal("truncation lost log boundaries or split a Unicode character")
+			}
+			if tc.name == "whole rows" && (!strings.HasSuffix(head, "🧪") || !strings.HasPrefix(tail, "测试")) {
+				t.Fatal("short rows were split")
+			}
+			if strings.Contains(got.Output, "unpublished-value") || strings.Contains(log, "unpublished-value") && strings.Count(got.Output, "[REDACTED]") != 2 {
+				t.Fatal("credentials at the two ends were not redacted")
+			}
+		})
+	}
+}
+
 func TestACPDisplayKeepsOutcomesForTheSameCallOnly(t *testing.T) {
 	stream := displayStream(t)
 	base := time.Now().UTC()
@@ -219,11 +290,16 @@ func TestACPDisplayStreamSeparatesKnownModelDiagnosticFromAgentContent(t *testin
 
 func displayStream(t *testing.T) *projectionapp.ACPDisplayStream {
 	t.Helper()
+	return displayStreamWithPolicy(t, projectionapp.ACPDisplayPolicy{MaxTextBytes: 4096, MaxToolOutputBytes: 256, MaxLocations: 4})
+}
+
+func displayStreamWithPolicy(t *testing.T, policy projectionapp.ACPDisplayPolicy) *projectionapp.ACPDisplayStream {
+	t.Helper()
 	stream, err := projectionapp.NewACPDisplayStream(projectionapp.DisplayStreamIdentity{
 		TenantID: "tenant-local", UserID: "user-local", WorkspaceID: "workspace-local",
 		WorkerSessionID: "session-1", WorkerRunID: "run-1", AgentTurnID: "turn-1",
 		AgentSessionID: "agent-session-1", RuntimeGeneration: 1,
-	}, projectionapp.ACPDisplayPolicy{MaxTextBytes: 4096, MaxToolOutputBytes: 256, MaxLocations: 4})
+	}, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,7 +11,7 @@
 | `same read-only mount`、`requires a readable` | 先查[宿主文件与覆盖](local-stack.md#检查实际文件)，再查容器 UID 和文件内容格式 | 在 [Linux 上准备私有副本](local-stack.md#linux-上准备两份密钥)，保留原件 |
 | `nginx.conf` 或 `assistant-litellm/config.yaml` 报 `Permission denied` | 旧镜像可能继承了检出时的 `umask 077` | 用当前 Dockerfile [重新构建](local-stack.md#启动默认栈)。镜像内这两份公开配置固定为 `0444`，不要放宽密钥权限 |
 | `prepare a repository snapshot first` 或工作区版本不符 | 检查 `SWITCHBACK_REPOSITORY_BUNDLE` 是否指向含清单和源码的目录 | 沿用[两份 Compose 文件](../runbooks/repository-coding.md#启动和停止快照栈)并核对版本，匹配后再提交 |
-| `Task accepted` 后没有新任务 | 选「全部」，按[受理提示旁的 Task ID](delivery.md#创建任务)搜索 | 列表仍无记录时[追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。只有创建结果未知时才重试原请求 |
+| 一直显示「等待任务投影同步」 | 选「全部」，按[「本次任务」的完整 ID](delivery.md#创建任务)搜索 | 列表仍无记录时[追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。只有创建结果未知时才重试原请求 |
 | Task 还在 `running`，Worker 报 `LiteLLM exited before readiness` | 按下文[检查 Worker 镜像](#检查-worker-镜像)。首页检查不覆盖 Worker | 保留原单和运行记录。确认有无模型调用、工具操作和费用后再决定如何处理原单，避免重复提交 |
 | 已有工具结果，页面仍显示 `Active`，消息停止更新 | 记下[运行诊断](#怎样判断恢复走到哪一步)里的 Session、Run、Generation 和最后消息时间 | 按[执行中断](#执行中断)对照同一代容器和正式交付，先别重发 |
 | `source tree SHA-256 mismatch` | `--commit` 与清单的 `commit` 是否相同，预期的是干净树还是补丁 | 按[三种值](first-run.md#三种值分别从哪里来)核对来源。不要删掉预期摘要绕过校验 |

@@ -654,11 +654,31 @@ func safeToolOutput(raw json.RawMessage, limit int) (output string, truncated, p
 	if len(raw) == 0 || json.Unmarshal(raw, &input) != nil || input.FormattedOutput == nil {
 		return "", false, false
 	}
-	value := secretcheck.RedactDisplayText(*input.FormattedOutput)
+	value := secretcheck.RedactToolOutput(*input.FormattedOutput)
 	if len(value) <= limit {
 		return value, false, true
 	}
-	return bounded(value, limit), true, true
+	// Keep the first lines and the verdict. Split only the redacted text,
+	// counting the marker against the budget (at least 256 bytes).
+	const gap = "\n[truncated]\n"
+	budget := limit - len(gap)
+	head := budget / 2
+	tail := len(value) - (budget - head)
+	// The marker supplies both newlines. Align with nearby line breaks
+	// unless doing so would discard more than half of either side.
+	if n := strings.LastIndexByte(value[:head+1], '\n'); n >= budget/4 {
+		head = n
+	}
+	if n := strings.IndexByte(value[tail-1:], '\n'); n >= 0 && n <= budget/4 {
+		tail += n
+	}
+	for !utf8.RuneStart(value[head]) {
+		head--
+	}
+	for !utf8.RuneStart(value[tail]) {
+		tail++
+	}
+	return value[:head] + gap + value[tail:], true, true
 }
 
 func bounded(value string, limit int) string {

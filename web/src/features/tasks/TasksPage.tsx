@@ -234,7 +234,8 @@ function CreateTaskForm({
             : <strong>等待任务投影同步</strong>}
         </div>
         {!acceptedTask ? <p>任务已受理，正在等待任务投影同步…</p>
-          : !acceptedTask.worker_session_id ? <p>任务已进入列表，正在等待分配 Worker…</p> : null}
+          : acceptedTask.status === "queued" && !acceptedTask.worker_session_id
+            ? <p>任务已进入列表，正在等待分配 Worker…</p> : null}
       </> : <p>{feedback ?? (!enabled ? "Task creation is suspended until the projection is live."
         : optionsUnavailable ? "Task creation options are unavailable."
           : !options ? "Loading execution profiles…" : optionsReady ? "Manual acceptance" : "No execution profiles are available.")}</p>}

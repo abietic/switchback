@@ -1,6 +1,6 @@
 import { CircleAlert, Download, FileDiff, FileText, ShieldCheck } from "lucide-react";
 import type { ActionRef, ArtifactDetailData, StatusTone } from "../../api/contracts";
-import { SafeMarkdown } from "../../components/SafeMarkdown";
+import { ReportMarkdown } from "../../components/SafeMarkdown";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 import {
   isArtifactDownloadAuthorized,
@@ -89,7 +89,7 @@ export function ArtifactDetailPage({
           </>
         ) : (
           <article className="report-view">
-            <SafeMarkdown className="report-markdown" frozenTables>{artifact.content}</SafeMarkdown>
+            <ReportMarkdown>{artifact.content}</ReportMarkdown>
           </article>
         )}
       </section>

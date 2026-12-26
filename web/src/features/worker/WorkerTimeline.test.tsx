@@ -45,6 +45,19 @@ describe("WorkerTimeline", () => {
     expect(screen.getByText("x".repeat(2048))).toBeInTheDocument();
   });
 
+  it("keeps a marker in tool output separate from the preview truncation flag", () => {
+    const group = turn(1);
+    const output = "BEGIN\n[truncated]\nexit code 0";
+    group.parts = [{ ...group.parts[0], part_type: "tool",
+      payload: { title: "Show log", output, output_truncated: false, exit_code: 3 } }];
+    render(<WorkerTimeline workerSessionId="session-1" initialGroups={[group]}
+      initialHasMore={false} transient={[]} onArtifact={vi.fn()} />);
+    fireEvent.click(screen.getByText("Show log"));
+    expect(screen.getByText("输出片段").closest(".tool-details")?.querySelector("pre")?.textContent).toBe(output);
+    expect(screen.queryByText("跳到末尾")).toBeNull();
+    expect(screen.getByText("退出码").nextElementSibling).toHaveTextContent(/^3$/);
+  });
+
   it("keeps nonzero exits and never infers success from a completed tool", () => {
     const group = turn(1);
     group.parts = [3, "0", null, undefined].map((exit_code, ordinal) => ({

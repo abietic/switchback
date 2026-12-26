@@ -133,7 +133,7 @@ describe("TasksPage", () => {
     );
   });
 
-  it("tracks the exact returned task through projection lag, filters, and delayed Worker assignment", async () => {
+  it.each(["cancelled", "running"])("tracks the receipt through projection lag, filtering, queued and %s", async status => {
     const createdTaskId = `task-${"a1234567".repeat(4)}`;
     taskCommandMocks.createTask.mockResolvedValue({
       command_id: "command-created", status: "accepted",
@@ -165,6 +165,14 @@ describe("TasksPage", () => {
     expect(screen.getByText("No tasks match this view.")).toBeVisible();
     expect(within(result).getByText("queued")).toBeVisible();
     expect(result).toHaveTextContent("等待分配 Worker");
+
+    if (status === "cancelled") {
+      rerender(<TasksPage data={{ ...data, tasks: [...data.tasks, { ...projected, status }] }} onNavigate={onNavigate} />);
+      expect(result).toHaveTextContent("cancelled");
+      expect(result).not.toHaveTextContent("等待分配 Worker");
+      expect(screen.queryByRole("button", { name: /打开工作台/ })).toBeNull();
+      return;
+    }
 
     rerender(<TasksPage data={{ ...data, tasks: [
       ...data.tasks,
