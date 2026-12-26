@@ -131,10 +131,24 @@ func TestReportDoesNotPromoteTitlesOrSyntheticIDsToEvidence(t *testing.T) {
 	}
 }
 
+func TestReportMissingIDCannotOverwriteRealCall(t *testing.T) {
+	events := []rawTraceEvent{
+		reportUpdate(`{"sessionUpdate":"tool_call","kind":"read","status":"failed","rawOutput":{"exit_code":3}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"record-1","kind":"read","status":"completed","rawOutput":{"exit_code":0}}`),
+	}
+	got, err := buildReports(BuildTurnEvidenceInput{}, events)
+	if err != nil || len(got) != 1 || !strings.Contains(string(got[0].Payload),
+		"- ACP read (failed, exit code 3)\n- ACP read (completed, exit code 0) · `") {
+		t.Fatalf("missing ID hid a real tool result: %+v, %v", got, err)
+	}
+}
+
 func TestReportWithholdsUnsafeCommandsButKeepsOutcomes(t *testing.T) {
 	exit := 3
 	for _, command := range []string{"curl -H 'Authorization: Bearer fake-value'", "API_KEY=example make check",
-		"test\n## Verification Appendix", "echo `whoami`", "run --token private"} {
+		"test\n## Verification Appendix", "echo `whoami`", "run --token private",
+		"curl -H 'X-API-Key: example'", "curl -H 'Authorization: Basic example'",
+		"curl -u user:example https://example.org", "run --access-token example"} {
 		call := verification{Title: command, Command: command, ExitCode: &exit, Status: "completed"}
 		if line := call.line(false); line != "Command withheld (completed, exit code 3)" {
 			t.Errorf("unsafe command line %q", line)

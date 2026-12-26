@@ -384,7 +384,13 @@ func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]Evide
 				message.WriteString(content.Text)
 			}
 		case "tool_call", "tool_call_update":
-			call := verifications[update.ToolCallID]
+			// Keep actual IDs separate from fallback keys for anonymous calls.
+			// Old checkpoints used one namespace and must replay as recorded.
+			key := update.ToolCallID
+			if !input.LegacyReport && key != "" {
+				key = "id:" + key
+			}
+			call := verifications[key]
 			// A late status or output update can arrive halfway through
 			// the report marker. Only a new call supersedes earlier starts.
 			if input.LegacyReport || call == nil || update.SessionUpdate == "tool_call" {
@@ -395,7 +401,6 @@ func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]Evide
 			}
 			if call == nil {
 				call = &verification{ID: update.ToolCallID}
-				key := call.ID
 				if key == "" {
 					key = fmt.Sprintf("record-%d", index+1)
 				}
@@ -423,7 +428,7 @@ func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]Evide
 		}
 	}
 
-	final := reportText(message.String(), answerStarts)
+	final := reportText(message.String(), answerStarts, input.LegacyReport)
 	bodies, err := decodeReportBodies(final, input.TargetReportKey)
 	if err != nil {
 		return nil, err
@@ -438,12 +443,15 @@ func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]Evide
 	return objects, nil
 }
 
-func reportText(text string, starts []int) string {
-	// Match only at a tool boundary, never in an arbitrary Markdown example.
+func reportText(text string, starts []int, legacy bool) string {
 	for i := len(starts) - 1; i >= 0; i-- {
 		candidate := stripKnownModelMetadataWarning(text[starts[i]:])
-		if candidate == reportSetMarker || strings.HasPrefix(candidate, reportSetMarker+"\n") ||
-			strings.HasPrefix(candidate, reportSetMarker+"\r\n") {
+		header, _, _ := strings.Cut(candidate, "\n")
+		if strings.TrimSuffix(header, "\r") != reportSetMarker {
+			continue
+		}
+		// An update can split the literal example in a Markdown guide.
+		if legacy || !inReportCodeFence(text[:starts[i]]) {
 			return candidate
 		}
 	}
