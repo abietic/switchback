@@ -84,6 +84,74 @@ make local-repository-up &&
 
 再把 `$RUN_DIR/replay/source` 作为项目根，在隔离的匹配工具链中运行约定的测试，保留命令、退出码、镜像摘要和输出。由发起人阅读 diff，按[交付版本](../guides/delivery.md#验收或返工)决定验收或返工。重试时使用新的输出目录。
 
+## 让 Worker 自查并按冻结补丁评审
+
+在独立的单任务订阅验收栈上可选用 [评审入口](../../scripts/run-worker-review-gate)。它不修改常驻服务，也不更改既有任务的验收方式。适用于有固定快照、可信评测程序和可丢弃测试数据的项目。先按[订阅连接与故障验收](codex-subscription.md)核对身份、Engine 和工作区。只为获准实跑的任务启用，并明确本轮时间、调用次数及是否允许多一个 Run。
+
+1. 维护者在隔离的工具镜像中把 [Worker 命令](../../test/acceptance/repositorycoding/review_gate/worker_check.py) 作为可执行文件安装到 `/usr/local/bin/sb-check`。它只在工具容器的临时目录写请求并读取同一请求的结果。容器不挂 Docker Socket、账号卷、原仓库或评测文件。检查工具链的所有离线依赖，再建单。
+2. 用服务端预先配置的传输程序和独立评测程序。传输程序从标准输入读单个 JSON 对象，把请求交给已核准的 [Run.review_exchange](../../test/acceptance/repositorycoding/subscription.py)，标准输出只写返回的 JSON。它使用已绑定的 Task 和 view，校验当前 Engine、服务身份并在返工时持有部署锁。传输程序的路径、评测程序和检查清单由操作员给定，不接受候选仓库中的可执行脚本。不同机器时通过已认证的管理连接转发。只在管理端运行 [bridge.py](../../test/acceptance/repositorycoding/review_gate/bridge.py)。
+3. 评测程序用 Python 隔离模式执行。它接受 `--source` 和 `--mode build|test|accept`，先校验输入范围，再复制到临时目录。固定工具链，禁用外部依赖下载，候选程序只在没有外网、宿主挂载和真实凭据的沙箱中执行。每次联调重建数据。测试应核对服务间真实传输和持久状态。例如取消关系的检查要先证实关系存在，再看两端列表、计数和关系行。与检查无关的动作不能只凭返回码判成功。
+4. 评测只输出单行 JSON。字段 `source` 为与快照相同算法计算的实际源码树摘要，`mode` 与请求一致，`status` 取 `pass` 或 `fail`，`checks` 按验收项给布尔值。失败时 `feedback` 提供最多 1600 字的单行脱敏观察结果。退出码 0 为通过，1 为候选失败，2 为环境错误。不要回传敏感字段、参考实现、原始服务日志或隐藏用例正文。独立评测故障应停止，由维护者排查，不能据此要求改代码。
+
+### 登记多个项目
+
+用 [review-projects](../../scripts/review-projects) 在可信操作端管理多个项目。每项绑定独立仓库提交、快照、评测入口摘要、必检项和自查预算。部署仍然一次挂一个快照。目录、工作树和评测环境互相独立，登记不会建单、调用模型或切换已启动的栈。
+
+在下列命令中，`CATALOG` 是私有目录，`PROJECT` 是本次版本的唯一小写标识，`TARGET_REPO` 是已经检查过的输入仓库，`TRUSTED_VERIFIER` 是候选仓库外的 Python 程序。把示例的必检项换成评测程序实际返回的键。先检查要导出的提交，快照工具不会自动剔除历史提交中仍被跟踪的凭据或私有数据。
+
+```sh
+(
+  set -eu
+  umask 077
+  base=$(git -C "$TARGET_REPO" rev-parse --verify 'HEAD^{commit}')
+  scripts/review-projects --catalog "$CATALOG" register "$PROJECT" \
+    --repo "$TARGET_REPO" --commit "$base" --verifier "$TRUSTED_VERIFIER" \
+    --required build,unit,rpc,integration --max-checks 10
+  scripts/review-projects --catalog "$CATALOG" list
+  scripts/review-projects --catalog "$CATALOG" verify "$PROJECT"
+  scripts/review-projects --catalog "$CATALOG" check "$PROJECT" --mode build
+  scripts/review-projects --catalog "$CATALOG" check "$PROJECT" --mode test
+)
+```
+
+`verify` 校验本地登记与快照，`check` 在临时副本上调用评测端。基线用例有意失败时，核对退出码为 1 及具体失败项。配置或环境错误为 2。用新标识登记新提交或新检查策略，不能覆盖旧回执。不要让候选修改评测程序或传输程序。入口摘要只覆盖指定文件，其依赖、工具链、私有目录和数据也要由维护者控制。
+
+### 绑定部署并发起评审
+
+按登记结果的 `bundle` 给独立栈配置只读输入，核对创建选项里的完整版本。向 Worker 说明 `sb-check build`、`sb-check test`、`sb-check status`。自查默认限 12 次，按登记上限分配，需返工时预留次数。自查限制为 2,048 个普通文件、合计 16,000,000 字节。选择源代码子集时须事先核对完整性和测试范围。
+
+使用专用订阅验收栈时，在部署维护程序里由创建栈的 [Run](../../test/acceptance/repositorycoding/subscription.py) 实例调用 [bind_stack](../../test/acceptance/repositorycoding/review_gate/stack.py)。在 `test/acceptance/repositorycoding` 已加入 Python 导入路径、已获得本单 `task_id` 后执行。
+
+```python
+from review_gate.stack import bind_stack
+
+bind_stack(run, task_id, private_binding_path)
+```
+
+部署端将 `SWITCHBACK_REVIEW_BINDING` 指向这个只有属主可读写的文件，以同一操作员身份执行 [review-subscription-stack](../../scripts/review-subscription-stack)。它每次从标准输入接收一条请求，复核 Engine、服务 ID、快照和 Task。部署与评测分机时，`TRUSTED_TRANSPORT` 指向通过已认证管理连接转发标准输入输出的本地程序。同机时可直接指向上述入口。
+
+```sh
+scripts/review-projects --catalog "$CATALOG" run "$PROJECT" \
+  --task "$TASK_ID" --transport "$TRUSTED_TRANSPORT"
+```
+
+默认不返工。明确允许增加一个 Run 时加 `--one-rework`。检查结果保存在 `$CATALOG/$PROJECT/runs/$TASK_ID`。运行期间不要更换项目、清空记录或同时启动第二个评审。若提示已有返工或确认丢失，先从平台核对原 Run、补丁、返工目标和新 Run，不能清空证据重发。手动验收仍由发起人决定。
+
+若已有自己的快照及独立记录目录，也可以直接调用底层控制器。
+
+在当前 Task 的 Worker 启动后，从管理端启动以下入口。变量指向本次专用资源，输出目录应在仓库之外。示例中的检查项名称应替换为评测程序实际约定的完整集合。
+
+```sh
+scripts/run-worker-review-gate --task "$TASK_ID" --repo "$SNAPSHOT_REPO" \
+  --commit "$SNAPSHOT_COMMIT" --digest "$SOURCE_SHA256" \
+  --transport "$TRUSTED_TRANSPORT" --verifier "$TRUSTED_VERIFIER" \
+  --required build,unit,rpc,integration --output "$PRIVATE_RUN_DIR"
+```
+
+在需求里告知 Worker 可用 `sb-check build` 和 `sb-check test`，长命令可用 `sb-check status` 查结果。自查返回失败时可在当前 Turn 继续修改。正式交付时入口按当前 Run 从服务端读取补丁和摘要，在干净快照上独立重放，再以 `accept` 模式运行全部检查。预检成功、Worker 的正文、旧版测试和不完整的结果均不能代替本次验收。
+
+默认只记录不通过。明确授权一次返工时追加 `--one-rework`。失败时先写持久记录，再按 Task、revision、原 Run 和 Artifact 绑定提交一次返工。响应丢失时按原记录对账。第二次失败记录 `not_accepted`。通过后记录 `ready_for_acceptance`，仍需按同一补丁完成最终确认。它不会伪造 Argus 回执、自动合并或发布。收尾时保存评审与版本映射，移除本轮创建的资源。
+
 ## 用固定上游检查两种真实仓库
 
 在空闲、启用了 XFS project quota 的独立 Linux Engine 上执行。以下入口经过 Web 同源 API 创建和接受 Task，调用正式 Codex ACP、冻结补丁，在新容器重放并复测。模型响应由测试程序提供。Worker 镜像应使用正式 Codex ACP 1.1.2 和对应 Go 工具链。部署可用 `images/worker/Dockerfile.toolchain` 在受信任 Worker 基础镜像上替换 Go。两个输入镜像使用同架构的固定镜像身份。

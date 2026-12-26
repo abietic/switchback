@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Operator-side entry point. Neither executable comes from the task checkout.
+set -euo pipefail
+base=$(cd "$(dirname "$0")/.." && pwd -P)
+exec python3 -Bu "$base/test/acceptance/repositorycoding/review_gate/runner.py" "$@"
