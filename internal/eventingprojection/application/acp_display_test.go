@@ -107,6 +107,7 @@ func TestToolLogPreviewKeepsBothEndsWithinBudget(t *testing.T) {
 		{"whole rows", 256, strings.Repeat("测试一行 🧪\n", 60)},
 		{"long UTF-8 line", 256, strings.Repeat("界🧪", 65)},
 		{"redacted under budget", 256, "TOKEN=" + strings.Repeat("x", 512)},
+		{"overlapping credentials", 0, strings.Repeat("row\n", 4200) + "ACCESS_TOKEN=Bearer unpublished-value\nAuthorization: ApiKey unpublished-value"},
 		{"tail credentials", 0, strings.Repeat("row\n", 4200) + "{\"api_key\":\"unpublished-value\"}\nCookie: session=unpublished-value"},
 		{"credentials", 256, "TOKEN=unpublished-value\n" + strings.Repeat("z", 310) + "\nAuthorization: Bearer unpublished-value"},
 	} {
