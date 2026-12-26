@@ -19,6 +19,23 @@ func TestDirectTaskInputAcceptsOnlyExecutionIntent(t *testing.T) {
 	}
 }
 
+func TestDirectTaskInputPreservesMultilineGoalOnly(t *testing.T) {
+	for _, goal := range []string{"Read the source.\nRun the tests.", "First line\r\n  code\r\nLast line"} {
+		input, err := gatewayhttp.DecodeDirectTaskInput(directTaskInput(t, map[string]any{"goal": goal}))
+		if err != nil || input.Goal != goal {
+			t.Fatalf("goal = %q, want %q unchanged, err %v", input.Goal, goal, err)
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"goal": ""}, {"goal": " \n "}, {"goal": "leading\n "}, {"goal": "line\rbreak"},
+		{"goal": "zero\x00byte"}, {"title": "two\nlines"}, {"workspace_id": "one\ntwo"},
+	} {
+		if _, err := gatewayhttp.DecodeDirectTaskInput(directTaskInput(t, bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
 func TestDirectTaskInputRejectsInfrastructureAndIdentityOverrides(t *testing.T) {
 	tests := []struct {
 		name  string

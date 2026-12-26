@@ -50,10 +50,13 @@ func (input DirectTaskInput) Validate() error {
 	if input.SchemaVersion != directTaskInputSchemaVersion {
 		return fmt.Errorf("unsupported direct Task input schema %q", input.SchemaVersion)
 	}
+	if err := contractsv1.ValidateTaskGoal(input.Goal); err != nil {
+		return err
+	}
 	for name, value := range map[string]string{
 		"idempotency_key": input.IdempotencyKey, "project_id": input.ProjectID,
 		"workspace_id": input.WorkspaceID, "workspace_revision_id": input.WorkspaceRevisionID,
-		"title": input.Title, "goal": input.Goal, "target.kind": input.Target.Kind,
+		"title": input.Title, "target.kind": input.Target.Kind,
 		"target.ref": input.Target.Ref, "agent_profile_id": input.AgentProfileID,
 	} {
 		if value == "" || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\r\n\x00") {
