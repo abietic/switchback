@@ -42,6 +42,15 @@ docker run --rm --pull=never --network none --read-only --cap-drop ALL \
 
 退出 `0` 表示两个文件可读。旧镜像若把目录也设成 `0644`，会因无法进入目录报错。[当前镜像](../../images/worker/Dockerfile)在构建时以该身份检查。重新构建只影响新容器，原 Task 仍需单独核对。
 
+模型观测与报告[等长却顺序不同](../status/README.md#报告与模型观测一致吗)，或刚升级 LiteLLM 时，在仓库根目录运行[分片顺序检查](../../images/worker/litellm/check_stream_order.py)。它用镜像内的迭代器和日志组装函数模拟时钟回拨。两条直连通道都保留接收顺序时输出 `LiteLLM direct stream order OK`。
+
+```sh
+docker run --rm --pull=never --network none --read-only --cap-drop ALL -i \
+  --security-opt no-new-privileges --user 10001:10001 --workdir /opt/switchback/litellm \
+  --entrypoint python "${WORKER_IMAGE:?set the original Worker image ID}" -B - \
+  < images/worker/litellm/check_stream_order.py
+```
+
 [Shim](../../internal/workerruntime/adapter/shimruntime/runtime.go) 等 LiteLLM 就绪最多 60 秒。[Backend](../../internal/localproduct/runtime_runner.go) 等首次 `runtime.ready` 最多 3 分钟，清理和页面更新还需要时间。刷新原单，若 Task 为 `waiting_user`、Run 为 `failed`，请维护者按 Run ID 查 `worker_runs.terminal_reason`。`runtime_lost` 只说明运行环境丢失，不能据此断定模型从未执行。
 
 ## 执行中断

@@ -35,7 +35,7 @@
 
 `prepare` 从 Git 对象导出文件，忽略工作区未提交的改动。保留 Git 可执行位，遇到符号链接或子模块时拒绝导出。若 Engine 在另一台机器，连目录和文件模式一起传输 `base`，在 Engine 上指定实际挂载源。
 
-Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。交付后用原快照和重放目录核对改动。
+Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。要求最终答复写明实际改动、验证结果和未完成项，补丁由平台冻结，无需在报告里手写 diff。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。
 
 - 导出失败会跳过 Compose。遇到 `File exists` 时保留原件，换新的 `RUN_DIR`。
 - 导出成功但 Compose 失败时，沿用原 `RUN_DIR`。核对 `$RUN_DIR/base/manifest.json` 的 `commit` 和 `source_sha256` 与本次回执一致，再修正配置，单独重试最后两行（路径赋值和 `docker compose`）。配置通过无法证明挂载的是本次提交。
