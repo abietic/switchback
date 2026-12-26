@@ -4,10 +4,10 @@
 
 ## 建单成功后为什么还没开始执行
 
-例如在 `/tasks` 看到 `Task accepted`，列表暂时没有新行。先保留这次请求的响应。沿下面这条路径排查，可以区分创建、显示和执行三个问题。
+在 `/tasks` 看到「等待任务投影同步」时，记下「本次任务」的 ID，保留这次请求的响应。按下面的顺序区分创建、显示和执行问题。
 
 1. **服务端选了什么。** [创建表单](../web/src/features/tasks/TasksPage.tsx)读 `GET /api/v1/tasks/create-options`。[请求编码](../web/src/api/taskCommands.ts)把项目、Workspace、revision、执行器与幂等键发到 `POST /api/v1/tasks`。固定仓库版本由服务端决定，改 Goal 不会切换快照。
-2. **Task 是否已经创建。** [`createTask`](../internal/gateway/http/handler.go)解码后，[`CommandService.CreateTask`](../internal/gateway/adapter/postgres/commands.go)核对目标并查重，再做准入。[`Store.CreateTask`](../internal/taskorchestration/adapter/postgres/store.go)把 Task、首次 Transition、排队请求、Outbox 与幂等结果一起提交。成功响应为 `202`，用 `view_ref` 定位对应 `task_summary`。
+2. **Task 是否已经创建。** [`createTask`](../internal/gateway/http/handler.go)解码后，[`CommandService.CreateTask`](../internal/gateway/adapter/postgres/commands.go)核对目标并查重，再做准入。[`Store.CreateTask`](../internal/taskorchestration/adapter/postgres/store.go)把 Task、首次 Transition、排队请求、Outbox 与幂等结果一起提交。成功响应为 `202`。用 `view_ref` 定位对应 `task_summary`。若[表单](../web/src/features/tasks/TasksPage.tsx)提示没有可信 ID，先核对回执是否符合 `/api/v1/views/task_summary/task-…` 的格式，别用最近一条任务代替。
 3. **是否仅列表落后。** 详情已有该 Task 而列表没有时，先看列表筛选，再查[投影生成](../internal/eventingprojection/adapter/postgres/materializer.go)和[客户端副本](../web/src/state/clientViewReplica.ts)。若连请求结果都没收到，沿用表单的 `Retry creation`。同一幂等键的[响应丢失与内容冲突测试](../internal/taskorchestration/adapter/postgres/create_task_integration_test.go)分别覆盖重试和改写。
 4. **为什么仍是 `queued`。** 还没拿到 Session 时查[分配与容量](../internal/workerruntime/application/allocation.go)。已有 Session 时查会话队头、执行槽和 [`IssueTaskPermit`](../internal/taskorchestration/application/session_dispatch.go)。本地 [`startNextQueuedTask`](../internal/localproduct/runtime_runner.go)拿到许可后才尝试启动。看到 `202` 就重发新请求有重复建单的风险。
 
@@ -41,9 +41,10 @@
 
 先按[产物溯源](guides/delivery.md#查某一版交付的测试结果)锁定交付版本、Run 和 Turn。以下适用于有权查看该轮 ACP 轨迹的维护者。只在原环境核对，别把原始帧或完整命令贴到公开工单。
 
+- **查已发布的帧**　按租户、工作区、用户、Run 和 Turn 查 [`trace_manifests`](../internal/artifacttrace/adapter/postgres/publisher.go)。用同一 `trace_stream_id` 找 `evidence_object_refs` 的 `trace-raw-acp` 对象，核对摘要。按 [`sequence`](../internal/artifacttrace/domain/turn_evidence.go) 读取 `acp.raw_frame`，把 `payload.frame` 解码为 JSON，查看 `session/update` 的 `params.update`。
 - **定位调用**　在同一 Turn 和 AgentSession 内按 `toolCallId` 配对 `tool_call` 和 `tool_call_update`。[调用标识](../internal/contracts/v1/report_series.go)是该 ID 的 SHA-256 前 16 个十六进制字符，用于在附录和[页面](../internal/eventingprojection/application/acp_display.go)间查找。标识缺失或重复时，回到完整 ID。
-- **命令与结果**　从 `rawInput.command` 或 `rawInput.cmd` 查命令，核对 `rawOutput.exit_code` 和 `rawOutput.formatted_output`。串联命令的退出码可能只反映最后一步。输出缺开头时，若有权读同轮模型观测，用工具 ID 核对已有的 `function_call_output`。先确认命令、身份、脱敏和截断情况。[原回执与独立复测分列](status/README.md#七项测试为什么只有六个用例名)。
-- **单篇报告**　按[生成规则](../internal/artifacttrace/domain/turn_evidence.go)拼接整轮 `agent_message_chunk` 的文本，保留工具前的进度。去掉首尾空白和开头已知的模型元数据警告。对照下载正文时排除系统追加的 `No files changed.` 和最后一段验证附录，再逐字节核对。工具回执可能晚于正文开头，别用最后一条工具更新截取最终答复。
+- **命令与结果**　从 `rawInput.command` 或 `rawInput.cmd` 查命令，核对 `rawOutput.exit_code` 和 `rawOutput.formatted_output`。串联命令的退出码可能只反映最后一步。输出缺开头时，若有权读同轮模型观测，用工具 ID 核对已有的 `function_call_output`。对照[两条输出路径](status/README.md#日志在哪一步变短)，分别检查开头、结尾和中间省略提示。`output_truncated` 只记录预览限长，不能证明工具回执完整。[原回执与独立复测分列](status/README.md#七项测试为什么只有六个用例名)。
+- **单篇报告**　按[生成规则](../internal/artifacttrace/domain/turn_evidence.go)拼接整轮 `agent_message_chunk` 的文本，保留工具前的进度。去掉首尾空白和开头已知的模型元数据警告。对照下载正文时排除系统追加的 `No files changed.` 和最后一段验证附录，再逐字节核对。页面[分开渲染末尾附录](../web/src/components/SafeMarkdown.tsx)，检查末行时保留下载正文中的代码围栏。工具回执可能晚于正文开头，别用最后一条工具更新截取最终答复。
 - **多篇报告**　从最后一次工具调用开始，检查各次工具更新后拼接的文本。若 `:::switchback-reports-v1` 独占答复首行，按[报告格式](../internal/artifacttrace/domain/report_bodies.go)解码后续 JSON 数组，按 `key` 核对各篇 `markdown`。同一工具的晚到更新可能落在标记中间。Markdown 成对代码围栏内的示例按正文保留。
 - **模型观测**　按调用另查可见文本。先排除脱敏和截断，再查[等长错序](status/README.md#报告与模型观测一致吗)。[文本合并](../internal/workerruntime/adapter/acpclient/text_batch.go)会改变更新条数，不能据此判断丢字。
 

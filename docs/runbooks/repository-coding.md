@@ -68,7 +68,7 @@ make local-repository-up &&
 
 启动前检查只读挂载、`manifest.json` 和 `source/`。Backend 启动时还要[核对清单和源码摘要](../../internal/localproduct/repository_snapshot.go)。等[三个健康请求](../guides/local-stack.md#启动默认栈)都返回 `200`，再[创建任务](../guides/delivery.md#创建任务)。
 
-**提交前核对版本。** 重新打开「创建任务」，「工作区版本」应为 `git-` 加 `base/manifest.json` 中完整的 `commit`。看到 `workspace-revision-local-v1` 或其他提交时先停下。查同一工作台的 `GET /api/v1/tasks/create-options` 返回的 [`workspace_revision_id`](../../internal/gateway/adapter/postgres/commands.go)，再核对启动目录和挂载。
+**提交前核对版本。** 重新打开「创建任务」，「完整版本」应为 `git-` 加 `base/manifest.json` 中完整的 `commit`。看到 `workspace-revision-local-v1` 或其他提交时先停下。查同一工作台的 `GET /api/v1/tasks/create-options` 返回的 [`workspace_revision_id`](../../internal/gateway/adapter/postgres/commands.go)，再核对启动目录和挂载。
 
 收尾时先[核对归属并关闭空闲会话](../guides/local-stack.md#停止自己启动的默认栈)。恢复原目录、Engine、`COMPOSE_PROJECT_NAME` 和快照路径。**停止命令按项目找服务**，只恢复路径可能误停默认项目。先用上面的 `ps -a` 核对，再运行 `make local-repository-down` 并回查。命名卷、宿主目录和镜像仍会保留。
 
