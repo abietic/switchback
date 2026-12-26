@@ -11,6 +11,7 @@ import (
 	"time"
 
 	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
+	"github.com/abietic/switchback/internal/platform/secretcheck"
 )
 
 const (
@@ -64,6 +65,7 @@ type BuildTurnEvidenceInput struct {
 	RawACPJSONL            []byte
 	Patch                  []byte
 	TargetReportKey        string
+	LegacyAppendix         bool
 	NoFilesChanged         bool
 	ObservationSourceJSONL []byte
 }
@@ -142,7 +144,7 @@ func BuildTurnEvidence(input BuildTurnEvidenceInput) (TurnEvidenceBundle, error)
 	if err != nil {
 		return TurnEvidenceBundle{}, err
 	}
-	reports, err := buildReports(events, input.NoFilesChanged, input.TargetReportKey)
+	reports, err := buildReports(input, events)
 	if err != nil {
 		return TurnEvidenceBundle{}, err
 	}
@@ -348,7 +350,7 @@ func normalizeEvent(event rawTraceEvent) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"direction": event.Direction, "frame": frame})
 }
 
-func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string) ([]EvidenceObject, error) {
+func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]EvidenceObject, error) {
 	var message strings.Builder
 	var afterTool int
 	verifications := make(map[string]*verification)
@@ -386,11 +388,12 @@ func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string)
 			call := verifications[update.ToolCallID]
 			if call == nil {
 				call = &verification{ID: update.ToolCallID}
-				if call.ID == "" {
-					call.ID = fmt.Sprintf("record-%d", index+1)
+				key := call.ID
+				if key == "" {
+					key = fmt.Sprintf("record-%d", index+1)
 				}
-				verifications[call.ID] = call
-				order = append(order, call.ID)
+				verifications[key] = call
+				order = append(order, key)
 			}
 			if title := strings.TrimSpace(update.Title); title != "" {
 				call.Title = title
@@ -404,11 +407,8 @@ func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string)
 			if len(update.Kind) != 0 && json.Unmarshal(update.Kind, &kind) == nil && kind != "" {
 				call.Kind = kind
 			}
-			var result struct {
-				ExitCode *int `json:"exit_code"`
-			}
-			if len(update.RawOutput) != 0 && json.Unmarshal(update.RawOutput, &result) == nil && result.ExitCode != nil {
-				call.ExitCode = result.ExitCode
+			if code := contractsv1.ToolExitCode(update.RawOutput); code != nil {
+				call.ExitCode = code
 			}
 			if status := strings.TrimSpace(update.Status); status != "" {
 				call.Status = status
@@ -423,13 +423,13 @@ func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string)
 		// Preserve the original single-report transcript, including progress before tools.
 		final = stripKnownModelMetadataWarning(text)
 	}
-	bodies, err := decodeReportBodies(final, targetKey)
+	bodies, err := decodeReportBodies(final, input.TargetReportKey)
 	if err != nil {
 		return nil, err
 	}
 	objects := make([]EvidenceObject, 0, len(bodies))
 	for _, body := range bodies {
-		data := renderReport(body.Markdown, noFilesChanged, order, verifications)
+		data := renderReport(input, body.Markdown, order, verifications)
 		object := newObject(KindReport, "text/markdown; charset=utf-8", data)
 		object.ReportKey = body.Key
 		objects = append(objects, object)
@@ -437,10 +437,10 @@ func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string)
 	return objects, nil
 }
 
-func renderReport(markdown string, noFilesChanged bool, order []string, verifications map[string]*verification) []byte {
+func renderReport(input BuildTurnEvidenceInput, markdown string, order []string, verifications map[string]*verification) []byte {
 	var report strings.Builder
 	report.WriteString(markdown)
-	if noFilesChanged {
+	if input.NoFilesChanged {
 		if report.Len() > 0 {
 			report.WriteString("\n\n")
 		}
@@ -456,39 +456,11 @@ func renderReport(markdown string, noFilesChanged bool, order []string, verifica
 		if call == nil {
 			continue
 		}
-		if call.Command == "" && (call.Kind == "search" || call.Kind == "read") {
-			// A title can contain a private query or path. Report only
-			// structured evidence, without inferring a shell command.
-			status := call.Status
-			switch status {
-			case "pending", "in_progress", "completed", "failed":
-			default:
-				status = "status unknown"
-			}
-			if call.ExitCode != nil {
-				status += fmt.Sprintf(", exit code %d", *call.ExitCode)
-			}
-			fmt.Fprintf(&report, "- ACP %s (%s)\n", call.Kind, status)
-			written++
+		line := call.line(input.LegacyAppendix)
+		if line == "" {
 			continue
 		}
-		if !isVerification(call) {
-			continue
-		}
-		report.WriteString("- ")
-		if call.Title != "" {
-			report.WriteString(call.Title)
-		}
-		if call.Command != "" {
-			if call.Title != "" {
-				report.WriteString(": ")
-			}
-			fmt.Fprintf(&report, "`%s`", strings.ReplaceAll(call.Command, "`", "'"))
-		}
-		if call.Status != "" {
-			fmt.Fprintf(&report, " (%s)", call.Status)
-		}
-		report.WriteByte('\n')
+		fmt.Fprintf(&report, "- %s\n", line)
 		written++
 	}
 	if written == 0 {
@@ -536,10 +508,62 @@ func commandFromRawInput(raw json.RawMessage) string {
 	return ""
 }
 
-func isVerification(call *verification) bool {
-	if call.Command != "" {
-		return true
+func (call *verification) line(legacy bool) string {
+	if legacy {
+		return call.legacyLine()
 	}
+	label := call.label()
+	if label == "" {
+		return ""
+	}
+	line := fmt.Sprintf("%s (%s)", label, call.outcome())
+	if ref := contractsv1.ToolCallRef(call.ID); ref != "" {
+		line += " · `" + ref + "`"
+	}
+	return line
+}
+
+// legacyLine is only for replaying frozen checkpoints. Its exact bytes
+// (including the old title and status formatting) are part of the proof.
+func (call *verification) legacyLine() string {
+	if call.Command == "" && (call.Kind == "read" || call.Kind == "search") {
+		return fmt.Sprintf("ACP %s (%s)", call.Kind, call.outcome())
+	}
+	line := call.Title
+	if call.Command != "" {
+		if line != "" {
+			line += ": "
+		}
+		line += "`" + strings.ReplaceAll(call.Command, "`", "'") + "`"
+	} else if !call.checkTitle() {
+		return ""
+	}
+	if call.Status != "" {
+		line += " (" + call.Status + ")"
+	}
+	return line
+}
+
+func (call *verification) label() string {
+	if command := call.Command; command != "" {
+		if strings.ContainsAny(command, "\r\n\x00`") || secretcheck.RedactDisplayText(command) != command {
+			return "Command withheld"
+		}
+		return "`" + command + "`"
+	}
+	// Titles can contain private queries, paths or arguments. When ACP
+	// supplies only the operation, do not infer a command from its title.
+	switch call.Kind {
+	case "search", "read", "execute":
+		return "ACP " + call.Kind
+	}
+	if call.checkTitle() {
+		return "ACP tool"
+	}
+	return ""
+}
+
+func (call *verification) checkTitle() bool {
 	title := strings.ToLower(call.Title)
 	for _, marker := range []string{"test", "verify", "verification", "lint", "vet", "build"} {
 		if strings.Contains(title, marker) {
@@ -547,6 +571,19 @@ func isVerification(call *verification) bool {
 		}
 	}
 	return false
+}
+
+func (call *verification) outcome() string {
+	status := call.Status
+	switch status {
+	case "pending", "in_progress", "completed", "failed":
+	default:
+		status = "status unknown"
+	}
+	if call.ExitCode != nil {
+		return fmt.Sprintf("%s, exit code %d", status, *call.ExitCode)
+	}
+	return status
 }
 
 func newTraceObject(kind string, payload []byte, count int64, lastSequence uint64) EvidenceObject {

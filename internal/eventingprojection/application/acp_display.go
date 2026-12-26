@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
+	"github.com/abietic/switchback/internal/platform/secretcheck"
 )
 
 const (
@@ -16,12 +19,6 @@ const (
 	defaultDisplayToolOutputBytes = 16 << 10
 	defaultDisplayLocations       = 32
 )
-
-var displaySecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`),
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`(?i)\b[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)=\S+`),
-}
 
 var modelMetadataDisplayWarning = regexp.MustCompile(
 	`(?s)^\s*Warning:\s*Model metadata for .*? not found\.\s*Defaulting to fallback metadata; this can degrade performance and cause issues\.\s*`,
@@ -266,7 +263,7 @@ func (stream *ACPDisplayStream) AppendArtifacts(
 		}
 		payload := map[string]any{
 			"artifact_id": artifact.ArtifactID, "type": artifact.Type,
-			"label": bounded(redactDisplayText(artifact.Label), 512),
+			"label": bounded(secretcheck.RedactDisplayText(artifact.Label), 512),
 			"href":  artifact.Href,
 		}
 		stream.upsertPart(
@@ -339,7 +336,7 @@ func (stream *ACPDisplayStream) applyAgentText(
 		_ = json.Unmarshal(stream.parts[index].Payload, &previous)
 		content = previous.Content + text
 	}
-	content = bounded(redactDisplayText(content), stream.policy.MaxTextBytes)
+	content = bounded(secretcheck.RedactDisplayText(content), stream.policy.MaxTextBytes)
 	stream.upsertPart(partID, "text", "streaming", map[string]any{
 		"format": "markdown", "content": content,
 	}, update.ObservedAt.UTC())
@@ -348,7 +345,7 @@ func (stream *ACPDisplayStream) applyAgentText(
 		SchemaVersion: TransientDeltaSchemaVersion, DisplayStreamID: stream.displayStreamID,
 		MessageID: sourceID, PartID: partID, BaseCheckpointVersion: stream.checkpointVersion,
 		TransientSequence: stream.transientSequence, DeltaType: "text_delta",
-		Payload:   mustJSON(map[string]any{"text": redactDisplayText(text)}),
+		Payload:   mustJSON(map[string]any{"text": secretcheck.RedactDisplayText(text)}),
 		EmittedAt: update.ObservedAt.UTC(),
 	}
 	emission := DisplayEmission{Transient: &delta}
@@ -396,8 +393,8 @@ func (stream *ACPDisplayStream) applyTool(
 		title = "Run command"
 	}
 	toolPayload := map[string]any{
-		"tool_call_id": toolCallID, "kind": bounded(kind, 128),
-		"title": bounded(redactDisplayText(title), 1024), "status": lifecycle,
+		"tool_call_id": toolCallID, "tool_call_ref": contractsv1.ToolCallRef(toolCallID), "kind": bounded(kind, 128),
+		"title": bounded(secretcheck.RedactDisplayText(title), 1024), "status": lifecycle,
 		"evidence_refs": []map[string]any{{
 			"type": "trace_cursor", "update_sequence": update.Sequence,
 		}},
@@ -416,8 +413,12 @@ func (stream *ACPDisplayStream) applyTool(
 	} else {
 		toolPayload["locations"] = []map[string]string{}
 	}
-	if rawOutput, ok := payload["rawOutput"]; ok {
-		output, truncated := safeToolOutput(rawOutput, stream.policy.MaxToolOutputBytes)
+	if code := contractsv1.ToolExitCode(payload["rawOutput"]); code != nil {
+		toolPayload["exit_code"] = *code
+	} else if code, ok := existing["exit_code"]; ok {
+		toolPayload["exit_code"] = code
+	}
+	if output, truncated, ok := safeToolOutput(payload["rawOutput"], stream.policy.MaxToolOutputBytes); ok {
 		toolPayload["output"], toolPayload["output_truncated"] = output, truncated
 	} else if value, ok := existing["output"]; ok {
 		toolPayload["output"] = value
@@ -454,7 +455,7 @@ func (stream *ACPDisplayStream) applyActivity(
 		sourceID = fmt.Sprintf("activity-%d", update.Sequence)
 	}
 	payload := map[string]any{
-		"title":  bounded(redactDisplayText(firstString(input, "title", "summary")), 1024),
+		"title":  bounded(secretcheck.RedactDisplayText(firstString(input, "title", "summary")), 1024),
 		"status": normalizePartLifecycle(jsonString(input["status"])),
 	}
 	stream.upsertPart(
@@ -478,7 +479,7 @@ func (stream *ACPDisplayStream) applyApproval(
 	payload := map[string]any{
 		"approval_request_id": requestID,
 		"capability":          bounded(jsonString(input["capability"]), 256),
-		"target":              bounded(redactDisplayText(jsonString(input["target"])), 1024),
+		"target":              bounded(secretcheck.RedactDisplayText(jsonString(input["target"])), 1024),
 		"effect":              bounded(jsonString(input["effect"]), 256),
 		"decision":            bounded(jsonString(input["decision"]), 64),
 	}
@@ -621,7 +622,7 @@ func safeToolArguments(raw json.RawMessage) map[string]string {
 	}
 	for _, key := range []string{"cwd", "path", "query", "pattern", "file"} {
 		if value := jsonString(input[key]); value != "" {
-			result[key] = bounded(redactDisplayText(value), 4096)
+			result[key] = bounded(secretcheck.RedactDisplayText(value), 4096)
 		}
 	}
 	return result
@@ -637,7 +638,7 @@ func safeToolLocations(raw json.RawMessage, limit int) []map[string]string {
 	}
 	result := make([]map[string]string, 0, min(len(input), limit))
 	for _, location := range input[:min(len(input), limit)] {
-		value := map[string]string{"path": bounded(redactDisplayText(location.Path), 4096)}
+		value := map[string]string{"path": bounded(secretcheck.RedactDisplayText(location.Path), 4096)}
 		if location.Line != nil {
 			value["line"] = fmt.Sprintf("%d", *location.Line)
 		}
@@ -646,25 +647,18 @@ func safeToolLocations(raw json.RawMessage, limit int) []map[string]string {
 	return result
 }
 
-func safeToolOutput(raw json.RawMessage, limit int) (string, bool) {
+func safeToolOutput(raw json.RawMessage, limit int) (output string, truncated, present bool) {
 	var input struct {
-		FormattedOutput string `json:"formatted_output"`
+		FormattedOutput *string `json:"formatted_output"`
 	}
-	if json.Unmarshal(raw, &input) != nil {
-		return "", false
+	if len(raw) == 0 || json.Unmarshal(raw, &input) != nil || input.FormattedOutput == nil {
+		return "", false, false
 	}
-	value := redactDisplayText(input.FormattedOutput)
+	value := secretcheck.RedactDisplayText(*input.FormattedOutput)
 	if len(value) <= limit {
-		return value, false
+		return value, false, true
 	}
-	return bounded(value, limit), true
-}
-
-func redactDisplayText(value string) string {
-	for _, pattern := range displaySecretPatterns {
-		value = pattern.ReplaceAllString(value, "[REDACTED]")
-	}
-	return value
+	return bounded(value, limit), true, true
 }
 
 func bounded(value string, limit int) string {

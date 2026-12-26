@@ -82,12 +82,33 @@ func TestACPDisplayStreamCheckpointsSafeToolLifecycleAndTruncatesOutput(t *testi
 		}
 	}
 	for _, required := range []string{
+		`"tool_call_ref":"5d7963c4f471e142"`, `"exit_code":0`,
 		`"title":"Run command"`, `"cwd":"/workspace"`, `"duration_ms":2000`,
 		`"path":"/workspace/really/long/file.go"`, `[truncated]`, `"output_truncated":true`,
 	} {
 		if !strings.Contains(content, required) {
 			t.Fatalf("safe Tool part omitted %q: %s", required, content)
 		}
+	}
+}
+
+func TestACPDisplayKeepsOutcomesForTheSameCallOnly(t *testing.T) {
+	stream := displayStream(t)
+	base := time.Now().UTC()
+	if _, err := stream.Start(base); err != nil {
+		t.Fatal(err)
+	}
+	applyDisplay(t, stream, 1, "tool_call", `{"toolCallId":"a","kind":"execute","status":"in_progress","rawOutput":{"formatted_output":"example"}}`, base)
+	applyDisplay(t, stream, 2, "tool_call_update", `{"toolCallId":"a","rawOutput":{"exit_code":3}}`, base)
+	applyDisplay(t, stream, 3, "tool_call_update", `{"toolCallId":"a","status":"completed"}`, base)
+	finish := applyDisplay(t, stream, 4, "tool_call_update", `{"toolCallId":"b","status":"completed","rawOutput":{"exit_code":"0"}}`, base)
+	if finish.Checkpoint == nil || len(finish.Checkpoint.Parts) != 2 {
+		t.Fatalf("tool parts: %+v", finish.Checkpoint)
+	}
+	a, b := string(finish.Checkpoint.Parts[0].Payload), string(finish.Checkpoint.Parts[1].Payload)
+	if !strings.Contains(a, `"exit_code":3`) || !strings.Contains(a, "example") ||
+		!strings.Contains(a, "ca978112ca1bbdca") || !strings.Contains(b, "3e23e8160039594a") || strings.Contains(b, "exit_code") {
+		t.Fatalf("unexpected tool outcomes: %s, %s", a, b)
 	}
 }
 

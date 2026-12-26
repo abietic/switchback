@@ -2,6 +2,7 @@ package contractsv1
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"regexp"
 )
@@ -11,6 +12,28 @@ const MaxReportsPerTurn = 16
 var reportKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 func ValidReportKey(key string) bool { return reportKeyPattern.MatchString(key) }
+
+// ToolExitCode returns only integer evidence supplied by the tool. A missing
+// or malformed optional result says nothing about process success.
+func ToolExitCode(output json.RawMessage) *int {
+	var result struct {
+		ExitCode *int `json:"exit_code"`
+	}
+	if len(output) == 0 || json.Unmarshal(output, &result) != nil {
+		return nil
+	}
+	return result.ExitCode
+}
+
+// ToolCallRef is a display hint for matching an appendix row to a tool
+// within the same Turn. Never use this shortened value as an identity.
+func ToolCallRef(id string) string {
+	if id == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("%x", sum[:8])
+}
 
 // ArtifactSlot distinguishes named reports in the same Turn. Unkeyed legacy
 // reports and patches retain their existing slots and object paths.

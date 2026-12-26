@@ -37,10 +37,25 @@ func TestRuntimeObservationSnapshotReplaysExactBytesWithoutLiveState(t *testing.
 	turn, events, scanner := observationCaptureFixture(t)
 	ctx := context.Background()
 	encoded := encodeRuntimeObservationSource(ctx, turn, turn.StartedAt.Add(2*time.Second), 3, events, []observationScanner{scanner}, true, []byte("report"))
-	for _, withSource := range []bool{false, true} {
-		t.Run(map[bool]string{false: "legacy", true: "frozen source"}[withSource], func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		withSource bool
+		format     workerapp.ReportFormat
+	}{
+		{"legacy", false, workerapp.LegacyReportFormat},
+		{"frozen source", true, workerapp.LegacyReportFormat},
+		{"command outcomes", true, workerapp.ReportFormatV2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSource := tc.withSource
 			directory := t.TempDir()
-			raw := []byte(`{"type":"acp.raw_frame","direction":"agent_to_client","frame":"{\"jsonrpc\":\"2.0\"}"}` + "\n")
+			raw, err := json.Marshal(map[string]string{
+				"type": "acp.raw_frame", "direction": "agent_to_client",
+				"frame": `{"method":"session/update","params":{"sessionId":"agent","update":{"sessionUpdate":"tool_call","toolCallId":"a","title":"make check","status":"completed","rawInput":{"command":"make check"},"rawOutput":{"exit_code":0}}}}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(filepath.Join(directory, "acp.raw.jsonl"), raw, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -49,6 +64,7 @@ func TestRuntimeObservationSnapshotReplaysExactBytesWithoutLiveState(t *testing.
 				t.Fatal(err)
 			}
 			input := &runtimeSettlementEvidenceInput{TenantID: turn.TenantID, UserID: turn.UserID, WorkspaceID: turn.WorkspaceID, WorkerSessionID: turn.WorkerSessionID, WorkerRunID: turn.WorkerRunID, AgentSessionID: turn.AgentSessionID, AgentTurnID: turn.AgentTurnID, RuntimeInstanceID: turn.RuntimeInstanceID, RuntimeGeneration: turn.RuntimeGeneration, NetworkPolicyID: turn.NetworkPolicyID, NetworkEnforcementStatus: turn.NetworkEnforcementStatus, TraceEndOffset: int64(len(raw)), TraceDigest: runtimeSettlementBytesDigest(raw), PatchSnapshotFile: patchName, PatchDigest: runtimeSettlementBytesDigest(nil), NoFilesChanged: true, ServerRecordedAt: turn.StartedAt, WorkerRecordedAt: turn.StartedAt, ReportArtifactID: "report-frozen", PatchArtifactID: "patch-frozen", ArtifactCreatedAt: turn.StartedAt, SourceCheckpointID: "checkpoint", SourceCheckpointDigest: "sha256:" + strings.Repeat("a", 64)}
+			input.ReportFormat = tc.format
 			if withSource {
 				input.ObservationSourceSnapshotFile, err = freezeRuntimeSettlementSnapshot(directory, turn.AgentTurnID, "observation", "jsonl", encoded)
 				if err != nil {
@@ -78,6 +94,16 @@ func TestRuntimeObservationSnapshotReplaysExactBytesWithoutLiveState(t *testing.
 			}
 			if first.Evidence.ManifestDigest != second.Evidence.ManifestDigest {
 				t.Fatal("restart changed sealed manifest")
+			}
+			want := []byte("No files changed.\n\n## Verification Appendix\n- make check: `make check` (completed)\n")
+			if tc.format == workerapp.ReportFormatV2 {
+				want, err = runtimeObservationReport(turn, turn.StartedAt, raw, nil)
+				if err != nil || !bytes.Contains(want, []byte("exit code 0")) {
+					t.Fatalf("current observation report = %q, err %v", want, err)
+				}
+			}
+			if got := second.Evidence.Finalized.ArtifactRefs[0].SHA256; "sha256:"+got != runtimeSettlementBytesDigest(want) {
+				t.Fatalf("replay changed frozen report: checksum = %s, want bytes %q", got, want)
 			}
 			if withSource {
 				source, err := artifactapp.ReadTurnObservationSource(ctx, objects, second.Evidence.Finalized.Manifest)

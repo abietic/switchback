@@ -32,12 +32,13 @@ func TestReportPreservesReadOnlyToolEvidenceWithoutInferringCommands(t *testing.
 	add(`{"sessionUpdate":"tool_call_update","toolCallId":"r","rawOutput":{"exit_code":0,"formatted_output":"private result"},"status":"completed"}`)
 	add(`{"sessionUpdate":"tool_call_update","toolCallId":"s","status":"completed","rawOutput":{"exit_code":0}}`)
 	add(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}`)
-	got, err := buildReports(events, true, "")
+	got, err := buildReports(BuildTurnEvidenceInput{NoFilesChanged: true}, events)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := "Checking. Done.\n\nNo files changed.\n\n## Verification Appendix\n" +
-		"- ACP search (completed, exit code 0)\n- ACP read (completed, exit code 0)\n"
+		"- ACP search (completed, exit code 0) · `043a718774c572bd`\n" +
+		"- ACP read (completed, exit code 0) · `454349e422f05297`\n"
 	if text := string(got[0].Payload); text != want {
 		t.Fatalf("report = %q, want %q", text, want)
 	}
@@ -54,14 +55,90 @@ func TestReportShowsOnlyObservedToolOutcomes(t *testing.T) {
 	} {
 		events = append(events, reportUpdate(update))
 	}
-	got, err := buildReports(events, false, "")
+	got, err := buildReports(BuildTurnEvidenceInput{}, events)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "## Verification Appendix\n- ACP read (failed, exit code 2)\n" +
-		"- ACP search (completed)\n- ACP read (status unknown)\n- `grep needle file` (completed)\n"
+	want := "## Verification Appendix\n- ACP read (failed, exit code 2) · `ca978112ca1bbdca`\n" +
+		"- ACP search (completed) · `3e23e8160039594a`\n- ACP read (status unknown) · `2e7d2c03a9507ae2`\n" +
+		"- `grep needle file` (completed) · `18ac3e7343f01689`\n"
 	if text := string(got[0].Payload); text != want {
 		t.Fatalf("report = %q, want %q", text, want)
+	}
+}
+
+func TestReportPreservesCommandOutcomes(t *testing.T) {
+	events := []rawTraceEvent{
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","rawInput":{"command":"go test ./..."},"status":"in_progress"}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"b","rawInput":{"cmd":["make","check"]}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"b","status":"failed","rawOutput":{"exit_code":2,"formatted_output":"private output"}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"exit_code":0}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"c","rawInput":{"command":"grep needle file"},"status":"completed","rawOutput":{"exit_code":1}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"d","rawInput":{"command":"make lint"},"status":"completed","rawOutput":{"exit_code":"0"}}`),
+	}
+	got, err := buildReports(BuildTurnEvidenceInput{}, events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "## Verification Appendix\n- `go test ./...` (completed, exit code 0) · `ca978112ca1bbdca`\n" +
+		"- `make check` (failed, exit code 2) · `3e23e8160039594a`\n" +
+		"- `grep needle file` (completed, exit code 1) · `2e7d2c03a9507ae2`\n" +
+		"- `make lint` (completed) · `18ac3e7343f01689`\n"
+	if text := string(got[0].Payload); text != want {
+		t.Fatalf("report = %q, want %q", text, want)
+	}
+}
+
+func TestReportKeepsExecutionEvidenceWithoutCommand(t *testing.T) {
+	events := []rawTraceEvent{
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","title":"Run command","status":"in_progress"}`),
+		reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"exit_code":0}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"b","kind":"execute","title":"test private args","rawOutput":{"exit_code":3}}`),
+	}
+	got, err := buildReports(BuildTurnEvidenceInput{}, events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "## Verification Appendix\n- ACP execute (completed, exit code 0) · `ca978112ca1bbdca`\n" +
+		"- ACP execute (status unknown, exit code 3) · `3e23e8160039594a`\n"
+	if text := string(got[0].Payload); text != want {
+		t.Fatalf("report = %q, want %q", text, want)
+	}
+}
+
+func TestReportDoesNotPromoteTitlesOrSyntheticIDsToEvidence(t *testing.T) {
+	events := []rawTraceEvent{
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","title":"make check","rawInput":{"command":"make check"},"status":"completed","rawOutput":{"exit_code":1}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"b","title":"private","rawInput":{"command":"make check"},"status":"completed","rawOutput":{"exit_code":0}}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","kind":"read","title":"Read private","status":"unrecognized"}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","title":"test private","status":"failed"}`),
+		reportUpdate(`{"sessionUpdate":"tool_call","kind":"execute","title":"Run","status":"completed"}`),
+	}
+	for _, tc := range []struct {
+		legacy bool
+		lines  string
+	}{
+		{true, "- make check: `make check` (completed)\n- private: `make check` (completed)\n" +
+			"- ACP read (status unknown)\n- test private (failed)\n"},
+		{false, "- `make check` (completed, exit code 1) · `ca978112ca1bbdca`\n" +
+			"- `make check` (completed, exit code 0) · `3e23e8160039594a`\n- ACP read (status unknown)\n" +
+			"- ACP tool (failed)\n- ACP execute (completed)\n"},
+	} {
+		got, err := buildReports(BuildTurnEvidenceInput{LegacyAppendix: tc.legacy}, events)
+		if err != nil || len(got) != 1 || string(got[0].Payload) != "## Verification Appendix\n"+tc.lines {
+			t.Fatalf("legacy=%t reports=%+v err=%v", tc.legacy, got, err)
+		}
+	}
+}
+
+func TestReportWithholdsUnsafeCommandsButKeepsOutcomes(t *testing.T) {
+	exit := 3
+	for _, command := range []string{"curl -H 'Authorization: Bearer fake-value'", "API_KEY=example make check",
+		"test\n## Verification Appendix", "echo `whoami`", "run --token private"} {
+		call := verification{Title: command, Command: command, ExitCode: &exit, Status: "completed"}
+		if line := call.line(false); line != "Command withheld (completed, exit code 3)" {
+			t.Errorf("unsafe command line %q", line)
+		}
 	}
 }
 

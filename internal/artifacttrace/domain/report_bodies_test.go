@@ -35,8 +35,8 @@ func TestFinalNamedReportsFollowToolProgress(t *testing.T) {
 		}
 		return rawTraceEvent{Type: "acp.raw_frame", Direction: "agent_to_client", Frame: string(frame)}
 	}
-	result, err := buildReports([]rawTraceEvent{event("agent_message_chunk", "Checking inputs. "), event("tool_call", ""),
-		event("agent_message_chunk", ":::switchback-reports-v1\n"), event("agent_message_chunk", `[{"key":"A","markdown":"# Analysis"}]`)}, true, "")
+	result, err := buildReports(BuildTurnEvidenceInput{NoFilesChanged: true}, []rawTraceEvent{event("agent_message_chunk", "Checking inputs. "), event("tool_call", ""),
+		event("agent_message_chunk", ":::switchback-reports-v1\n"), event("agent_message_chunk", `[{"key":"A","markdown":"# Analysis"}]`)})
 	if err != nil || len(result) != 1 || result[0].ReportKey != "A" || !strings.HasPrefix(string(result[0].Payload), "# Analysis\n") {
 		t.Fatalf("final named report %+v: %v", result, err)
 	}

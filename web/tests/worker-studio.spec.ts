@@ -18,7 +18,9 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
   const reports = [1, 2].map((version) => {
     const content = type === "report"
       ? `# ${title}\n\n## 执行摘要\n\n第 ${version} 版正文。\n\n## 证据与结论\n\n` +
-        "报告提供可复核的窗口、场景和统计口径。\n\n".repeat(7)
+        "报告提供可复核的窗口、场景和统计口径。\n\n".repeat(7) +
+        "## Verification Appendix\n- ACP read (completed, exit code 0) · `" +
+        (version === 1 ? "5d7963c4f471e142" : "3e23e8160039594a") + "`\n"
       : changedFiles.map((path, index) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n` +
         (lines && index === 2 ? "@@ -12 +12 @@\n-check()\n+return nil\n" : "")).join("");
     const artifact_id = `artifact-studio-${version}`;
@@ -42,6 +44,7 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
       displayPart({ part_id: `tool-${index}-1`, ordinal: 0, part_type: "tool", payload: { title: "读取渠道数据", duration_ms: 24 } }),
       displayPart({ part_id: `tool-${index}-2`, ordinal: 1, part_type: "tool", payload: {
         title: "核对样本", duration_ms: 31, output: index ? "当前样本已更新" : "历史样本已核对",
+        tool_call_ref: index ? "3e23e8160039594a" : "5d7963c4f471e142", exit_code: 0,
       } }),
       displayPart({ part_id: `artifact-part-${index}`, ordinal: 2, part_type: "artifact", payload: {
         artifact_id: summary.artifact_id, type, label: "打开冻结产物",
@@ -116,6 +119,7 @@ async function expectNoHorizontalOverflow(page: Page) {
 }
 
 async function checkHistoricalOutput(page: Page, narrow = false) {
+  await expect(page.getByLabel("Artifact workbench").getByText("5d7963c4f471e142", { exact: true })).toBeVisible();
   const provenance = page.getByText("产物溯源", { exact: true });
   await provenance.click();
   const artifact = page.locator(".workbench-provenance");
@@ -131,6 +135,10 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   await timeline.getByText("2 个执行步骤").click();
   await expect(timeline.getByText("历史样本已核对")).toBeHidden();
   await timeline.getByText("核对样本").click();
+  await expect(timeline.getByText("5d7963c4f471e142", { exact: true })).toBeVisible();
+  await expect(timeline.getByText("退出码", { exact: true }).locator("..").locator("dd")).toHaveText("0");
+  await expect(timeline.getByText("输出片段", { exact: true })).toBeVisible();
+  await expect(timeline.getByText("3e23e8160039594a")).toHaveCount(0);
   await expect(timeline.getByText("历史样本已核对")).toBeVisible();
   await expect(timeline.getByText("当前样本已更新")).toHaveCount(0);
 }

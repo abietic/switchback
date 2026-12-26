@@ -13,6 +13,23 @@ import (
 	"github.com/abietic/switchback/internal/workerruntime/application"
 )
 
+func TestCommandExecutionCarriesObservedExitCodeOnly(t *testing.T) {
+	for _, code := range []int{0, 7} {
+		e := event{Tool: "commandExecution", ID: "call-1", Command: "make check", Status: "completed", ExitCode: &code}
+		update := e.toolUpdate()
+		result, ok := update["rawOutput"].(map[string]int)
+		if update["kind"] != "execute" || !ok || len(result) != 1 || result["exit_code"] != code {
+			t.Fatalf("command outcome = %+v", update)
+		}
+	}
+	zero := 0
+	for _, e := range []event{{Tool: "commandExecution"}, {Tool: "fileChange", ExitCode: &zero}} {
+		if _, exists := e.toolUpdate()["rawOutput"]; exists {
+			t.Fatalf("invented command result: %+v", e)
+		}
+	}
+}
+
 func TestInterruptIsBoundToActiveNativeTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
