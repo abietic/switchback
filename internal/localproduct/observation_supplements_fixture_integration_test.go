@@ -447,25 +447,27 @@ func supplementMust(t *testing.T, err error) {
 // This helper is never used to infer terminal, ACK, Apply or HTTP progress.
 func (f *supplementFixture) awaitDatabaseTime(at time.Time) {
 	f.t.Helper()
-	var now time.Time
-	supplementMust(f.t, f.pool.QueryRow(f.ctx, `SELECT clock_timestamp()`).Scan(&now))
-	wait := at.Sub(now)
-	if wait > 10*time.Second {
-		f.t.Fatalf("unexpected protocol wait %s", wait)
-	}
-	if wait >= 0 {
-		timer := time.NewTimer(wait + time.Millisecond)
-		defer timer.Stop()
+	// A local timer can expire before the database wall clock crosses the
+	// lease boundary. Always recheck the actual server time before proceeding.
+	const maxWait = 10 * time.Second
+	ctx, cancel := context.WithTimeout(f.ctx, maxWait+time.Second)
+	defer cancel()
+	started := time.Now()
+	for {
+		var now time.Time
+		supplementMust(f.t, f.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now))
+		if now.After(at) {
+			f.t.Logf("real PostgreSQL deadline wait=%s", time.Since(started))
+			return
+		}
+		wait := at.Sub(now)
+		if wait > maxWait {
+			f.t.Fatalf("unexpected protocol wait %s", wait)
+		}
 		select {
-		case <-timer.C:
-		case <-f.ctx.Done():
-			f.t.Fatal(f.ctx.Err())
+		case <-time.After(wait + time.Millisecond):
+		case <-ctx.Done():
+			f.t.Fatalf("PostgreSQL deadline not reached (remaining %s): %v", wait, ctx.Err())
 		}
 	}
-	var eligible bool
-	supplementMust(f.t, f.pool.QueryRow(f.ctx, `SELECT clock_timestamp()>$1`, at).Scan(&eligible))
-	if !eligible {
-		f.t.Fatal("database deadline not reached")
-	}
-	f.t.Logf("real PostgreSQL deadline wait=%s", wait)
 }
