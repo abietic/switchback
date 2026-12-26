@@ -32,9 +32,23 @@ describe("ReportMarkdown", () => {
     const content = body + "\n\nNo files changed.\n\n" + appendix;
     const { container } = render(<ReportMarkdown>{content}</ReportMarkdown>);
     expect(screen.getByRole("heading", { level: 2, name: "Verification Appendix" })).toBeVisible();
-    expect(screen.getByText("No files changed.").tagName).toBe("P");
     expect(screen.getByText("5d7963c4f471e142").closest("li")).toHaveTextContent("exit code 0");
     expect(container.querySelector("pre")?.textContent ?? "").not.toContain("Verification Appendix");
+  });
+
+  it("does not promote a line of example text to a no-changes notice", () => {
+    const content = "~~~text\nSample\n\nNo files changed.\n\n" + appendix;
+    const { container } = render(<ReportMarkdown>{content}</ReportMarkdown>);
+    expect(container.querySelector("pre")).toHaveTextContent("Sample No files changed.");
+    expect(container.querySelector("p")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Verification Appendix");
+  });
+
+  it("recognizes a frozen appendix with a multiline legacy command", () => {
+    const legacy = "## Verification Appendix\n- Test: `rc=0\ngo test ./...` (completed)\n- ACP read (completed)\n";
+    render(<ReportMarkdown>{"```\nexample\n\n" + legacy}</ReportMarkdown>);
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Verification Appendix");
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
   });
 
   it("keeps all commands when a report changes files and has no notice", () => {

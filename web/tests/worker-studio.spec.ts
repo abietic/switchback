@@ -125,8 +125,8 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   const appendix = workbench.getByRole("heading", { level: 2, name: "Verification Appendix" });
   await workbench.getByRole("navigation", { name: "报告目录" }).getByRole("button", { name: "Verification Appendix" }).click();
   await expect(appendix).toBeFocused();
-  await expect(workbench.locator(".report-markdown").getByText("No files changed.", { exact: true })).toBeVisible();
-  await expect(workbench.locator(".report-markdown pre")).toBeHidden();
+  await expect(workbench.locator(".report-markdown")).toContainText("No files changed.");
+  await expect(workbench.locator(".report-markdown pre")).not.toContainText("Verification Appendix");
   const entry = workbench.getByRole("listitem").filter({ hasText: "5d7963c4f471e142" });
   await expect(entry).toContainText("exit code 0");
   expect(await entry.evaluate(el => el.scrollWidth <= el.clientWidth && !el.closest("pre"))).toBe(true);
@@ -149,12 +149,16 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   await expect(timeline.getByText("退出码", { exact: true }).locator("..").locator("dd")).toHaveText("0");
   await expect(timeline.getByText("输出片段（已截断）", { exact: true })).toBeVisible();
   await expect(timeline.getByText("3e23e8160039594a")).toHaveCount(0);
-  const preview = timeline.locator(".tool-details pre").filter({ hasText: "历史样本已核对" });
+  const preview = timeline.getByRole("region", { name: "输出片段（已截断） 5d7963c4f471e142" });
   await expect(preview).toBeVisible();
   expect(await preview.textContent()).toBe(historyOutput);
-  await timeline.getByRole("button", { name: "跳到末尾" }).click();
+  const end = timeline.getByRole("button", { name: "跳到末尾" });
+  await end.focus();
+  await end.press("Enter");
+  await expect(preview).toBeFocused();
   expect(await preview.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1)).toBe(true);
   await timeline.getByRole("button", { name: "跳到开头" }).click();
+  await expect(preview).toBeFocused();
   expect(await preview.evaluate(el => el.scrollTop)).toBe(0);
   await expect(timeline.getByText("当前样本已更新")).toHaveCount(0);
 }

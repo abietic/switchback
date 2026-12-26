@@ -7,10 +7,12 @@ import { FrozenCsvBlock } from "./FrozenCsvBlock";
 // fence or HTML block in the model's text cannot consume the evidence.
 function reportParts(source: string) {
   const heading = "\n\n## Verification Appendix\n";
-  const notice = "\n\nNo files changed.";
-  let start = source.lastIndexOf(heading);
-  if (start < 0 || !/^(?:- [^\n]+\n)+$/.test(source.slice(start + heading.length))) return [source];
-  if (source.endsWith(notice, start)) start -= notice.length;
+  const start = source.lastIndexOf(heading);
+  if (start < 0) return [source];
+  // Frozen legacy commands can span lines inside backticks. Leave preceding
+  // text in its original context, including examples of "No files changed."
+  const list = source.slice(start + heading.length);
+  if (!/^(?:- (?:[^`\n]|`[^`]*`)+\n)+$/.test(list)) return [source];
   return [source.slice(0, start), source.slice(start)];
 }
 

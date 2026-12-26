@@ -336,6 +336,12 @@ function ToolPart({ part }: { part: DisplayPart }) {
   const output = stringValue(payload.output);
   const preview = useRef<HTMLPreElement>(null);
   const truncated = payload.output_truncated === true;
+  const jump = (edge: "start" | "end") => {
+    const element = preview.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    element.scrollTo(0, edge === "start" ? 0 : element.scrollHeight);
+  };
   return <article className="timeline-entry tool-entry">
     <span className="timeline-icon timeline-tool"><Terminal size={15} /></span>
     <details>
@@ -354,11 +360,12 @@ function ToolPart({ part }: { part: DisplayPart }) {
           <div className="tool-output-header">
             <small>{truncated ? "输出片段（已截断）" : "输出片段"}</small>
             {truncated ? <>
-              <button type="button" onClick={() => preview.current?.scrollTo(0, 0)}>跳到开头</button>
-              <button type="button" onClick={() => preview.current?.scrollTo(0, preview.current.scrollHeight)}>跳到末尾</button>
+              <button type="button" onClick={() => jump("start")}>跳到开头</button>
+              <button type="button" onClick={() => jump("end")}>跳到末尾</button>
             </> : null}
           </div>
-          <pre ref={preview}>{output}</pre>
+          <pre ref={preview} role={truncated ? "region" : undefined} tabIndex={truncated ? 0 : undefined}
+            aria-label={truncated ? `输出片段（已截断） ${ref}`.trim() : undefined}>{output}</pre>
         </> : null}
         {locations.length ? <ul>{locations.map((location, index) =>
           <li key={`${stringValue(location.path)}-${index}`}>{stringValue(location.path)}{location.line ? `:${location.line}` : ""}</li>)}</ul> : null}
