@@ -146,6 +146,8 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
 
         class Response:
             async def __aiter__(self):
+                # Capture the metadata the first chunk actually gets.
+                stream.chunks.append(stream._base_hidden_params.copy())
                 yield event
 
         event = self.delta
@@ -167,8 +169,9 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(shared, {"model_id": "test"})
                     if model == "openai/deepseek-v4-pro":
                         self.assertIs(stream._base_hidden_params, shared)
+                        self.assertEqual(stream.chunks, [shared])
                     else:
-                        self.assertEqual(stream._base_hidden_params, {**shared, "created_at": None})
+                        self.assertEqual(stream.chunks, [{**shared, "created_at": None}])
 
     def test_stream_logging_leaves_started_and_unrecognized_wrappers_alone(self):
         class ReadOnly:
