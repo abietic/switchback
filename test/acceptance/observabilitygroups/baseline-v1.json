@@ -516,6 +516,14 @@
       "sha256": "1d079fd53b2cfe95f92d7cf6972b9b7505d2ee868b0e175f96df2194185f39fb"
     },
     {
+      "id": "internal/localproduct/InspectRuntimeLoss/*exitedRuntimeProvisioner",
+      "sha256": "45cb650af1233075f572db14e57b95388138279120f70926c672a038ac7df46b"
+    },
+    {
+      "id": "internal/localproduct/InspectRuntimeLoss/duringLossInspection",
+      "sha256": "879fd19e14ea9c42dce7b5ec5c98bd8741fa52096559ef63502863d467cc960a"
+    },
+    {
       "id": "internal/localproduct/ListPendingTurnSettlementsForStartup/*startupSettlementCatalogStub",
       "sha256": "a831264d8544fb6f0f065f0ba3a0b68b09a5fd3f3003bf34f2d126ac0f84f435"
     },
@@ -529,7 +537,7 @@
     },
     {
       "id": "internal/localproduct/Provision/*exitedRuntimeProvisioner",
-      "sha256": "be7a4003525c073f1096f5636d25b1df2414b23a4584e5b3f37eeabe4e0dd3c2"
+      "sha256": "caa42fe0378f0c9b92db16fd678c2e1548fdc8e03fc34b0c3340db9b1ae244c3"
     },
     {
       "id": "internal/localproduct/Provision/*initialCleanupEngine",
@@ -570,6 +578,10 @@
     {
       "id": "internal/localproduct/ReleaseForRetry/*recordingWorkerControlDelivery",
       "sha256": "fe08b9cde81fa0fd6823ebcf1f6b404d0e424ea210434002abd4b19eeda39231"
+    },
+    {
+      "id": "internal/localproduct/TestAcceptedACPEOFSurvivesDisconnectAndDeadline",
+      "sha256": "7f1254cb171fdcac764065ea5114933ce24f03c76a6e419e1561562e525c8036"
     },
     {
       "id": "internal/localproduct/TestActiveTurnSupervisorsAllowsSameTurnAfterCompletedCleanup",
@@ -764,6 +776,34 @@
       "sha256": "1032e9d930b947d1ec27daa27af258f8e7da93b815c3c3ad192c12531b0fc845"
     },
     {
+      "id": "internal/localproduct/TestLiveRuntimeLossAllowsInitiatorCancellation",
+      "sha256": "623bfc5e9cc480b2c390a60b99b605742f7b7bc370f45fe3142c022b643797f1"
+    },
+    {
+      "id": "internal/localproduct/TestLiveRuntimeLossKeepsCleanupOwnerAfterRestart",
+      "sha256": "d6404173991aaf04127b84ce1db0d05332148e1f2b19172e9d148b53ac02d7c0"
+    },
+    {
+      "id": "internal/localproduct/TestLiveRuntimeLossNeedsPositiveEvidenceAndOwnership",
+      "sha256": "285eb0fe3c38c490bca8153256c9176b9f9335a033199a74ed3d81178d7995eb"
+    },
+    {
+      "id": "internal/localproduct/TestLiveRuntimeLossRefusesForeignEngine",
+      "sha256": "75b6e6c9a765169a3a43a429b10c6316ebb1e583defbb8d64aa05e6f7cd5aaea"
+    },
+    {
+      "id": "internal/localproduct/TestLiveRuntimeLossRetiresCommandsAndAllowsOnlyConfirmedClose",
+      "sha256": "222dabfaa7eae63d6241acf3105efe5903178b7f21f6b70b8116e715fc4e455d"
+    },
+    {
+      "id": "internal/localproduct/TestLiveRuntimeLossSettlesRunningTaskWithoutRecovery",
+      "sha256": "b21f41c7491ccbd64ad8888b62e86c04c3939d756fbdbee21a89dffbb9172acd"
+    },
+    {
+      "id": "internal/localproduct/TestLiveRuntimeLossYieldsToAcceptedTerminal",
+      "sha256": "725a564e7ec95d6b95bd720a629652bf4aad477fefac609dc0a667192398e193"
+    },
+    {
       "id": "internal/localproduct/TestLoadConfigAcceptsExactExecutionAndLangfuseInputs",
       "sha256": "276f662fefec11334aa9eaef6bc533f2d8a5ac6143c129e7964d7b329a8ab771"
     },
@@ -877,7 +917,7 @@
     },
     {
       "id": "internal/localproduct/TestPendingSettlementScannerIncludesBackendDeadlineTerminalWitness",
-      "sha256": "c92ca66654aebbfc5900649c34e8080eb7aeccacc8eb7ee4d7316faf71370f18"
+      "sha256": "61849b24d722cb0ca2428319834c2cd0b9b92035d1431d0e4b5689f35428732d"
     },
     {
       "id": "internal/localproduct/TestProcessWorkerControlEffectEventCarriesExplicitDisposition",
@@ -1053,7 +1093,7 @@
     },
     {
       "id": "internal/localproduct/TestRuntimeRunnerAllocatesIndependentTaskWhileExitedRuntimeHasNoTerminal",
-      "sha256": "01c31e1646769ca5888c8e56b9cc0c25b53cea884bdaa9e62f9607d31212da84"
+      "sha256": "de9263a3ad12cc9501d0d4df098688481ef00df5c85382accc58943c8dc6d0bc"
     },
     {
       "id": "internal/localproduct/TestRuntimeScannerRetainsAvailableConfigurationTokens",
@@ -1152,8 +1192,24 @@
       "sha256": "12449d830b729d250932c95629323e25bccf9e7e0b8f9f2a0e7e877ba63caf4d"
     },
     {
+      "id": "internal/localproduct/TestStartupFindsExitBeforeFreshHeartbeat",
+      "sha256": "a39202a960bf066491a0396180fa15389d71459329590d598f4777aa22fa6591"
+    },
+    {
       "id": "internal/localproduct/TestStartupPendingTerminalIsSettledBeforeFreshHeartbeatBarrier",
       "sha256": "246a29bcfa0817708761b9e25d1232c64c6ee8d7dce825ec76e184bc560d3b52"
+    },
+    {
+      "id": "internal/localproduct/TestStartupPinsVerifiedLegacyRuntimeBeforeLaterRemoval",
+      "sha256": "9f98a907efb2bac83125cfa3ddad8cc23abe7aee7013ebe686abbe934e73cf91"
+    },
+    {
+      "id": "internal/localproduct/TestStartupQuarantinesMissingUnpinnedRuntime",
+      "sha256": "3991c4ccc1de1202611bfb63f3c9ca3bc7a7fcfede7c74af6fd54c094fd1437b"
+    },
+    {
+      "id": "internal/localproduct/TestStartupQuarantinesWrongEngineBeforeCredentials",
+      "sha256": "9adee9ed0d6c8c7ef8bfecd992117baba4729d7e873b03b8a60cdf1dc0e9343b"
     },
     {
       "id": "internal/localproduct/TestStartupRecoverySignalStopsReconnectBeforeFreshHeartbeat",
@@ -1161,7 +1217,7 @@
     },
     {
       "id": "internal/localproduct/TestStartupRejectionReconcilesRuntimeMarkedUnhealthyByWatchdog",
-      "sha256": "3f65d554e224e901a3b15a7f51e2b558c9622b9593e6a5d1621a9e4d3ee312a7"
+      "sha256": "02163ab19f768a56390122b6f3d17578e730cb13fbbecdb20bf12e86b4b1ce34"
     },
     {
       "id": "internal/localproduct/TestStartupSafetyDrainOpensOverdueFirstHeartbeatRecoveryBeforeRestore",
@@ -1396,6 +1452,14 @@
       "sha256": "cfe5780ab424b11295a926e5aba28a37c13056dc194881daa0780d7ba0203e56"
     },
     {
+      "id": "internal/localproduct/cancelLostTask",
+      "sha256": "5a95b1e683d0ab1b089bb1d4898a020ee2c87929002af85255bb8228b82a9acb"
+    },
+    {
+      "id": "internal/localproduct/checkLiveLossTerminalRace",
+      "sha256": "6c8c06ecea583efc6fe3b7f94ed2d93e61eaa8e33cf723f0663bf296499c4da7"
+    },
+    {
       "id": "internal/localproduct/checkpoint/*basisResponseLossController",
       "sha256": "55949a17ae74f25bc82b7dffb73d5f2523ca26837681c034dda16bacebd8e3ca"
     },
@@ -1552,6 +1616,14 @@
       "sha256": "54435c194c7232ad37e2183dca9eb87632d870677a7783a8bc5130439d7eb378"
     },
     {
+      "id": "internal/localproduct/newLiveLossRunner",
+      "sha256": "e8c7d4f5dcee793bee5a232bb48672eab6737aa6f0989b5a1d4edb84fc5fd9cd"
+    },
+    {
+      "id": "internal/localproduct/newLiveLossRunnerAt",
+      "sha256": "255c2fbbef1ca17fadd614d9d40c0ccd481d24b35ca6ffc6e7e21743bba2508f"
+    },
+    {
       "id": "internal/localproduct/newResidentStartupRunner",
       "sha256": "866087f0d981f403423f6d0a30a4e8221507ee8de3a1f157011b5574ae28dd3e"
     },
@@ -1626,6 +1698,10 @@
     {
       "id": "internal/localproduct/restartPool/*supplementFixture",
       "sha256": "77d13a42e0ec90de14ce8481dad9947e4df1eff0412b3736f45089e98b53d40d"
+    },
+    {
+      "id": "internal/localproduct/resumeDeadlineClaimGraph",
+      "sha256": "f39a035508a806500ee2143cd242751f4d45e29bd84d7b66cb4a621bf66b2377"
     },
     {
       "id": "internal/localproduct/revisions/*supplementFixture",
@@ -1704,6 +1780,10 @@
       "sha256": "f08767f43f4fc51392b9b8f301eaaf2398c5ff17fa4c0d7ede8f555abb2f86e6"
     },
     {
+      "id": "internal/localproduct/startLossProof",
+      "sha256": "472c6eef541268cf0ccfe088da7832bf55f33e8114883eac92b85779d8a89a44"
+    },
+    {
       "id": "internal/localproduct/startupBarrierDeadlineSettlement",
       "sha256": "b3c557e3e1f7649d0b243a5ebe125c0e6a427a8e2d796835056a8944853edfa1"
     },
@@ -1753,7 +1833,7 @@
     },
     {
       "id": "internal/localproduct/testInitialCleanupFailure",
-      "sha256": "8a861167a05a749dd30a14979b66eb598108594c1941ca6bf80ed8bce60819ee"
+      "sha256": "67ecb91aef43858c355a22cccfac45422ee3b284957a60bf1a4bbb3d355dfb48"
     },
     {
       "id": "internal/localproduct/testTargetedDelivery",
@@ -2425,6 +2505,7 @@
         "internal/architecture/TestWorkerImageProvenanceMatchesBuildAndDependencyLocks",
         "internal/architecture/TestWorkerTurnSettlementMigrationOwnsDurablePhaseLeaseAndUpgradeBackfill",
         "internal/architecture/TestWorkerTurnSettlementSourceUnionMigrationOwnsRuntimeAndDeadlineSources",
+        "internal/localproduct/TestAcceptedACPEOFSurvivesDisconnectAndDeadline",
         "internal/localproduct/TestActiveTurnSupervisorsAllowsSameTurnAfterCompletedCleanup",
         "internal/localproduct/TestActiveTurnSupervisorsRejectsStartsAfterStopAndWait",
         "internal/localproduct/TestAgentErrorTerminalClassificationIsBusinessTerminalNotBackendFailure",
@@ -2473,6 +2554,13 @@
         "internal/localproduct/TestImmutableModelSupplementPostgresFailureRollsBack",
         "internal/localproduct/TestImmutableModelSupplementPublicationAssertionFaultSensitivity",
         "internal/localproduct/TestImmutableModelSupplementRecovery",
+        "internal/localproduct/TestLiveRuntimeLossAllowsInitiatorCancellation",
+        "internal/localproduct/TestLiveRuntimeLossKeepsCleanupOwnerAfterRestart",
+        "internal/localproduct/TestLiveRuntimeLossNeedsPositiveEvidenceAndOwnership",
+        "internal/localproduct/TestLiveRuntimeLossRefusesForeignEngine",
+        "internal/localproduct/TestLiveRuntimeLossRetiresCommandsAndAllowsOnlyConfirmedClose",
+        "internal/localproduct/TestLiveRuntimeLossSettlesRunningTaskWithoutRecovery",
+        "internal/localproduct/TestLiveRuntimeLossYieldsToAcceptedTerminal",
         "internal/localproduct/TestLoadConfigAcceptsExactExecutionAndLangfuseInputs",
         "internal/localproduct/TestLoadConfigCanDisableWorkerDisplayProjection",
         "internal/localproduct/TestLoadConfigDisablesPartialOptionalAssistantLangfuseInputs",
@@ -2570,7 +2658,11 @@
         "internal/localproduct/TestStartupDeadlineDrainClaimsDueAgentTurnBeforeRuntimeRestore",
         "internal/localproduct/TestStartupDeadlineDrainWaitsForForeignLeaseBeforeRuntimeRestore",
         "internal/localproduct/TestStartupDeadlineWorkerClaimsDeadlineThatExpiresDuringRuntimeRestore",
+        "internal/localproduct/TestStartupFindsExitBeforeFreshHeartbeat",
         "internal/localproduct/TestStartupPendingTerminalIsSettledBeforeFreshHeartbeatBarrier",
+        "internal/localproduct/TestStartupPinsVerifiedLegacyRuntimeBeforeLaterRemoval",
+        "internal/localproduct/TestStartupQuarantinesMissingUnpinnedRuntime",
+        "internal/localproduct/TestStartupQuarantinesWrongEngineBeforeCredentials",
         "internal/localproduct/TestStartupRecoverySignalStopsReconnectBeforeFreshHeartbeat",
         "internal/localproduct/TestStartupRejectionReconcilesRuntimeMarkedUnhealthyByWatchdog",
         "internal/localproduct/TestStartupSafetyDrainOpensOverdueFirstHeartbeatRecoveryBeforeRestore",

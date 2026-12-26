@@ -63,6 +63,7 @@ type startupRestoreDependencies struct {
 		context.Context,
 		controlgrpc.RuntimeIdentity,
 	) (<-chan workerapp.WorkerControlEvent, error)
+	observeExit    func(context.Context, startupRuntimeCandidate) bool
 	markSuspect    func(context.Context, startupRuntimeCandidate) error
 	fence          func(context.Context, string, uint64, string) error
 	fenceIfNotLive func(context.Context, string, uint64, string, time.Time) (bool, error)
@@ -178,19 +179,31 @@ func (runner *runtimeRunner) restoreStartupRuntimeCandidate(
 	*liveRuntime,
 	error,
 ) {
+	inspect := runner.provisioner.Inspect
+	if !runner.configuration.RuntimeRecoveryEnabled && candidate.ContainerID != "" {
+		r := candidate.Restore
+		owner, err := workerpostgres.RuntimeOwnerEngine(ctx, runner.pool, r.WorkerSessionID, r.RuntimeInstanceID)
+		if err != nil {
+			return candidate, startupRuntimeRestoreResult{}, nil, err
+		}
+		seen, err := runner.inspectStartupEngine(ctx, r.WorkerSessionID, r.RuntimeInstanceID, candidate.ContainerID, r.RuntimeGeneration, owner)
+		if errors.Is(err, errRuntimeEngineUnproven) {
+			return candidate, startupRuntimeRestoreResult{Deferred: true}, nil, nil
+		}
+		if err != nil {
+			return candidate, startupRuntimeRestoreResult{}, nil, err
+		}
+		inspect = func(context.Context, string) (workerapp.RuntimeInspection, error) { return seen, nil }
+	}
 	result, err := restoreStartupRuntime(
 		ctx,
 		candidate,
 		startupRestoreDependencies{
-			prepare: runner.environment.RestoreLiveRuntime,
-			inspect: func(ctx context.Context, id string) (workerapp.RuntimeInspection, error) {
-				if runner.configuration.RuntimeRecoveryEnabled || candidate.ContainerID == "" {
-					return runner.provisioner.Inspect(ctx, id)
-				}
-				return runner.provisioner.InspectRuntimeLoss(ctx, id, candidate.ContainerID)
-			},
+			prepare:        runner.environment.RestoreLiveRuntime,
+			inspect:        inspect,
 			waitEvents:     runner.hub.WaitEvents,
 			markSuspect:    runner.markStartupRuntimeSuspect,
+			observeExit:    runner.observeRestoringExit,
 			fence:          runner.hub.Fence,
 			fenceIfNotLive: runner.hub.FenceIfNotLive,
 			openFailure: func(
@@ -330,7 +343,7 @@ func (runner *runtimeRunner) restoreOneUnownedRuntimeWith(
 	}
 	for _, candidate := range candidates {
 		runtimeInstanceID := candidate.Restore.RuntimeInstanceID
-		if runner.runtimeOwnedOrAdopting(runtimeInstanceID) {
+		if runner.runtimeAdoptionBlocked(runtimeInstanceID) {
 			continue
 		}
 		pendingSettlement, err := dependencies.hasPendingSettlement(
@@ -374,12 +387,12 @@ func (runner *runtimeRunner) restoreOneUnownedRuntimeWith(
 	return false, nil
 }
 
-func (runner *runtimeRunner) runtimeOwnedOrAdopting(
+func (runner *runtimeRunner) runtimeAdoptionBlocked(
 	runtimeInstanceID string,
 ) bool {
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
-	if runner.runtimes[runtimeInstanceID] != nil {
+	if runner.runtimes[runtimeInstanceID] != nil || runner.unverifiedEngines[runtimeInstanceID] {
 		return true
 	}
 	_, adopting := runner.adoptingRuntimeIDs[runtimeInstanceID]
@@ -403,7 +416,7 @@ func (runner *runtimeRunner) beginRuntimeAdoption(
 	}
 	runner.mu.Lock()
 	defer runner.mu.Unlock()
-	if runner.runtimes[runtimeInstanceID] != nil {
+	if runner.runtimes[runtimeInstanceID] != nil || runner.unverifiedEngines[runtimeInstanceID] {
 		return false
 	}
 	if _, adopting := runner.adoptingRuntimeIDs[runtimeInstanceID]; adopting {
@@ -843,6 +856,8 @@ func (runner *runtimeRunner) awaitRestoredRuntimeActive(
 	}
 	timeout := time.NewTimer(remaining)
 	defer timeout.Stop()
+	exits := time.NewTicker(runtimeLossInterval)
+	defer exits.Stop()
 	for {
 		state, err := runner.readRestoredRuntimeState(ctx, candidate)
 		if err != nil {
@@ -878,6 +893,10 @@ func (runner *runtimeRunner) awaitRestoredRuntimeActive(
 		case <-ctx.Done():
 			return false, ctx.Err()
 		case <-ticker.C:
+		case <-exits.C:
+			if runner.observeRestoringExit(ctx, candidate) {
+				return false, nil
+			}
 		case <-timeout.C:
 			if settlementOwned {
 				return false, nil
@@ -1352,8 +1371,24 @@ func restoreStartupRuntime(
 
 	unhealthyAt := candidate.LivenessAnchor.UTC().Add(policy.UnhealthyAfter)
 	waitCtx, cancel := context.WithDeadline(ctx, unhealthyAt)
-	events, waitErr := dependencies.waitEvents(waitCtx, identity)
-	cancel()
+	defer cancel()
+	var events <-chan workerapp.WorkerControlEvent
+	var waitErr error
+	for {
+		if dependencies.observeExit == nil {
+			events, waitErr = dependencies.waitEvents(waitCtx, identity)
+			break
+		}
+		step, stop := context.WithTimeout(waitCtx, runtimeLossInterval)
+		events, waitErr = dependencies.waitEvents(step, identity)
+		stop()
+		if !errors.Is(waitErr, context.DeadlineExceeded) || waitCtx.Err() != nil {
+			break
+		}
+		if dependencies.observeExit(waitCtx, candidate) {
+			return startupRuntimeRestoreResult{Prepared: prepared}, nil
+		}
+	}
 	if waitErr == nil {
 		return startupRuntimeRestoreResult{
 			Prepared: prepared, Events: events, Reconnected: true,

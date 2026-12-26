@@ -106,6 +106,7 @@ type runtimeRunner struct {
 	mu                 sync.Mutex
 	runtimes           map[string]*liveRuntime
 	adoptingRuntimeIDs map[string]struct{}
+	unverifiedEngines  map[string]bool
 	turnSupervisors    activeTurnSupervisors
 }
 
@@ -2138,13 +2139,7 @@ WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
 		); err != nil {
 			return err
 		}
-		runner.mu.Lock()
-		owned := runner.runtimes[runtimeID] != nil
-		runner.mu.Unlock()
-		if owned {
-			continue
-		}
-		if pendingSettlement {
+		if runner.runtimeAdoptionBlocked(runtimeID) || pendingSettlement {
 			continue
 		}
 		if _, err := runner.reconcileUnownedRuntime(ctx, workerapp.ReconcileUnownedRuntimeCommand{
@@ -2156,6 +2151,9 @@ WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
 			IdempotencyKey: "backend-restart/" + runtimeID + "/" +
 				strconv.FormatUint(generation, 10),
 		}); err != nil {
+			if errors.Is(err, errRuntimeEngineUnproven) {
+				continue
+			}
 			return fmt.Errorf("reconcile unowned Runtime %s: %w", runtimeID, err)
 		}
 	}

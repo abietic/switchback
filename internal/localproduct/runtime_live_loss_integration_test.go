@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	artifactpostgres "github.com/abietic/switchback/internal/artifacttrace/adapter/postgres"
 	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 	platformpostgres "github.com/abietic/switchback/internal/platform/postgres"
 	taskpostgres "github.com/abietic/switchback/internal/taskorchestration/adapter/postgres"
@@ -28,6 +29,9 @@ func newLiveLossRunner(t *testing.T) (*runtimeRunner, *liveRuntime, *fake.Runtim
 func newLiveLossRunnerAt(t *testing.T, now time.Time, remaining time.Duration) (*runtimeRunner, *liveRuntime, *fake.RuntimeProvisioner, *fake.WorkerControl) {
 	t.Helper()
 	pool := postgrestest.Open(t)
+	if err := artifactpostgres.NewFragmentJobStore(pool).Activate(context.Background(), "langfuse.projection.v3"); err != nil {
+		t.Fatal(err)
+	}
 	seedBackendDeadlineClaimGraph(t, pool, now.Add(remaining))
 	if _, err := pool.Exec(context.Background(), `UPDATE runtime_instances SET docker_engine_id='engine-lost'`); err != nil {
 		t.Fatal(err)
@@ -228,10 +232,33 @@ func TestLiveRuntimeLossYieldsToAcceptedTerminal(t *testing.T) {
 }
 
 func TestAcceptedACPEOFSurvivesDisconnectAndDeadline(t *testing.T) {
-	for _, mode := range []string{"startup", "startup-disconnected", "disconnected", "update-before-eof", "startup-update", "startup-disconnected-update", "tampered-update", "past-deadline"} {
+	for _, mode := range []string{"startup", "startup-disconnected", "disconnected", "update-before-eof", "startup-update", "startup-disconnected-update", "startup-heartbeat", "startup-ack", "startup-model", "disconnected-model", "rollback-model", "tampered-update", "invalid-heartbeat", "unknown-update", "past-deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			checkLiveLossTerminalRace(t, "acp_eof", true, true, mode)
 		})
+	}
+}
+
+func startLossProof(t *testing.T, journal workerapp.RuntimeControlJournalService, authority workerapp.RuntimeControlAuthority, e contractsv1.RuntimeControlEnvelope) {
+	t.Helper()
+	ctx := context.Background()
+	e.Kind, e.MessageType, e.MessageID, e.IdempotencyKey, e.Sequence = "command", "agent_turn.start", "begin", "begin", 0
+	e.SentAt = time.Time{}
+	e.Payload = json.RawMessage(`{}`)
+	encoded, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := journal.ReserveCommand(ctx, workerapp.ReserveRuntimeControlCommandCommand{Authority: authority, MessageID: e.MessageID, IdempotencyKey: e.IdempotencyKey, Envelope: encoded})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := contractsv1.RuntimeControlActiveTurn{
+		WorkerRunID: e.WorkerRunID, AgentSessionID: e.AgentSessionID, AgentTurnID: e.AgentTurnID,
+		StartCommandSequence: start.Sequence, StartMessageID: start.MessageID, StartIdempotencyKey: start.IdempotencyKey, StartEnvelopeDigest: start.Fingerprint, Phase: contractsv1.RuntimeControlTurnEffectActive,
+	}
+	if _, err = journal.ReconcileEffect(ctx, workerapp.ReconcileRuntimeControlEffectCommand{Authority: authority, CommandSequence: start.Sequence, MessageID: start.MessageID, AgentTurnID: string(e.AgentTurnID), Phase: workerapp.RuntimeControlEffectActive, ActiveTurn: &proof}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -240,7 +267,7 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 	now := time.Now().UTC()
 	remaining := time.Hour
 	if mode == "past-deadline" {
-		now = now.Add(-3 * time.Second)
+		now = now.Add(-3 * time.Second).Truncate(time.Microsecond).Add(123 * time.Nanosecond)
 		remaining = time.Second
 	}
 	runner, live, engine, control := newLiveLossRunnerAt(t, now, remaining)
@@ -255,11 +282,38 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 		RuntimeGeneration: 1, ChannelEpoch: 7, AgentSessionID: "agent-session-deadline-claim", AgentTurnID: "turn-deadline-claim",
 		MessageType: "agent_turn.terminal", Payload: json.RawMessage(`{"update_kind":"error","update":{"code":"` + code + `"}}`), SentAt: runner.now(),
 	}
-	hasUpdate := mode == "update-before-eof" || mode == "startup-update" || mode == "startup-disconnected-update" || mode == "tampered-update"
-	if hasUpdate {
+	hasPredecessor := mode != "" && mode != "past-deadline" && mode != "startup" && mode != "startup-disconnected" && mode != "disconnected"
+	wantStatus := "agent_update_committed"
+	if hasPredecessor {
 		before := terminal
 		before.MessageID, before.IdempotencyKey, before.MessageType = "update-before", "update-before", "agent.update"
 		before.Payload = json.RawMessage(`{"update_kind":"agent_message_chunk","update":{"text":"partial"}}`)
+		switch mode {
+		case "startup-heartbeat", "invalid-heartbeat":
+			before.Kind, before.MessageType, before.AgentTurnID = "heartbeat", "runtime.heartbeat", "runtime-heartbeat"
+			before.Payload = json.RawMessage(`{"heartbeat_sequence":7}`)
+			if mode == "invalid-heartbeat" {
+				before.Payload = json.RawMessage(`{"heartbeat_sequence":0}`)
+			}
+			wantStatus = "adapter_replay_applied"
+		case "startup-ack", "startup-model", "disconnected-model", "rollback-model":
+			startLossProof(t, journal, authority, terminal)
+			before.AckSequence, terminal.AckSequence = 1, 1
+			if mode == "startup-ack" {
+				before.Kind, before.MessageType = "ack", "runtime.control.ack"
+				before.Payload = json.RawMessage(`{"through_sequence":1}`)
+				wantStatus = "adapter_replay_applied"
+			} else {
+				before.MessageType = "model.observation"
+				before.Payload, _ = json.Marshal(workerapp.ModelObservation{
+					ObservationID: "observation-eof", WorkerSessionID: string(before.WorkerSessionID), WorkerRunID: string(before.WorkerRunID), AgentTurnID: string(before.AgentTurnID), RuntimeID: string(before.RuntimeInstanceID), Generation: 1,
+					Model: "fixture-model", Route: "local", Input: json.RawMessage(`{}`), Output: json.RawMessage(`{"answer":"partial"}`), StartedAt: runner.now().Add(-time.Second), EndedAt: runner.now(), Status: "ok",
+				})
+				wantStatus = "model_observation_recorded"
+			}
+		case "unknown-update":
+			before.MessageType = "unknown"
+		}
 		wire, err := json.Marshal(before)
 		if err != nil {
 			t.Fatal(err)
@@ -270,6 +324,19 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 			t.Fatal(err)
 		}
 		terminal.Sequence = 2
+		if mode == "rollback-model" {
+			invalid := terminal
+			invalid.Kind, invalid.MessageType, invalid.MessageID, invalid.IdempotencyKey = "ack", "runtime.control.ack", "bad-ack", "bad-ack"
+			invalid.Payload = json.RawMessage(`{"through_sequence":5}`)
+			wire, err := json.Marshal(invalid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = journal.AcceptEvent(ctx, workerapp.AcceptRuntimeControlEventCommand{Authority: authority, Sequence: 2, MessageID: invalid.MessageID, IdempotencyKey: invalid.IdempotencyKey, Envelope: wire}); err != nil {
+				t.Fatal(err)
+			}
+			terminal.Sequence = 3
+		}
 	}
 	envelope, err := json.Marshal(terminal)
 	if err != nil {
@@ -298,26 +365,31 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 	if len(engine.InspectionIDs) != 0 {
 		t.Fatal("pending settlement did not exclude the Turn")
 	}
-	if mode == "disconnected" || mode == "startup-disconnected" || (hasUpdate && mode != "startup-update") {
+	if mode == "disconnected" || mode == "startup-disconnected" || (hasPredecessor && mode != "startup-update") {
 		if _, err = journal.Disconnect(ctx, authority); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if mode != "past-deadline" && mode != "" {
 		runner.environment, _, _, _ = newDeadlineCleanupTestEnvironment(t)
-		if _, err = runner.environment.storage.Materialize(live.identity.WorkerSessionID); err != nil {
+		storage, err := runner.environment.storage.Materialize(live.identity.WorkerSessionID)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if mode == "startup-model" || mode == "rollback-model" {
+			runner.configuration.LangfusePublicKey = "test-only-local-observation-scanner"
+			materializeCleanupRegistry(t, runner.environment, storage, live.identity)
 		}
 		if _, err = runner.pool.Exec(ctx, `UPDATE worker_runs SET start_snapshot=jsonb_build_object('working_copy_checkpoint_digest','sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')`); err != nil {
 			t.Fatal(err)
 		}
 	}
 	switch mode {
-	case "startup", "startup-disconnected", "startup-update", "startup-disconnected-update":
+	case "startup", "startup-disconnected", "startup-update", "startup-disconnected-update", "startup-heartbeat", "startup-ack", "startup-model":
 		if _, err = runner.prepareSettlementStartupBarrier(ctx); err != nil {
 			t.Fatal(err)
 		}
-	case "disconnected", "update-before-eof", "tampered-update":
+	case "disconnected", "update-before-eof", "tampered-update", "invalid-heartbeat", "unknown-update", "disconnected-model", "rollback-model":
 		if mode == "tampered-update" {
 			if _, err = runner.pool.Exec(ctx, `UPDATE runtime_control_messages SET envelope=jsonb_set(envelope::jsonb,'{payload,update,text}','"changed"') WHERE sequence=1`); err != nil {
 				t.Fatal(err)
@@ -336,25 +408,52 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 	}
 	if mode == "past-deadline" {
 		command := platformpostgres.ScheduledCommand{
-			ID: "deadline-command-claim", TenantID: "tenant-local", CommandType: workerpostgres.CommandAgentTurnDeadline, TargetType: "AgentTurn", TargetID: "turn-deadline-claim", ExpectedRevision: 1, Payload: []byte(`{}`), DueAt: now.Add(remaining), FencingToken: 1,
+			ID: "deadline-command-claim", TenantID: "tenant-local", CommandType: workerpostgres.CommandAgentTurnDeadline, TargetType: "AgentTurn", TargetID: "turn-deadline-claim", ExpectedRevision: 1, Payload: []byte(`{}`), FencingToken: 1,
+		}
+		// Use the persisted timestamp as the poller does. The Go seed can
+		// carry nanoseconds while PostgreSQL stores microseconds.
+		if err = runner.pool.QueryRow(ctx, `SELECT due_at FROM scheduled_commands WHERE scheduled_command_id=$1`, command.ID).Scan(&command.DueAt); err != nil {
+			t.Fatal(err)
 		}
 		if err = newBackendDeadlineClaimHandler(runner.pool, time.Now).HandleScheduledCommand(ctx, command); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if mode == "tampered-update" {
+	if mode == "tampered-update" || mode == "invalid-heartbeat" || mode == "unknown-update" || mode == "rollback-model" {
+		var candidates int
+		if err := runner.pool.QueryRow(ctx, `SELECT count(*) FROM observation_candidates`).Scan(&candidates); err != nil || candidates != 0 {
+			t.Fatalf("invalid batch left %d receipts: %v", candidates, err)
+		}
 		var applied int
 		if err := runner.pool.QueryRow(ctx, `SELECT event_applied_sequence FROM runtime_control_channels`).Scan(&applied); err != nil || applied != 0 || live.lost.Load() {
 			t.Fatalf("invalid predecessor advanced cursor %d: %v", applied, err)
 		}
 		return
 	}
-	if hasUpdate {
+	if hasPredecessor {
 		var applied bool
 		if err := runner.pool.QueryRow(ctx, `SELECT event_applied_sequence=2 AND
- (SELECT effect_status='applied' AND outcome->>'status'='agent_update_committed' FROM runtime_control_messages WHERE sequence=1)
- FROM runtime_control_channels`).Scan(&applied); err != nil || !applied {
+ (SELECT effect_status='applied' AND outcome->>'status'=$1 FROM runtime_control_messages WHERE direction='event' AND sequence=1)
+ FROM runtime_control_channels`, wantStatus).Scan(&applied); err != nil || !applied {
 			t.Fatalf("missing ordered predecessor: %v", err)
+		}
+		switch wantStatus {
+		case "model_observation_recorded":
+			var safe bool
+			if mode == "startup-model" {
+				if err := runner.pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(frame IS NOT NULL AND receipt IS NOT NULL) FROM observation_candidates WHERE kind='model'`).Scan(&safe); err != nil || !safe {
+					t.Fatalf("missing sealed model observation: %v", err)
+				}
+			} else if err := runner.pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and(error_code='scanner_unavailable' AND frame IS NULL AND receipt IS NULL) FROM observation_candidates`).Scan(&safe); err != nil || !safe {
+				t.Fatalf("missing safe observation gap: %v", err)
+			}
+		case "adapter_replay_applied":
+			if mode == "startup-heartbeat" {
+				var correct bool
+				if err := runner.pool.QueryRow(ctx, `SELECT heartbeat_sequence=7 AND last_control_sequence=1 AND last_received_at=(SELECT created_at FROM runtime_control_messages WHERE direction='event' AND sequence=1) FROM runtime_heartbeat_observations`).Scan(&correct); err != nil || !correct {
+					t.Fatalf("heartbeat timestamp: %v", err)
+				}
+			}
 		}
 	}
 	if mode != "" {
@@ -375,6 +474,118 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 	}
 	if live.lost.Load() != wantLost || (len(control.Fences) == 1) != wantLost {
 		t.Fatalf("after %s with container running=%t: lost=%v fences=%v", code, running, live.lost.Load(), control.Fences)
+	}
+}
+
+func TestStartupQuarantinesMissingUnpinnedRuntime(t *testing.T) {
+	ctx := context.Background()
+	runner, live, engine, control := newLiveLossRunner(t)
+	delete(runner.runtimes, live.identity.RuntimeInstanceID)
+	runner.reconciler = workerapp.UnownedRuntimeReconciler{Store: runner.loss.Store, Cleaner: engine, Control: control, IDs: randomIDs{}, Now: runner.now}
+	if _, err := runner.pool.Exec(ctx, `UPDATE runtime_instances SET docker_engine_id=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.rejectUnownedRuntimes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(control.Fences) != 0 || len(engine.CleanupRequests) != 0 || !runner.runtimeAdoptionBlocked(live.identity.RuntimeInstanceID) {
+		t.Fatal("unknown Engine authorized cleanup, or left a busy adoption loop")
+	}
+	var untouched bool
+	if err := runner.pool.QueryRow(ctx, `SELECT docker_engine_id IS NULL AND NOT cleanup_confirmed AND status='active' AND (SELECT status='running' AND revision=3 FROM tasks) FROM runtime_instances`).Scan(&untouched); err != nil || !untouched {
+		t.Fatalf("unproven absence mutated the task: %v", err)
+	}
+}
+
+func TestStartupPinsVerifiedLegacyRuntimeBeforeLaterRemoval(t *testing.T) {
+	runner, live, engine, control := newLiveLossRunner(t)
+	ctx := context.Background()
+	if _, err := runner.pool.Exec(ctx, `UPDATE runtime_instances SET docker_engine_id=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	id := live.identity
+	seen := workerapp.RuntimeInspection{Generation: 1, Exists: true, Running: true, EngineID: "engine-lost", ContainerID: live.containerID, ObservedAt: runner.now()}
+	engine.Inspection = seen
+	if _, err := runner.inspectStartupEngine(ctx, id.WorkerSessionID, id.RuntimeInstanceID, live.containerID, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	seen.EngineID = "foreign"
+	if err := workerpostgres.PinRestoredRuntimeEngine(ctx, runner.pool, id.WorkerSessionID, id.RuntimeInstanceID, seen); !errors.Is(err, platformpostgres.ErrRevisionConflict) {
+		t.Fatalf("ownership overwritten: %v", err)
+	}
+	if actual, err := workerpostgres.RuntimeOwnerEngine(ctx, runner.pool, id.WorkerSessionID, id.RuntimeInstanceID); err != nil || actual != "engine-lost" {
+		t.Fatalf("missing legacy receipt: %s %v", actual, err)
+	}
+	engine.Inspection = workerapp.RuntimeInspection{EngineID: "engine-lost", ObservedAt: runner.now()}
+	if err := runner.observeRunningRuntimeLoss(ctx); err != nil || !live.lost.Load() || len(control.Fences) != 1 {
+		t.Fatalf("same Engine removal not settled: %v", err)
+	}
+}
+
+func TestStartupFindsExitBeforeFreshHeartbeat(t *testing.T) {
+	for _, stage := range []string{"before-reconnect", "after-reconnect"} {
+		t.Run(stage, func(t *testing.T) {
+			runner, live, engine, control := newLiveLossRunner(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			candidate := startupRuntimeCandidate{Restore: liveRuntimeRestoreRequest{
+				WorkerSessionID: live.identity.WorkerSessionID, WorkerRunID: "run-deadline-claim", RuntimeInstanceID: live.identity.RuntimeInstanceID, RuntimeGeneration: 1, ControlChannelEpoch: 7,
+			}, ContainerID: live.containerID, SessionStatus: "running", RunStatus: "running", TurnStatus: "consumed", SessionRevision: 4, RunRevision: 2, TurnRevision: 2, TurnID: "turn-deadline-claim",
+				LivenessAnchor: runner.now(), RuntimeRevision: 5, RuntimeStatus: "active", ActiveTurn: &pendingTurn{}}
+			var active bool
+			var err error
+			if stage == "before-reconnect" {
+				hub := controlgrpc.NewHub()
+				credential := deadlineCleanupCredential(t, live.identity)
+				if err := hub.RegisterCredential(credential); err != nil {
+					t.Fatal(err)
+				}
+				result, restoreErr := restoreStartupRuntime(ctx, candidate, startupRestoreDependencies{
+					prepare: func(context.Context, liveRuntimeRestoreRequest) (preparedRuntime, error) {
+						return preparedRuntime{Credential: credential}, nil
+					},
+					inspect: func(context.Context, string) (workerapp.RuntimeInspection, error) {
+						return workerapp.RuntimeInspection{Exists: true, Running: true, ContainerID: live.containerID, Generation: 1}, nil
+					},
+					waitEvents: hub.WaitEvents, fence: hub.Fence, fenceIfNotLive: hub.FenceIfNotLive,
+					observeExit: runner.observeRestoringExit, now: runner.now,
+					openFailure: func(context.Context, workerpostgres.DetectedRuntimeFailure) (bool, error) {
+						t.Fatal("exit crossed into heartbeat timeout")
+						return false, nil
+					},
+				}, defaultStartupReconnectPolicy())
+				active, err = result.Reconnected, restoreErr
+			} else {
+				active, err = runner.awaitRestoredRuntimeActive(ctx, candidate)
+			}
+			if err != nil || active || len(engine.InspectionIDs) != 1 || len(control.Fences) != 1 {
+				t.Fatalf("awaiting fresh heartbeat: active=%t inspections=%d fences=%d err=%v", active, len(engine.InspectionIDs), len(control.Fences), err)
+			}
+			var waiting bool
+			if err := runner.pool.QueryRow(ctx, `SELECT status='waiting_user' AND waiting_reason->>'code'='runtime_lost' FROM tasks`).Scan(&waiting); err != nil || !waiting {
+				t.Fatalf("exit did not reach Task: %v", err)
+			}
+		})
+	}
+}
+
+func TestStartupQuarantinesWrongEngineBeforeCredentials(t *testing.T) {
+	runner, live, engine, control := newLiveLossRunner(t)
+	delete(runner.runtimes, live.identity.RuntimeInstanceID)
+	engine.Inspection.EngineID = "foreign"
+	ctx := context.Background()
+	c := startupRuntimeCandidate{ContainerID: live.containerID, Restore: liveRuntimeRestoreRequest{
+		WorkerSessionID: live.identity.WorkerSessionID, RuntimeInstanceID: live.identity.RuntimeInstanceID, RuntimeGeneration: 1, ControlChannelEpoch: 7,
+	}}
+	_, result, owner, err := runner.restoreStartupRuntimeCandidate(ctx, c)
+	if err != nil || owner != nil || !result.Deferred || result.Reconnected {
+		t.Fatalf("wrong Engine restore: %+v %v", result, err)
+	}
+	if err := runner.rejectUnownedRuntimes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(engine.InspectionIDs) != 1 || len(engine.CleanupRequests) != 0 || len(control.Fences) != 0 || runner.beginRuntimeAdoption(live.identity.RuntimeInstanceID) {
+		t.Fatal("unverified Runtime crossed startup boundary")
 	}
 }
 

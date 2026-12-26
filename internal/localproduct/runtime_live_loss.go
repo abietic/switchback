@@ -14,24 +14,49 @@ import (
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
+const runtimeLossInterval = 2 * time.Second
+
+var errRuntimeEngineUnproven = errors.New("cannot establish Runtime Engine ownership")
+
+// Only an exact labelled container can establish legacy ownership. Inspect
+// before restoring credentials. A missing unpinned Runtime must not disable
+// unrelated Sessions, trigger cleanup or consume the adoption loop.
+func (runner *runtimeRunner) inspectStartupEngine(ctx context.Context, sessionID, runtimeID, containerID string, generation uint64, owner string) (workerapp.RuntimeInspection, error) {
+	if runner.loss.Provisioner == nil {
+		return workerapp.RuntimeInspection{}, errors.New("missing startup Runtime inspector")
+	}
+	seen, err := runner.loss.Provisioner.InspectRuntimeLoss(ctx, runtimeID, containerID)
+	if err != nil {
+		return seen, err
+	}
+	if seen.EngineID == "" || (owner != "" && seen.EngineID != owner) || (owner == "" && !seen.Exists) ||
+		(seen.Exists && (seen.ContainerID != containerID || seen.Generation != generation)) {
+		runner.mu.Lock()
+		if runner.unverifiedEngines == nil {
+			runner.unverifiedEngines = make(map[string]bool)
+		}
+		runner.unverifiedEngines[runtimeID] = true
+		runner.mu.Unlock()
+		slog.Warn("defer Runtime until Backend restarts on verified Docker Engine", "runtime_instance_id", runtimeID)
+		return seen, errRuntimeEngineUnproven
+	}
+	if owner == "" {
+		err = workerpostgres.PinRestoredRuntimeEngine(ctx, runner.pool, sessionID, runtimeID, seen)
+	}
+	return seen, err
+}
+
 func (runner *runtimeRunner) reconcileUnownedRuntime(ctx context.Context, c workerapp.ReconcileUnownedRuntimeCommand) (workerapp.RuntimeLossResult, error) {
 	owner, err := workerpostgres.RuntimeOwnerEngine(ctx, runner.pool, c.WorkerSessionID, c.RuntimeInstanceID)
 	if err != nil {
 		return workerapp.RuntimeLossResult{}, err
 	}
 	if owner == "" && c.ExpectedContainerID != "" {
-		// A legacy deployment may only establish ownership from an
-		// existing, labelled container. Never treat a foreign 404 as loss.
-		resolver, ok := runner.reconciler.Cleaner.(workerapp.CloseEngine)
-		if !ok {
-			return workerapp.RuntimeLossResult{}, errors.New("cannot prove unowned Runtime Engine")
-		}
-		owner, err = resolver.ResolveCloseEngine(ctx, "", workerapp.RuntimeCleanupRequest{
-			RuntimeInstanceID: c.RuntimeInstanceID, ExpectedContainerID: c.ExpectedContainerID, Generation: c.RuntimeGeneration,
-		})
+		seen, err := runner.inspectStartupEngine(ctx, c.WorkerSessionID, c.RuntimeInstanceID, c.ExpectedContainerID, c.RuntimeGeneration, owner)
 		if err != nil {
 			return workerapp.RuntimeLossResult{}, err
 		}
+		owner = seen.EngineID
 	}
 	c.EngineID = owner
 	return runner.reconciler.Execute(ctx, c)
@@ -41,7 +66,7 @@ func (runner *runtimeRunner) reconcileUnownedRuntime(ctx context.Context, c work
 // durable outcome even when the Turn waiter has already stopped. Scan once per
 // Backend, not once per waiter, and never hold a pool connection over Docker IO.
 func (runner *runtimeRunner) watchRunningRuntimeLoss(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(runtimeLossInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -121,23 +146,40 @@ WHERE s.tenant_id=$1 AND s.user_id=ANY($2::text[])
 			}
 			continue
 		}
-		c.TenantID = runner.configuration.Profile.TenantID
-		c.IdempotencyKey = "live-loss/" + c.RuntimeInstanceID + "/" + strconv.FormatUint(c.RuntimeGeneration, 10)
-		result, err := runner.loss.Observe(ctx, c.ObserveRuntimeLossCommand)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// A heartbeat can advance a revision and a terminal event or
-			// deadline can win the Turn lock during inspection.
-			if !errors.Is(err, platformpostgres.ErrRevisionConflict) && !errors.Is(err, workerapp.ErrTurnOutcomeAuthorityClaimed) {
-				slog.Error("observe running Runtime loss", "runtime_instance_id", c.RuntimeInstanceID, "error", err)
-			}
-			continue
-		}
-		if result.Lost {
+		if runner.commitObservedExit(ctx, c.ObserveRuntimeLossCommand) {
 			live.lost.Store(true)
 		}
 	}
-	return nil
+	return ctx.Err()
+}
+
+func (runner *runtimeRunner) commitObservedExit(ctx context.Context, c workerapp.ObserveRuntimeLossCommand) bool {
+	c.TenantID = runner.configuration.Profile.TenantID
+	c.IdempotencyKey = "live-loss/" + c.RuntimeInstanceID + "/" + strconv.FormatUint(c.RuntimeGeneration, 10)
+	result, err := runner.loss.Observe(ctx, c)
+	// A heartbeat can advance a revision and a terminal event or deadline
+	// can win the Turn lock during inspection.
+	if err != nil && ctx.Err() == nil && !errors.Is(err, platformpostgres.ErrRevisionConflict) && !errors.Is(err, workerapp.ErrTurnOutcomeAuthorityClaimed) {
+		slog.Error("observe running Runtime loss", "runtime_instance_id", c.RuntimeInstanceID, "error", err)
+	}
+	return err == nil && result.Lost
+}
+
+// The regular sweep starts only after restore. Cover an exit between the
+// initial inspection and a fresh heartbeat without shortening reconnect time.
+func (runner *runtimeRunner) observeRestoringExit(ctx context.Context, c startupRuntimeCandidate) bool {
+	if runner.configuration.RuntimeRecoveryEnabled || !c.SettlementReconnectUntil.IsZero() ||
+		c.SessionStatus != "running" || c.RunStatus != "running" || (c.TurnStatus != "consumed" && c.TurnStatus != "delivered") || runner.loss.Provisioner == nil {
+		return false
+	}
+	state, err := runner.readRestoredRuntimeState(ctx, c)
+	if err != nil || state.SessionStatus != "running" {
+		return false
+	}
+	return runner.commitObservedExit(ctx, workerapp.ObserveRuntimeLossCommand{
+		WorkerSessionID: c.Restore.WorkerSessionID, WorkerRunID: c.Restore.WorkerRunID, AgentTurnID: c.TurnID,
+		RuntimeInstanceID: c.Restore.RuntimeInstanceID, RuntimeGeneration: c.Restore.RuntimeGeneration,
+		ExpectedChannelEpoch: c.Restore.ControlChannelEpoch, ExpectedContainerID: c.ContainerID, ExpectedRuntimeStatus: state.Status,
+		ExpectedSessionRevision: c.SessionRevision, ExpectedRunRevision: c.RunRevision, ExpectedTurnRevision: c.TurnRevision, ExpectedRuntimeRevision: state.Revision,
+	})
 }

@@ -23,12 +23,14 @@ M1 对明确的 Runtime 硬故障最多自动替换一次。恢复必须先证�
 
 ## 默认部署如何处理退出
 
-`SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0` 禁用自动替换。[Backend](../../internal/localproduct/runtime_live_loss.go) 仍每 2 秒检查正在执行的 Worker。这个间隔不含 Docker 调用、事务、清理和页面刷新时间。
+`SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0` 禁用自动替换。[Backend](../../internal/localproduct/runtime_live_loss.go) 仍每 2 秒检查正在执行的 Worker。等待重连和首次新心跳时也检查退出。这个间隔不含 Docker 调用、事务、清理和页面刷新时间。
 
 1. 从「运行诊断」取 Session、Run、代次。对照 [Engine 归属记录](../../migrations/000033_runtime_engine_identity.sql) 和容器 ID。改名后仍查原 ID。查询出错、Engine 不符或旧记录缺少归属且看不到容器时，保留现场并核对原 Engine。
 2. 容器退出、在所属 Engine 上确认消失，或当前 Turn 已接收并按序处理 `acp_eof`，才进入[退出处理](../../internal/workerruntime/adapter/postgres/runtime_loss.go)。Codex 子进程先退出时，[Worker 镜像](../../images/worker/codex-acp-lifecycle.cjs)让 Shim 也能收到 EOF。升级这条路径需更新 Backend 和 Worker 镜像。已接收的正常终态和截止时间处理仍有各自的归属。
 3. 核对 `RuntimeLost.v1`、原 Run 和 Turn 的 `failed`、Session 的 `lost` 及 Task 的 `waiting_user`。若发起人已先取消，Task 保持 `cancelled`。同一代次不重放 prompt 或工具。按[执行中断](../guides/troubleshooting.md#执行中断)处理原单。
 4. 在同代 Runtime 核对 `cleanup_confirmed`、`cleanup_diagnostic` 中的 Engine 与隔离结果。清理和关闭是两个动作。原任务解绑且清理已确认后，所有者可手动关闭，核对 `WorkerSessionClosed.v1` 和槽位释放。升级不会代替用户修改旧任务或释放无归属证明的预留。
+
+升级后若日志出现 `defer Runtime until Backend restarts on verified Docker Engine`，按日志中的 Runtime ID 查原部署。旧记录缺少 Engine 归属且找不到容器时，该任务可能仍显示 `running`。Backend 保留槽位，其他会话和报告仍可访问。核实原 Engine 和数据目录后再在原环境重启 Backend。只有容器 ID、管理标签和代次都匹配，才会补记归属。不要手填 Engine ID 或手动释放槽位。
 
 ## 所有权与状态机
 

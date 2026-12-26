@@ -23,6 +23,7 @@ type RuntimeControlJournal struct {
 	observation   ObservationCommitParticipant
 	lossEOF       *application.DurableTerminalEventHeader
 	lossEOFStatus string
+	lossCaptures  map[string]application.RuntimeObservationCapture
 }
 
 func NewRuntimeControlJournal(pool *pgxpool.Pool) *RuntimeControlJournal {

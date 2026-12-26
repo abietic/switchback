@@ -21,6 +21,29 @@ func NewRuntimeResidencyStore(pool *pgxpool.Pool) *RuntimeResidencyStore {
 	return &RuntimeResidencyStore{pool: pool}
 }
 
+// PinRestoredRuntimeEngine adds a missing activation receipt for an exact
+// container. It never replaces an existing Engine or advances Runtime state.
+func PinRestoredRuntimeEngine(ctx context.Context, pool *pgxpool.Pool, sessionID, runtimeID string, seen application.RuntimeInspection) error {
+	if !seen.Exists || seen.ContainerID == "" || seen.EngineID == "" || seen.Generation == 0 {
+		return platformpostgres.ErrRevisionConflict
+	}
+	tag, err := pool.Exec(ctx, `UPDATE runtime_instances i SET docker_engine_id=$5
+ FROM worker_sessions s
+ WHERE i.worker_session_id=$1 AND i.runtime_instance_id=$2 AND i.container_id=$3 AND i.generation=$4
+   AND s.worker_session_id=i.worker_session_id AND s.active_runtime_instance_id=i.runtime_instance_id AND s.runtime_generation=i.generation
+   AND i.status IN ('starting','active','suspect','unhealthy','draining')
+   AND (i.docker_engine_id IS NULL OR i.docker_engine_id=$5)
+   AND NOT EXISTS(SELECT 1 FROM first_report_capacity_reservations r JOIN session_dispatch_permits p USING(permit_id)
+     WHERE p.worker_session_id=i.worker_session_id AND r.engine_id<>$5)`, sessionID, runtimeID, seen.ContainerID, seen.Generation, seen.EngineID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return platformpostgres.ErrRevisionConflict
+	}
+	return nil
+}
+
 func (store *RuntimeResidencyStore) ActivateResidentRuntime(
 	ctx context.Context,
 	record application.ActivateResidentRuntimeRecord,

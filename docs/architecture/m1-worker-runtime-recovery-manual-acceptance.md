@@ -114,6 +114,8 @@ docker volume ls --filter "label=com.switchback.worker-session-id=${SESSION_ID:?
 | absolute expiry 抢占 | 把服务端时间推进至 Session absolute expiry | Session expired，Task 依 expiry contract 收敛，恢复资源被 fencing |
 | 旧代际晚到 | 用 generation 1/旧 ChannelEpoch 提交 event 或 Artifact publication | current aggregate/Display/Artifact 不变 |
 | 默认部署，自动替换关闭 | 在独立测试栈用模拟上游保持单个 Turn 执行，分别终止 Worker 容器、Codex 子进程和 ACP 进程 | 不重启 Backend。按[退出处理](m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)核对原任务、隔离和清理。没有新增恢复事件或第二次请求，已有事件继续处理 |
+| 重启与旧记录 | 在隔离库准备两条缺少 Engine 记录的任务。一条保留带原标签的容器，另一条已找不到容器。启动后在首个新心跳前移除刚重连的测试容器 | 已核实的一条补记 Engine，移除后转入 `waiting_user`。另一条保留状态和槽位。Backend 可用，已交付报告摘要不变 |
+| EOF 前积压 | 用[数据库回归](../../internal/localproduct/runtime_live_loss_integration_test.go)在已接收、未应用时断连，覆盖心跳、ACK、模型观测和普通更新 | 保留接收时间和观测回执。无法扫描时只记缺失原因。未知消息、非法 ACK 或内容被改动时整批回滚 |
 | 对照与竞争 | 保留健康容器，只改名。另测已接收正常终态时发生退出 | 改名不触发丢失，已有结果不被覆盖。按[集成测试](../../internal/localproduct/runtime_live_loss_integration_test.go)复核断连、截止时间与取消顺序 |
 
 ## 证据记录
