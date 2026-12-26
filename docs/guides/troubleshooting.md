@@ -20,7 +20,7 @@
 | Web 能打开，首页无数据 | 分别读 Web、Backend 的健康接口和首页 API | [检查服务](local-stack.md#启动默认栈)和迁移，再查[指标时效](../runbooks/local-observability.md#staleness-and-log-loss) |
 | 个人订阅无法继续 | 区分登录失效、用量窗口与执行进程故障 | 根据[账号状态与故障演练](../runbooks/codex-subscription.md#一条命令复验三种订阅故障)选处理方式。不要为试错断开现有连接 |
 | Worker 断线或显示 `waiting_user` | 先按 Task ID 找到对应 Session，核对时间和尝试次数 | [只有工作台时怎样查](#怎样判断恢复走到哪一步) |
-| 已验收但仍占用 Session 配额 | 核对 Session 状态、绑定、排队项及关闭回执 | [关闭空闲 Session](../operations/worker-session-close.md)。清理中断时沿用原请求 |
+| 已验收但仍占用 Session 配额 | 按同一 revision 查[关闭资格](../operations/worker-session-close.md#验收后为什么还有-task-和-run-id)，详情可能还显示上次任务 | [关闭空闲 Session](../operations/worker-session-close.md)。清理中断时沿用原请求 |
 | 本地 Trace 有记录，Langfuse 查不到 | 同一 Run、Turn 的来源、发布作业和导出状态 | 查[只读 SQL](../operations/durable-observability-projection.md#sql-diagnostics)。投影延迟本身不能证明模型没有执行 |
 
 ## PostgreSQL 启动失败

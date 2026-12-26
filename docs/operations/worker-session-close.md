@@ -1,12 +1,18 @@
 # 关闭本地 WorkerSession
 
-关闭仅适用于没有活动工作的 `idle` 或 `interactive` 会话。仍绑定 Task、有执行中的 Run、排队 Task 或有效 dispatch permit 时会返回冲突。手动交付还在等待验收时，先核对[交付版本](../guides/delivery.md)，不要为释放配额而代替发起人验收。
+通常在会话处于 `idle` 或 `interactive` 且没有活动工作时关闭。`lost` 会话还需确认[故障清理已完成](../guides/troubleshooting.md#执行中断)。仍绑定 Task、有执行中的 Run、排队 Task 或有效 dispatch permit 时会返回冲突。手动交付还在等待验收时，先核对[交付版本](../guides/delivery.md)，不要为释放配额而代替发起人验收。
 
 **关闭后不能重新打开该 Session。** 原链接可继续查看冻结的报告、产物和评审记录。
 
 ## 从工作台关闭
 
 在工作台打开 Worker 详情，展开「运行诊断」，选择「关闭会话」并确认。页面按当前 Session 和 revision 查询所有者的关闭资格。单用户部署使用配置中的身份，订阅部署使用 HTTPS 认证用户。两种模式共用关闭服务。网络中断或清理暂未完成时，「重试关闭」沿用原请求。同一浏览器标签页刷新后也可重试。成功后可从原链接继续阅读冻结报告和各自的 Argus 回执。
+
+### 验收后为什么还有 Task 和 Run ID
+
+[Worker 详情](../../internal/eventingprojection/adapter/postgres/materializer.go)会保留最近一次 Run，也可能从中回填 Task，供回看交付。即使 `bound_task_id` 和 `active_worker_run_id` 都有值，会话也可能已经空闲。
+
+以[关闭资格查询](../../internal/gateway/http/session_close.go)为准。用当前身份读取 `GET /api/v1/worker-sessions/<session-id>/close`。确认 `worker_session_id`、`session_revision` 与详情一致，且 `can_close` 为 `true`，再由所有者决定。版本不符时刷新，返回 `false` 时先核对[实际绑定和排队状态](../../internal/workerruntime/adapter/postgres/session_close.go)。提交时服务端会再次检查。
 
 ## 从部署侧关闭
 
@@ -26,3 +32,5 @@ switchback-backend close-worker-session \
 ## 确认回收
 
 事务会记录关闭回执、释放一个连续性槽位、取消 Session 过期定时器并投影关闭状态。有 Runtime 时，同一事务还会封存控制通道并登记清理作业。命令随后在所属引擎清理并核查容器和密钥卷。清理完成后记录最终 Session revision。输出中的 `closed_revision` 指关闭事务提交的 revision。引擎中断后可用原参数重跑，继续已有清理作业。返回成功表示该命令已确认资源释放。使用这一版本的 Worker Backend 消费其清理作业。
+
+[清理常驻容器](../../internal/workerruntime/adapter/docker/provisioner.go)时会强制移除它。看到容器退出码 `137`，先对齐同一代容器的关闭时间、Engine 事件和清理回执。若发生在 Run 完成和主动关闭之后，单独记录容器退出码。[测试命令的退出码](../guides/delivery.md#查某一版交付的测试结果)取自对应工具调用。

@@ -37,10 +37,44 @@ class DocsCheckTests(unittest.TestCase):
         self.assertIn("src/X.go", errors[0])
 
     def test_fences_do_not_create_links(self):
-        self.pages[INDEX] += "````md\n```\n[bad](missing.md)\n````\n`[x](bad)`"
+        self.pages[INDEX] += "````md\n```\n[bad](missing.md)\n```\n````\n`[x](bad)`"
         self.assertEqual(self.errors(), [])
         self.pages[INDEX] += "\n~~~sh"
         self.assertIn("unclosed", self.errors()[0])
+
+    def test_multiline_goal_checks_inner_examples_without_evaluating_markdown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "not-executed"
+            self.pages[INDEX] += (
+                "````markdown\n# Goal [example](missing.md)\n"
+                f'```sh\ntouch "{marker}"\n```\n'
+                "```text\nexit 'unfinished\n```\n````\n"
+            )
+            self.assertEqual(self.errors(), [])
+            self.assertFalse(marker.exists())
+        self.pages[INDEX] += "~~~~md\n```sh\nexit 'unfinished\n```\n```json\n[bad]\n```\n~~~~\n"
+        errors = self.errors()
+        self.assertEqual(len(errors), 2)
+        self.assertIn(f"{INDEX}:12: invalid shell example", errors[0])
+        self.assertIn(f"{INDEX}:15: invalid JSON", errors[1])
+
+    def test_goal_missing_the_end_of_its_shell_example(self):
+        self.pages[INDEX] += "````markdown\nGoal\n```sh\nexit 3\n````\n"
+        self.assertIn("unclosed code fence at line 4", "\n".join(self.errors()))
+
+    def test_goal_fences_are_relative_to_the_outer_indent(self):
+        for spaces in (4, 6, 7):
+            with self.subTest(spaces=spaces):
+                indent = " " * spaces
+                self.pages[INDEX] = (
+                    "# Map\n   ~~~~markdown\n Goal\n"
+                    f"{indent}```sh\nexit 'unfinished\n{indent}```\n   ~~~~\n"
+                )
+                errors = self.errors()
+                if spaces <= 6:
+                    self.assertIn(f"{INDEX}:4: invalid shell example", "\n".join(errors))
+                else:
+                    self.assertEqual(errors, [])
 
     def test_parse_shell_and_json_without_running_commands(self):
         with tempfile.TemporaryDirectory() as tmp:

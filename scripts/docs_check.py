@@ -33,14 +33,15 @@ def slug(title):
     return re.sub(r"[^\w -]", "", title).replace(" ", "-")
 
 
-def sections(text):
+def sections(text, *, first_line=1):
     """Read prose one line at a time and each fenced example as a whole."""
     fence = ""
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.splitlines(), first_line):
         marker = FENCE.match(line)
         if not fence:
             if marker:
                 fence, lang = marker.groups()
+                indent = marker.start(1)
                 start, body = n, []
             else:
                 yield n, line, None
@@ -48,9 +49,24 @@ def sections(text):
             yield start, "\n".join(body) + "\n", lang.strip()
             fence = ""
         else:
+            # Markdown removes up to the opening fence's indentation per line.
+            if indent:
+                spaces = len(line) - len(line.lstrip(" "))
+                line = line[min(spaces, indent):]
             body.append(line)
     if fence:
         raise ValueError(f"unclosed code fence at line {start}")
+
+
+def checked_sections(text):
+    for n, body, lang in sections(text):
+        yield n, body, lang
+        if lang in ("markdown", "md"):
+            # A copyable Goal may contain a command. Keep its headings and
+            # links out of the surrounding document.
+            for line, code, kind in sections(body, first_line=n + 1):
+                if kind in SHELLS or kind == "json":
+                    yield line, code, kind
 
 
 def example_error(lang, body):
@@ -141,7 +157,7 @@ def check(files, pages, makefile, history=False):
         h1 = 0
         columns = 0
         try:
-            for n, line, lang in sections(text):
+            for n, line, lang in checked_sections(text):
                 origin = f"{file}:{n}"
                 width = table_width(line) if lang is None else 0
                 if columns and width and width != columns:

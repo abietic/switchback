@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { HomeDashboardData } from "../src/api/homeContracts";
 import { demoHomeDashboard, homeSnapshot, installFrontierEventHarness, mockFrontier } from "./frontierMock";
 
-test("the Task form shows the full server revision on desktop and mobile", async ({ page }) => {
+test("the Task form preserves the server revision and a multiline Goal across viewport changes", async ({ page }) => {
   await installFrontierEventHarness(page);
   await mockFrontier(page);
   const revision = "git-" + "abcdef01".repeat(8);
@@ -17,17 +17,24 @@ test("the Task form shows the full server revision on desktop and mobile", async
   await page.goto("/tasks");
   await page.getByRole("button", { name: "Create task" }).click();
   const form = page.getByRole("form", { name: "Create task" });
+  const goal = '只读核验，逐项列出结果。\n\n```sh\n  rc=0\n  make test || rc=$?\n  exit "$rc"\n```';
+  const field = form.getByRole("textbox", { name: "Goal" });
+  await field.fill(goal);
   for (const width of [1440, 1080, 1024, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    await expect(field).toHaveValue(goal);
     await expect(form.getByText(revision, { exact: true })).toBeVisible();
     expect(await form.evaluate((el) => el.scrollWidth <= el.clientWidth &&
       el.getBoundingClientRect().right <= document.documentElement.clientWidth + 1)).toBe(true);
   }
   await form.getByLabel("Title").fill("Check the submitted revision");
-  await form.getByLabel("Goal").fill("Review the public source");
+  await expect(form.getByRole("combobox", { name: "Agent" })).toHaveValue("deepseek-codex-openai-v1");
   const request = page.waitForRequest((req) => req.method() === "POST" && new URL(req.url()).pathname === "/api/v1/tasks");
   await form.getByRole("button", { name: "Create", exact: true }).click();
-  expect((await request).postDataJSON()).toMatchObject({ workspace_revision_id: revision, target: { ref: revision } });
+  expect((await request).postDataJSON()).toMatchObject({
+    goal, workspace_revision_id: revision, target: { ref: revision },
+    agent_profile_id: "deepseek-codex-openai-v1", acceptance_mode: "manual",
+  });
   await expect(form.getByRole("status").getByText(taskId, { exact: true })).toBeVisible();
   expect(await form.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
