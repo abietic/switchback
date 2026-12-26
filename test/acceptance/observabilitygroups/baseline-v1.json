@@ -1077,7 +1077,7 @@
     },
     {
       "id": "internal/localproduct/TestRuntimeObservationSnapshotReplaysExactBytesWithoutLiveState",
-      "sha256": "6c5edaa7f5ae7b386bac9c61b9af7a0e4b2b38efcbc23316e62a69e8ef7d7a5c"
+      "sha256": "a2b14ed2477dc507bc4a0b4924a2ab732fdbb4a01e955ed800ae104ae3f9dc50"
     },
     {
       "id": "internal/localproduct/TestRuntimeObservationSourceConflictsAndStaleIdentityBecomeMarkers",
@@ -1098,6 +1098,10 @@
     {
       "id": "internal/localproduct/TestRuntimeScannerRetainsAvailableConfigurationTokens",
       "sha256": "65d023b422de16bc9fa912c78a9577fe2dde473ec9c1f820bf47b9e944e73038"
+    },
+    {
+      "id": "internal/localproduct/TestRuntimeSettlementCheckpointChecksFrozenReportFormat",
+      "sha256": "c1439e146b50fb50f851ec318d780fb3e945706b25b27adef1f695fc1568ff8f"
     },
     {
       "id": "internal/localproduct/TestRuntimeSettlementCheckpointPreservesBackendDeadlineSourceProof",
@@ -1441,7 +1445,7 @@
     },
     {
       "id": "internal/localproduct/awaitDatabaseTime/*supplementFixture",
-      "sha256": "5ad9f9ee91288da5e5b9398e723fd1864c53ec8f245f6acbee52d05c889abac4"
+      "sha256": "fbd73c4417667656bc6bbb0be196ffa4c41bc2993b61b732b00912d51bc0dff2"
     },
     {
       "id": "internal/localproduct/backendDeadlineCleanupSettlementForSourceRoutingTest",
@@ -2350,6 +2354,7 @@
         "internal/localproduct/TestRuntimeObservationSourceDeduplicatesAndCutsJournal",
         "internal/localproduct/TestRuntimeObservationSourceScansReportAndFinalMarker",
         "internal/localproduct/TestRuntimeScannerRetainsAvailableConfigurationTokens",
+        "internal/localproduct/TestRuntimeSettlementCheckpointChecksFrozenReportFormat",
         "internal/localproduct/TestRuntimeSettlementCheckpointPreservesBackendDeadlineSourceProof",
         "internal/localproduct/TestRuntimeSettlementPatchSnapshotIsDurableAndContentAddressed",
         "internal/localproduct/TestRuntimeSettlementRecoveryRestoresBackendDeadlineAuthority",
@@ -2639,6 +2644,7 @@
         "internal/localproduct/TestRuntimeObservationSourceScansReportAndFinalMarker",
         "internal/localproduct/TestRuntimeRunnerAllocatesIndependentTaskWhileExitedRuntimeHasNoTerminal",
         "internal/localproduct/TestRuntimeScannerRetainsAvailableConfigurationTokens",
+        "internal/localproduct/TestRuntimeSettlementCheckpointChecksFrozenReportFormat",
         "internal/localproduct/TestRuntimeSettlementCheckpointPreservesBackendDeadlineSourceProof",
         "internal/localproduct/TestRuntimeSettlementDomainPlanUsesPostTerminalGraphRevisions",
         "internal/localproduct/TestRuntimeSettlementPatchSnapshotIsDurableAndContentAddressed",
