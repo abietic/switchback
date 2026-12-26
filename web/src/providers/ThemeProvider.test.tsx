@@ -39,16 +39,31 @@ function ThemeResolutionProbe() {
 }
 
 describe("ThemeProvider", () => {
-  it("uses dark on a first visit without persisting a preference", () => {
+  it.each([
+    [true, "dark"],
+    [false, "light"],
+  ] as const)("follows the system on a first visit when dark is %s without persisting a preference", (systemDark, resolved) => {
+    installMediaQuery(systemDark);
     render(
       <ThemeProvider>
         <div />
       </ThemeProvider>,
     );
 
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
-    expect(document.documentElement.style.colorScheme).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe(resolved);
+    expect(document.documentElement.classList.contains("dark")).toBe(systemDark);
+    expect(document.documentElement.style.colorScheme).toBe(resolved);
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it("falls back to light on a first visit when matchMedia is unavailable", () => {
+    vi.stubGlobal("matchMedia", undefined);
+
+    render(<ThemeProvider><div /></ThemeProvider>);
+
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(document.documentElement.style.colorScheme).toBe("light");
     expect(window.localStorage.getItem(storageKey)).toBeNull();
   });
 
@@ -77,6 +92,9 @@ describe("ThemeProvider", () => {
       </ThemeProvider>,
     );
 
+    expect(screen.getByRole("radio", { name: "跟随系统主题" })).toBeChecked();
+    expect(window.localStorage.getItem(storageKey)).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "浅色主题" }));
     fireEvent.click(screen.getByRole("radio", { name: "跟随系统主题" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(window.localStorage.getItem(storageKey)).toBe("system");
@@ -123,7 +141,7 @@ describe("ThemeProvider", () => {
       </ThemeProvider>,
     );
 
-    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("light");
     expect(window.localStorage.getItem(storageKey)).toBe("sepia");
     expect(window.localStorage.getItem("switchback.task")).toBe("authoritative");
     expect(setItem).not.toHaveBeenCalled();
@@ -158,8 +176,8 @@ describe("ThemeProvider", () => {
         <div />
       </ThemeProvider>,
     );
-    expect(root.dataset.theme).toBe("dark");
-    expect(root.classList.contains("dark")).toBe(true);
+    expect(root.dataset.theme).toBe("light");
+    expect(root.classList.contains("dark")).toBe(false);
 
     unmount();
     expect(root.dataset.theme).toBe("embedded-host");

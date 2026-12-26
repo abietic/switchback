@@ -29,7 +29,7 @@ interface ThemeProviderProps {
 export function ThemeProvider({ children }: ThemeProviderProps) {
   const [preference, setPreferenceState] = useState<ThemePreference>(() => {
     const saved = window.localStorage.getItem(storageKey);
-    return saved === "dark" || saved === "light" || saved === "system" ? saved : "dark";
+    return saved === "dark" || saved === "light" || saved === "system" ? saved : "system";
   });
   const [systemDark, setSystemDark] = useState(systemPrefersDark);
   const resolvedTheme = resolveTheme(preference, systemDark);
