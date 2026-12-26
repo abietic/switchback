@@ -97,12 +97,34 @@ WHERE runtime_instance_id=$1`, record.Command.RuntimeInstanceID).Scan(&diagnosti
 				return err
 			}
 		}
+		live := record.Command.ExpectedChannelEpoch != 0
+		if live || record.UnownedCleanupConfirmed {
+			owner, err := RuntimeOwnerEngine(ctx, tx, row.WorkerSessionID, row.RuntimeInstanceID)
+			if err != nil {
+				return err
+			}
+			// Docker 404 is meaningful only on the owning Engine. A legacy
+			// live deployment must still see the exact labelled container.
+			if (owner != "" && record.Inspection.EngineID != owner) ||
+				(live && (record.Inspection.EngineID == "" || (owner == "" && !record.Inspection.Exists))) {
+				return fmt.Errorf("Runtime loss Engine ownership is unproven")
+			}
+		}
+		if live {
+			if err := fenceLiveRuntimeLoss(ctx, tx, record); err != nil {
+				return err
+			}
+			record.FenceStatus = "confirmed"
+		}
 		diagnostic := runtimeLossDiagnostic{
 			IdempotencyKey:     record.Command.IdempotencyKey,
 			FenceStatus:        record.FenceStatus,
 			Inspection:         record.Inspection,
 			ProvenTraceRefs:    append([]string(nil), record.Command.ProvenTraceRefs...),
 			ProvenArtifactRefs: append([]string(nil), record.Command.ProvenArtifactRefs...),
+		}
+		if live && record.Inspection.Running {
+			diagnostic.AgentFailure = "acp_eof"
 		}
 		diagnosticJSON, err := json.Marshal(diagnostic)
 		if err != nil {
@@ -117,10 +139,11 @@ WHERE worker_session_id=$1 AND status='active'`, record.Command.WorkerSessionID)
 		var runtimeRevision uint64
 		if err := tx.QueryRow(ctx, `
 UPDATE runtime_instances
-SET status='lost',loss_diagnostic=$2,revision=revision+1,ended_at=$3
+SET status='lost',loss_diagnostic=$2,revision=revision+1,ended_at=$3,
+    docker_engine_id=COALESCE(docker_engine_id,NULLIF($6,''))
 WHERE runtime_instance_id=$1 AND revision=$4 AND status=$5
 RETURNING revision`, record.Command.RuntimeInstanceID, diagnosticJSON, record.Now,
-			record.Command.ExpectedRuntimeRevision, expectedStatus).Scan(&runtimeRevision); err != nil {
+			record.Command.ExpectedRuntimeRevision, expectedStatus, record.Inspection.EngineID).Scan(&runtimeRevision); err != nil {
 			return fmt.Errorf("mark Runtime lost: %w", err)
 		}
 		turnRevision := row.TurnRevision
@@ -145,14 +168,33 @@ RETURNING revision`, record.Command.WorkerRunID, record.Now, row.RunRevision).Sc
 			}
 			row.RunStatus = domain.RunFailed
 		}
+		// A diagnostic-only loss retains the slot. Release only the exact
+		// failed Run after fencing, or a confirmed unowned cleanup.
+		var releaseRunID string
+		if live || record.UnownedCleanupConfirmed {
+			releaseRunID = record.Command.WorkerRunID
+		}
 		var sessionRevision uint64
 		if err := tx.QueryRow(ctx, `
 UPDATE worker_sessions
-SET status='lost',session_revision=session_revision+1,updated_at=$2
+SET status='lost',session_revision=session_revision+1,updated_at=$2,
+    active_worker_run_id=CASE WHEN active_worker_run_id=$4 THEN NULL ELSE active_worker_run_id END,
+    bound_task_id=CASE WHEN active_worker_run_id=$4 AND $5 THEN NULL ELSE bound_task_id END
 WHERE worker_session_id=$1 AND session_revision=$3
 RETURNING session_revision`, record.Command.WorkerSessionID, record.Now,
-			record.Command.ExpectedSessionRevision).Scan(&sessionRevision); err != nil {
+			record.Command.ExpectedSessionRevision, releaseRunID, taskStatus == "cancelled").Scan(&sessionRevision); err != nil {
 			return fmt.Errorf("fence lost WorkerSession: %w", err)
+		}
+		// A lost Session cannot consume a queued message. A dispatched
+		// interrupt has no proof of delivery and must never be retried.
+		if _, err := tx.Exec(ctx, `UPDATE worker_user_commands
+SET status='rejected',outcome=outcome || CASE status
+    WHEN 'dispatched' THEN '{"code":"runtime_lost","delivery":"unknown"}'::jsonb
+    ELSE '{"code":"runtime_lost"}'::jsonb END, updated_at=GREATEST(updated_at,$3)
+WHERE worker_session_id=$1 AND ((command_type='queue' AND status='accepted')
+ OR (agent_turn_id=$2 AND command_type='interrupt' AND status IN ('accepted','dispatched')))`,
+			record.Command.WorkerSessionID, record.Command.AgentTurnID, record.Now); err != nil {
+			return fmt.Errorf("retire commands after Runtime loss: %w", err)
 		}
 		if taskID != "" && taskStatus != "delivered" &&
 			taskStatus != "completed" && taskStatus != "failed" && taskStatus != "cancelled" {
@@ -199,7 +241,71 @@ WHERE target_type='AgentTurn' AND target_id=$1 AND status='pending'`,
 	return result, err
 }
 
+// The Docker inspection ran outside the transaction. Recheck the exact live
+// graph under the Turn outcome and resident locks before fencing its channel.
+// Startup/unowned reconciliation has a separate cleanup and fencing protocol.
+func fenceLiveRuntimeLoss(ctx context.Context, tx platformpostgres.Tx, record application.RuntimeLossRecord) error {
+	c := record.Command
+	var current bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS (
+ SELECT 1 FROM worker_sessions s
+ JOIN worker_runs r ON r.worker_run_id=s.active_worker_run_id AND r.worker_session_id=s.worker_session_id
+ JOIN agent_turns t ON t.worker_run_id=r.worker_run_id AND t.worker_session_id=s.worker_session_id
+ WHERE s.worker_session_id=$1 AND s.active_runtime_instance_id=$2 AND s.runtime_generation=$3
+   AND r.worker_run_id=$4 AND t.agent_turn_id=$5
+   AND s.status='running' AND r.status='running' AND t.status IN ('delivered','consumed')
+   AND (t.deadline_at>clock_timestamp() OR $6)
+   AND NOT EXISTS (SELECT 1 FROM runtime_recovery_incidents x
+     WHERE x.worker_session_id=s.worker_session_id AND x.phase NOT IN ('recovered','exhausted'))
+)`, c.WorkerSessionID, c.RuntimeInstanceID, c.RuntimeGeneration, c.WorkerRunID, c.AgentTurnID, c.CheckIgnoredTerminal).Scan(&current); err != nil {
+		return err
+	}
+	if !current {
+		return platformpostgres.ErrRevisionConflict
+	}
+	if record.Inspection.Running || c.CheckIgnoredTerminal {
+		// The shim can keep sending heartbeats after ACP has exited. Only
+		// the durably applied EOF on this Turn and channel releases the
+		// settlement claim and proves that this agent cannot continue.
+		var eof bool
+		if err := tx.QueryRow(ctx, `
+SELECT EXISTS (
+ SELECT 1 FROM worker_turn_settlements x
+ JOIN agent_turns t ON t.agent_turn_id=x.agent_turn_id AND x.accepted_at<t.deadline_at
+ JOIN runtime_control_messages m ON m.runtime_instance_id=x.runtime_instance_id
+   AND m.direction=x.terminal_event_direction AND m.sequence=x.terminal_event_sequence
+   AND m.message_id=x.terminal_message_id AND m.apply_outcome_digest=x.terminal_apply_outcome_digest
+ WHERE x.agent_turn_id=$1 AND x.worker_run_id=$2 AND x.worker_session_id=$3
+   AND x.runtime_instance_id=$4 AND x.runtime_generation=$5 AND x.channel_epoch=$6
+   AND x.source_kind='runtime_event' AND x.phase='completed' AND x.terminal_event_disposition='ignore'
+   AND m.effect_status='applied' AND m.outcome->>'status'='ignored_runtime_recovery_signal'
+   AND m.envelope->>'message_type'='agent_turn.terminal'
+   AND m.envelope->'payload'->>'update_kind'='error'
+   AND m.envelope->'payload'->'update'->>'code'='acp_eof'
+)`, c.AgentTurnID, c.WorkerRunID, c.WorkerSessionID, c.RuntimeInstanceID, c.RuntimeGeneration, c.ExpectedChannelEpoch).Scan(&eof); err != nil {
+			return err
+		}
+		if !eof {
+			return platformpostgres.ErrRevisionConflict
+		}
+	}
+	state, err := lockFenceRuntimeControlChannel(ctx, tx, runtimeControlIdentity{
+		workerSessionID: c.WorkerSessionID, runtimeID: c.RuntimeInstanceID,
+		generation: c.RuntimeGeneration, channelEpoch: c.ExpectedChannelEpoch,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fenceRuntimeControlChannelLocked(ctx, tx, state, application.FenceRuntimeControlChannelCommand{
+		WorkerSessionID: c.WorkerSessionID, RuntimeInstanceID: c.RuntimeInstanceID,
+		RuntimeGeneration: c.RuntimeGeneration, ChannelEpoch: c.ExpectedChannelEpoch,
+	}, record.Now)
+	return err
+}
+
 type runtimeLossDiagnostic struct {
+	AgentFailure       string                        `json:"agent_failure,omitempty"`
 	IdempotencyKey     string                        `json:"idempotency_key"`
 	FenceStatus        string                        `json:"fence_status"`
 	Inspection         application.RuntimeInspection `json:"inspection"`

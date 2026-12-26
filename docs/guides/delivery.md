@@ -31,7 +31,7 @@
 
 ### 查某一版交付的测试结果
 
-先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。附录会筛选调用，不能用行数统计工具次数。`completed` 只表示工具完成，附录不单列退出码。
+先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。`ACP search` 和 `ACP read` 表示协议只提供了搜索或读取操作，未给出命令行。只有结果带整数 `exit_code` 时，这两项才显示退出码。`completed` 只表示工具完成。附录会筛选调用，不能用行数统计工具次数，也不能从旧报告的空附录推断没读过源码。
 
 1. 在 Worker 详情的「会话轮次」选中目标轮次。窄屏先点「任务与轮次」，选完会回到「交付产物」。展开该版「产物溯源」，记下 Run 和 Turn。
 2. 在「对话与过程」展开「执行详情」。核对 Run 和 Turn 都一致，避免把另一次返工的结果算到这一版。

@@ -16,7 +16,7 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 报告很长或只有进度 | 报告与补丁[分别选版](../../../docs/guides/delivery.md#核对这一版)，核对各自摘要。按 Goal 检查正文，按[生成规则](../../../docs/agent-navigation.md#这条测试命令通过了吗)对照同一 Turn 的答复查遗漏或重复。只有文字片段、没有报告产物时记未交付 |
 | 工具显示 `completed` | 按[同一次调用](../../../docs/agent-navigation.md#这条测试命令通过了吗)核对命令、退出码和[原测试输出](../../../docs/guides/delivery.md#查某一版交付的测试结果)。改前、改后和独立复测分列，缺项记未知 |
 | 文件、快照或补丁存在 | 对齐 Task、交付 revision、Run、Artifact 与[可信摘要](../../../docs/runbooks/repository-coding.md#重放交付的补丁)。报告中的 diff 与正式下载分别判断。区分旧文件、本次重放与独立测试。验收后读回同一 Task 的 `completed` |
-| Worker 回到 `waiting_user` | 对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |
+| Worker 回到 `waiting_user` | 先查原因。`runtime_lost` 按[默认部署](../../../docs/architecture/m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)分别核对当前 Run 的失败、容器清理、原单处置和会话关闭。其他恢复提示对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |
 | Trace 有记录 | 按 Run、Turn 与观测 ID 分开核对本地写入、投影、远端读回及页面。可见文本等长也要[比对顺序](../../../docs/status/README.md#报告与模型观测一致吗)。合成事件、假上游与真实模型调用分别报告 |
 
 写出最后一个确定动作、首个失败点和仍可用部分。未执行写未测，做过但无回执写结果未知，镜像相同只证明版本一致。引用旧报告时区分[当时的记录](../../../docs/status/early-acceptance.md)和本轮实际读到的回执。只补查会改变判断的证据。

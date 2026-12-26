@@ -18,32 +18,9 @@ import (
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
-func TestPendingSettlementScannerIncludesBackendDeadlineTerminalWitness(
-	t *testing.T,
-) {
-	pool := postgrestest.Open(t)
+func resumeDeadlineClaimGraph(t *testing.T, journal workerapp.RuntimeControlJournalService, credential string) workerapp.RuntimeControlChannelState {
+	t.Helper()
 	ctx := context.Background()
-	deadlineAt := time.Date(2026, 7, 27, 2, 40, 0, 0, time.UTC)
-	command := seedBackendDeadlineClaimGraph(t, pool, deadlineAt)
-	repository := workerpostgres.NewTurnSettlementRepository(pool)
-	acceptedAt := deadlineAt.Add(time.Second)
-	journal := workerapp.RuntimeControlJournalService{
-		Store: workerpostgres.NewRuntimeControlJournal(pool),
-		Now:   func() time.Time { return acceptedAt },
-	}
-	const credential = "terminal-witness-runtime-control-secret"
-	if _, err := journal.Bind(
-		ctx,
-		workerapp.BindRuntimeControlChannelCommand{
-			WorkerSessionID:   "session-deadline-claim",
-			RuntimeInstanceID: "runtime-deadline-claim",
-			RuntimeGeneration: 1,
-			ChannelEpoch:      7,
-			Credential:        credential,
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
 	plan, err := journal.Claim(
 		ctx,
 		workerapp.ClaimRuntimeControlStreamCommand{
@@ -89,6 +66,36 @@ func TestPendingSettlementScannerIncludesBackendDeadlineTerminalWitness(
 	if err != nil {
 		t.Fatal(err)
 	}
+	return channel
+}
+
+func TestPendingSettlementScannerIncludesBackendDeadlineTerminalWitness(
+	t *testing.T,
+) {
+	pool := postgrestest.Open(t)
+	ctx := context.Background()
+	deadlineAt := time.Date(2026, 7, 27, 2, 40, 0, 0, time.UTC)
+	command := seedBackendDeadlineClaimGraph(t, pool, deadlineAt)
+	repository := workerpostgres.NewTurnSettlementRepository(pool)
+	acceptedAt := deadlineAt.Add(time.Second)
+	journal := workerapp.RuntimeControlJournalService{
+		Store: workerpostgres.NewRuntimeControlJournal(pool),
+		Now:   func() time.Time { return acceptedAt },
+	}
+	const credential = "terminal-witness-runtime-control-secret"
+	if _, err := journal.Bind(
+		ctx,
+		workerapp.BindRuntimeControlChannelCommand{
+			WorkerSessionID:   "session-deadline-claim",
+			RuntimeInstanceID: "runtime-deadline-claim",
+			RuntimeGeneration: 1,
+			ChannelEpoch:      7,
+			Credential:        credential,
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+	channel := resumeDeadlineClaimGraph(t, journal, credential)
 	if err := (backendDeadlineClaimHandler{
 		Pool: pool,
 		Source: workerapp.TurnSettlementSourceService{

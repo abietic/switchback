@@ -23,6 +23,27 @@ func NewRuntimeCleanupStore(pool *pgxpool.Pool) *RuntimeCleanupStore {
 	return &RuntimeCleanupStore{pool: pool}
 }
 
+// RuntimeOwnerEngine reconciles the activation receipt with any capacity
+// reservation. A legacy runtime may have only the latter, or neither.
+func RuntimeOwnerEngine(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, sessionID, runtimeID string) (string, error) {
+	var active, reserved string
+	if err := q.QueryRow(ctx, `SELECT COALESCE(i.docker_engine_id,''),COALESCE((
+ SELECT fr.engine_id FROM first_report_capacity_reservations fr JOIN session_dispatch_permits p USING(permit_id)
+ WHERE p.worker_session_id=i.worker_session_id),'')
+ FROM runtime_instances i WHERE i.worker_session_id=$1 AND i.runtime_instance_id=$2`, sessionID, runtimeID).Scan(&active, &reserved); err != nil {
+		return "", err
+	}
+	if active == "" {
+		return reserved, nil
+	}
+	if reserved != "" && reserved != active {
+		return "", fmt.Errorf("Runtime Engine and capacity reservation disagree")
+	}
+	return active, nil
+}
+
 func (store *RuntimeCleanupStore) BeginRuntimeCleanup(
 	ctx context.Context,
 	record application.BeginRuntimeCleanupRecord,
@@ -82,6 +103,20 @@ SELECT EXISTS (
 		(row.RuntimeStatus != "active" && row.RuntimeStatus != "lost" && row.RuntimeStatus != "starting") {
 		return lease, platformpostgres.ErrRevisionConflict
 	}
+	if row.SessionStatus == "lost" {
+		// Carry the original admission's Engine through cleanup and all
+		// retries. An absent container on a different Engine proves nothing.
+		pinned, err := RuntimeOwnerEngine(ctx, tx, row.WorkerSessionID, row.RuntimeInstanceID)
+		if err != nil {
+			return lease, err
+		}
+		if pinned != "" {
+			if record.Command.EngineID != "" && pinned != record.Command.EngineID {
+				return lease, platformpostgres.ErrRevisionConflict
+			}
+			record.Command.EngineID = pinned
+		}
+	}
 	diagnostic := cleanupDiagnostic{
 		Status: "pending", EngineID: record.Command.EngineID, IdempotencyKey: record.Command.IdempotencyKey,
 		ScheduledCommandID: record.ScheduledCommandID,
@@ -137,16 +172,21 @@ func (store *RuntimeCleanupStore) FinishRuntimeCleanup(
 		}
 		if row.TenantID != record.Lease.TenantID || row.RuntimeStatus != "draining" ||
 			row.RuntimeRevision != record.Lease.ExpectedRuntimeRevision ||
-			row.SessionRevision != record.Lease.ExpectedSessionRevision ||
 			row.RuntimeGeneration != record.Lease.RuntimeGeneration ||
 			row.ContainerID != record.Lease.ExpectedContainerID {
 			return platformpostgres.ErrRevisionConflict
 		}
 		var pending cleanupDiagnostic
 		if err := json.Unmarshal(row.CleanupDiagnostic, &pending); err != nil ||
-			pending.IdempotencyKey != record.Lease.IdempotencyKey ||
+			pending.IdempotencyKey != record.Lease.IdempotencyKey || pending.EngineID != record.Lease.EngineID ||
 			pending.ScheduledCommandID != record.Lease.ScheduledCommandID {
 			return platformpostgres.ErrRevisionConflict
+		}
+		if row.SessionRevision != record.Lease.ExpectedSessionRevision {
+			if err := revalidateCancelledLossCleanup(ctx, tx, row, record.Lease); err != nil {
+				return err
+			}
+			record.Lease.ExpectedSessionRevision = row.SessionRevision
 		}
 		if err := validateCleanupObservation(record.Lease, record.Observation); err != nil {
 			return err
@@ -193,6 +233,10 @@ WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`,
 				if err := releaseClosedSessionCapacity(ctx, tx, row.WorkerSessionID, record.Lease.ScheduledCommandID); err != nil {
 					return err
 				}
+			}
+			// A cancellation may already have been projected while cleanup
+			// was pending. Publish the new revision so Close becomes usable.
+			if row.SessionStatus == "lost" || (record.Lease.EngineID != "" && row.SessionStatus == "closed") {
 				if err := appendSessionCloseEvent(ctx, tx, row.TenantID, row.WorkerSessionID, record.Lease.IdempotencyKey, "WorkerSessionRuntimeReleased.v1", sessionRevision, record.Now); err != nil {
 					return err
 				}
@@ -227,6 +271,36 @@ WHERE scheduled_command_id=$1 AND status IN ('pending','leased')`, record.Lease.
 		return nil
 	})
 	return result, err
+}
+
+// An initiator may cancel a waiting Task while its lost Runtime is draining.
+// Only the single unbind after this exact loss may advance the cleanup lease.
+func revalidateCancelledLossCleanup(ctx context.Context, tx platformpostgres.Tx, row cleanupRuntimeRow, lease application.RuntimeCleanupLease) error {
+	if row.SessionStatus != "lost" || row.ActiveRuntimeInstanceID != lease.RuntimeInstanceID ||
+		row.SessionRevision != lease.ExpectedSessionRevision+1 {
+		return platformpostgres.ErrRevisionConflict
+	}
+	var cancelled bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS (
+ SELECT 1 FROM worker_sessions s
+ JOIN runtime_instances i ON i.runtime_instance_id=s.active_runtime_instance_id
+ JOIN tasks t ON t.worker_session_id=s.worker_session_id AND t.current_worker_run_id=i.worker_run_id
+ JOIN task_transitions loss ON loss.task_id=t.task_id AND loss.trigger='runtime_lost'
+   AND loss.idempotency_key=i.loss_diagnostic->>'idempotency_key'
+ JOIN task_transitions cancel ON cancel.task_id=t.task_id AND cancel.trigger='initiator_cancel'
+   AND cancel.expected_revision=loss.result_revision AND cancel.result_revision=t.revision
+ WHERE s.worker_session_id=$1 AND s.bound_task_id IS NULL AND s.active_worker_run_id IS NULL
+   AND t.status='cancelled' AND cancel.from_state='waiting_user'
+   AND loss.idempotency_key IN ('live-loss/' || i.runtime_instance_id || '/' || i.generation::text,
+       'backend-restart/' || i.runtime_instance_id || '/' || i.generation::text, 'startup-failed/' || i.runtime_instance_id)
+)`, row.WorkerSessionID).Scan(&cancelled); err != nil {
+		return err
+	}
+	if !cancelled {
+		return platformpostgres.ErrRevisionConflict
+	}
+	return nil
 }
 
 // Keep the Engine reservation until the exact close cleanup has confirmed that

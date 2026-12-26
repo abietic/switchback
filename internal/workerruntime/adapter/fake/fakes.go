@@ -42,6 +42,10 @@ func (fake *RuntimeProvisioner) Inspect(_ context.Context, id string) (applicati
 	return fake.Inspection, fake.Err
 }
 
+func (fake *RuntimeProvisioner) InspectRuntimeLoss(ctx context.Context, id, _ string) (application.RuntimeInspection, error) {
+	return fake.Inspect(ctx, id)
+}
+
 func (fake *RuntimeProvisioner) Cleanup(_ context.Context, request application.RuntimeCleanupRequest) (application.RuntimeCleanupObservation, error) {
 	fake.mu.Lock()
 	defer fake.mu.Unlock()

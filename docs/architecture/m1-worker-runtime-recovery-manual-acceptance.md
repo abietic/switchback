@@ -113,7 +113,8 @@ docker volume ls --filter "label=com.switchback.worker-session-id=${SESSION_ID:?
 | deadline 抢占 | 把服务端时间推进至原 AgentTurn deadline | Turn/Run `timed_out:agent_turn_deadline`，Session/Task waiting_user |
 | absolute expiry 抢占 | 把服务端时间推进至 Session absolute expiry | Session expired，Task 依 expiry contract 收敛，恢复资源被 fencing |
 | 旧代际晚到 | 用 generation 1/旧 ChannelEpoch 提交 event 或 Artifact publication | current aggregate/Display/Artifact 不变 |
-| feature gate 关闭 | `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0` 后注入新 hard signal | 不创建新 incident；已有 incident 继续收敛 |
+| 默认部署，自动替换关闭 | 在独立测试栈用模拟上游保持单个 Turn 执行，分别终止 Worker 容器、Codex 子进程和 ACP 进程 | 不重启 Backend。按[退出处理](m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)核对原任务、隔离和清理。没有新增恢复事件或第二次请求，已有事件继续处理 |
+| 对照与竞争 | 保留健康容器，只改名。另测已接收正常终态时发生退出 | 改名不触发丢失，已有结果不被覆盖。按[集成测试](../../internal/localproduct/runtime_live_loss_integration_test.go)复核断连、截止时间与取消顺序 |
 
 ## 证据记录
 

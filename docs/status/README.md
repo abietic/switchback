@@ -5,7 +5,7 @@
 | 场景 | 已观察到的结果 | 范围与证据 |
 | --- | --- | --- |
 | 报告与补丁能否复用 | 真实 Kimi Code 完整交付。正式补丁可重放，报告里手写的 diff 无法应用 | [12 月 26 日交付核对](#报告与模型观测一致吗)，隔离 Ubuntu ARM64 |
-| 工具执行完，报告未送达 | 真实 DeepSeek 在输出时中断。原版用模拟上游复现，修复版两种协议均完整交付 | [12 月 26 日流式报告对照](#工具完成后为什么没有报告)，隔离 Ubuntu ARM64 |
+| 工具执行完，报告未送达 | 真实 DeepSeek 在旧版中断。修复后另下一单，模型可见文本、ACP 和报告正文一致 | [12 月 26 日流式报告对照](#工具完成后为什么没有报告)，隔离 Ubuntu ARM64 |
 | Codex relay 冷恢复 | 已交付任务可恢复。活跃 Turn 中断后，修复版能恢复原 Session，仍需核对工具是否已写入 | [12 月 25 日修复前后](#为什么两次都是-waiting_user)，隔离 Lima、假上游 |
 | 固定仓库交付 | Switchback 与 YHC 均产出非空补丁，独立重放并验收 | [12 月 3 日固定响应](repository-coding-2026-12-03.md)，真实模型 0 次 |
 | 个人 Codex 订阅 | 先后两单均回读 `completed` | [真实订阅两单](repository-coding-2026-12-03.md#个人-codex-订阅的两单正式验收)，仓库提交与补丁分列 |
@@ -44,7 +44,28 @@
 
 修复版在原版上应用补丁，逐字节核对与 [PR #53](https://github.com/abietic/switchback/pull/53) 中 [`813a89b`](https://github.com/abietic/switchback/commit/813a89beaf0d16a5d14624e7a7889e9fb77563b8) 相对原版的 `git diff --binary` 一致。两版都用真实 Codex ACP，在测试镜像中仅把 LiteLLM 的上游地址指向隔离网络中的模拟服务。
 
-Codex 复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpclient/text_batch.go)的逻辑。[回归测试](../../internal/workerruntime/adapter/codexacp/adapter_test.go)同时检查工具顺序、正文和原始帧。原实单没有补发，模拟结果不能替代真实账号复测。遇到类似情况先[保留执行现场](../guides/troubleshooting.md#执行中断)。
+Codex 复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpclient/text_batch.go)的逻辑。[回归测试](../../internal/workerruntime/adapter/codexacp/adapter_test.go)同时检查工具顺序、正文和原始帧。遇到类似情况先[保留执行现场](../guides/troubleshooting.md#执行中断)。
+
+### 真实 DeepSeek 复测
+
+在全新 Ubuntu 24.04 ARM64 上克隆 [`7ba488d`](https://github.com/abietic/switchback/commit/7ba488d215aebb372b8cfbe6359af05eef646bc4)，用同版只读快照另建一单，核对[两个摘要参数](../guides/delivery.md#创建任务)。原失败任务没有补发。
+
+- 唯一 Run 和 Turn 在约 51 秒后完成。三次模型响应的可见文本依次为 101、0、1,882 字节。合并后与 597 个 ACP 文本块、1,983 字节正文分别逐字节一致。最终答复出现一次，两个拒绝示例均正确。报告标注的是校验条件行，实际报错在各自下一行。
+- 下载报告 2,082 字节，补丁 0 字节。验收后 Task 为 `completed`。关闭会话后在 390 和 1,440 像素宽度回读，报告与两条工具输出的摘要均未变。另一台 Linux 上重放 `nl -ba scripts/repository_workspace.py` 的 8,000 字节与读取输出完全一致。
+- 原报告附录未列出两次工具调用。ACP 给出了搜索和读取类型、状态及退出码，没有命令行。用[修复后的生成逻辑](../../internal/artifacttrace/domain/turn_evidence.go)离线重放同一份轨迹，正文不变，附录列出两次操作及退出码 0。重放没有调用模型或修改原交付。
+
+### Worker 退出后还会卡住吗
+
+同一台隔离 Linux 在默认设置 `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0` 下，用真实 Docker、Codex ACP 和本地模拟上游复现。每种故障用独立 Task，等模拟上游收到请求再注入。观测到清理完成后才重启测试 Backend。
+
+| 核对项 | `7ba488d` | 本次退出处理修复 |
+| --- | --- | --- |
+| 强制终止 Worker 容器 | 退出码 137，约 57 秒后 Task 和页面仍为 `running` | 约 1.8 秒后 Task 和页面均为 `waiting_user`，原因为 `runtime_lost`，同代容器已清理 |
+| 移除容器、终止 ACP 或仅终止 Codex 子进程 | 未测 | 各一单，约 0.9 至 2.2 秒确认等待和清理。原 Run 和 Turn 失败，无替换或重发 |
+| 容器改名和健康对照 | 未测 | 仅改名时继续执行，随后终止才判丢失。独立健康任务交付的 970 个字符与固定回答一致，只出现一次 |
+| 用户操作与重启 | 未测 | 390 像素宽度下取消并关闭，回读配额归零。整组 6 单结束后重启 Backend，Task、Run、Turn 仍各 6 条，健康任务的报告摘要未变 |
+
+这些时间是单次采样。处理新故障时按[执行中断](../guides/troubleshooting.md#执行中断)核对所属 Engine 和同代容器。模拟故障没有动用真实模型。
 
 ## 为什么两次都是 `waiting_user`
 

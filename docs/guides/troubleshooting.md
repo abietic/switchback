@@ -55,6 +55,12 @@ docker run --rm --pull=never --network none --read-only --cap-drop ALL -i \
 
 ## 执行中断
 
+看到「Worker 运行中断」时，先选当前轮次，核对工具输出、已写入的文件和外部操作。返工中断后，默认打开的可能是上一轮报告。对照 Run 和 Turn，别把旧报告当成本轮交付。
+
+- 任务显示 `waiting_user` 且原因为 `runtime_lost` 时，默认部署不会重发请求。需要保留现场就先不操作。确认放弃后，任务发起人可点「取消任务」并再次确认。取消不会撤销已发生的写入。
+- Task 变为 `cancelled` 且运行环境已清理后，会话所有者可从「运行诊断」选择「关闭会话」释放槽位。关闭后只读。按钮未出现时先刷新，仍不可用就保留任务和会话 ID，请维护者核对[清理回执](../architecture/m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)。
+- 若仍是 `running`，按下文核对容器。控制连接短暂断开、模型长时间没输出都不能证明 Worker 已退出。
+
 `Active` 来自[最近一次状态投影](../../internal/eventingprojection/adapter/postgres/materializer.go)。Worker 已经输出文字时，首次就绪的 3 分钟超时不再适用。维护者在原 Engine 上，把「运行诊断」中的 Session ID 和代次数字分别填入 `SESSION_ID` 和 `GENERATION`，按[容器标签](../../internal/workerruntime/adapter/docker/provisioner.go)查找。
 
 ```sh
@@ -79,7 +85,7 @@ docker inspect --type container --format '{{.State.Status}} {{.State.FinishedAt}
 
 1. 在「任务交付」选择「全部」，搜索完整的 Task ID。核对行内 ID，点 Worker 列箭头。找不到对应行或没有箭头时，保留 ID 和时间，先查[创建与分配](delivery.md#创建任务)。
 2. 选择当前轮次，展开「运行诊断」。上方的 `Run` 是状态。记下下方 `Session`、`Run` 的 ID，以及 `Profile` 和 `Generation`。`Run` 显示 `None` 时照实记录。
-3. 查看「对话与过程」中的 `Needs your input`，区分恢复失败、订阅和其他等待原因。窄屏切回「交付产物」查看恢复提示和「运行诊断」。
+3. 先看当前任务有无「Worker 运行中断」。其他等待原因查看「对话与过程」中的 `Needs your input`。窄屏切回「交付产物」查看恢复提示和「运行诊断」。
 4. 有恢复提示时，用 `Evidence` 时间对齐故障，记录阶段、`Attempt` 和原因。页面只反映这个 Session 的最新一次恢复，切到历史轮次也不会切换事件。
 
 | 工作台显示 | 能确定什么 | 下一步 |

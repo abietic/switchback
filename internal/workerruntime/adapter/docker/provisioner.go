@@ -122,6 +122,10 @@ func (p *Provisioner) Provision(ctx context.Context, request application.Runtime
 			return application.ProvisionedRuntime{}, err
 		}
 	}
+	engineID, err := p.cleanupEngineID(ctx)
+	if err != nil {
+		return application.ProvisionedRuntime{}, err
+	}
 	name := containerName(request.RuntimeInstanceID)
 	inspected, err := p.engine.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	if err == nil {
@@ -139,7 +143,7 @@ func (p *Provisioner) Provision(ctx context.Context, request application.Runtime
 		if err := p.ensureNativeHolder(ctx, request, inspected.Container.ID); err != nil {
 			return application.ProvisionedRuntime{}, err
 		}
-		return provisioned(request, inspected.Container.ID, parseCreated(inspected.Container.Created)), nil
+		return provisioned(request, engineID, inspected.Container.ID, parseCreated(inspected.Container.Created)), nil
 	}
 	if !cerrdefs.IsNotFound(err) {
 		return application.ProvisionedRuntime{}, dockerError("inspect runtime container", err)
@@ -190,14 +194,32 @@ func (p *Provisioner) Provision(ctx context.Context, request application.Runtime
 		return application.ProvisionedRuntime{}, errors.Join(err, holderErr, workerErr)
 	}
 	removeVolume = false
-	return provisioned(request, created.ID, time.Now().UTC()), nil
+	return provisioned(request, engineID, created.ID, time.Now().UTC()), nil
 }
 
 func (p *Provisioner) Inspect(ctx context.Context, runtimeInstanceID string) (application.RuntimeInspection, error) {
+	return p.inspectRuntime(ctx, runtimeInstanceID, "")
+}
+
+func (p *Provisioner) InspectRuntimeLoss(ctx context.Context, runtimeInstanceID, expectedContainerID string) (application.RuntimeInspection, error) {
+	if err := validateIdentity("expected container id", expectedContainerID); err != nil {
+		return application.RuntimeInspection{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	inspection, err := p.inspectRuntime(ctx, runtimeInstanceID, expectedContainerID)
+	if err != nil {
+		return inspection, err
+	}
+	inspection.EngineID, err = p.cleanupEngineID(ctx)
+	return inspection, err
+}
+
+func (p *Provisioner) inspectRuntime(ctx context.Context, runtimeInstanceID, expectedContainerID string) (application.RuntimeInspection, error) {
 	if err := validateIdentity("runtime instance id", runtimeInstanceID); err != nil {
 		return application.RuntimeInspection{}, err
 	}
-	inspected, err := p.engine.ContainerInspect(ctx, containerName(runtimeInstanceID), client.ContainerInspectOptions{})
+	inspected, err := p.lookupRuntimeContainer(ctx, runtimeInstanceID, expectedContainerID)
 	if cerrdefs.IsNotFound(err) {
 		return application.RuntimeInspection{ObservedAt: time.Now().UTC()}, nil
 	}
@@ -206,6 +228,10 @@ func (p *Provisioner) Inspect(ctx context.Context, runtimeInstanceID string) (ap
 	}
 	if inspected.Container.Config == nil || inspected.Container.Config.Labels[labelRuntimeInstanceID] != runtimeInstanceID || inspected.Container.State == nil {
 		return application.RuntimeInspection{}, fmt.Errorf("runtime container identity conflict")
+	}
+	if expectedContainerID != "" && (inspected.Container.ID != expectedContainerID ||
+		inspected.Container.Config.Labels[labelManaged] != managedWorkerRuntime) {
+		return application.RuntimeInspection{}, fmt.Errorf("runtime container ownership conflict")
 	}
 	generation, err := strconv.ParseUint(inspected.Container.Config.Labels[labelRuntimeGeneration], 10, 64)
 	if err != nil || generation == 0 {
@@ -293,15 +319,20 @@ func (p *Provisioner) Cleanup(
 	return observation, nil
 }
 
+func (p *Provisioner) lookupRuntimeContainer(ctx context.Context, runtimeID, expectedID string) (client.ContainerInspectResult, error) {
+	inspected, err := p.engine.ContainerInspect(ctx, containerName(runtimeID), client.ContainerInspectOptions{})
+	// A renamed container still owns its mounts. Check its durable ID before reporting absence.
+	if cerrdefs.IsNotFound(err) && expectedID != "" {
+		return p.engine.ContainerInspect(ctx, expectedID, client.ContainerInspectOptions{})
+	}
+	return inspected, err
+}
+
 func (p *Provisioner) inspectCleanupContainer(
 	ctx context.Context,
 	request application.RuntimeCleanupRequest,
 ) (string, bool, error) {
-	inspected, err := p.engine.ContainerInspect(ctx, containerName(request.RuntimeInstanceID), client.ContainerInspectOptions{})
-	// A renamed container still owns its mounts. Check its durable ID before reporting absence.
-	if cerrdefs.IsNotFound(err) && request.ExpectedContainerID != "" {
-		inspected, err = p.engine.ContainerInspect(ctx, request.ExpectedContainerID, client.ContainerInspectOptions{})
-	}
+	inspected, err := p.lookupRuntimeContainer(ctx, request.RuntimeInstanceID, request.ExpectedContainerID)
 	if cerrdefs.IsNotFound(err) {
 		return "", false, nil
 	}
@@ -635,11 +666,12 @@ func secretResourceLabels(request application.RuntimeProvisionRequest) map[strin
 	}
 }
 
-func provisioned(request application.RuntimeProvisionRequest, containerID string, startedAt time.Time) application.ProvisionedRuntime {
+func provisioned(request application.RuntimeProvisionRequest, engineID, containerID string, startedAt time.Time) application.ProvisionedRuntime {
 	if startedAt.IsZero() {
 		startedAt = time.Now().UTC()
 	}
 	return application.ProvisionedRuntime{
+		EngineID:          engineID,
 		RuntimeInstanceID: request.RuntimeInstanceID,
 		ContainerID:       containerID,
 		Generation:        request.Generation,

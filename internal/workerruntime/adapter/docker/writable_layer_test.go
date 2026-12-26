@@ -128,7 +128,7 @@ func TestFirstReportDoesNotStartExistingWorkerWithoutQuota(t *testing.T) {
 }
 
 func compatibleEngineInfo() system.Info {
-	return system.Info{OSType: "linux", Driver: "overlay2", DriverStatus: [][2]string{{"Backing Filesystem", "xfs"}}}
+	return system.Info{ID: "engine-test", OSType: "linux", Driver: "overlay2", DriverStatus: [][2]string{{"Backing Filesystem", "xfs"}}}
 }
 
 type quotaEngine struct {

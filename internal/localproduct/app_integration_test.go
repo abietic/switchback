@@ -485,6 +485,10 @@ func TestRuntimeRunnerAllocatesIndependentTaskWhileExitedRuntimeHasNoTerminal(
 		grpcAddress,
 	)
 	app.runtime.starts.Provisioner = fakeRuntime
+	app.runtime.loss.Provisioner = fakeRuntime
+	app.runtime.cleanup.Cleaner = &workerfake.RuntimeProvisioner{
+		CleanupResult: workerapp.RuntimeCleanupObservation{Confirmed: true, ObservedAt: time.Now().UTC()},
+	}
 	runResult := make(chan error, 1)
 	go func() { runResult <- app.runtime.Run(runnerCtx) }()
 	t.Cleanup(func() {
@@ -581,6 +585,18 @@ WHERE request.owner_id=$1`,
 			taskBState.WorkerSessionID,
 		)
 	}
+
+	// Losing the control connection alone did not fail A. Now the Engine
+	// confirms its exit while the other Session is still starting.
+	fakeRuntime.exitedID.Store(taskAActive.RuntimeInstanceID)
+	settled := waitRuntimeRunnerTaskState(t, pool, taskA, func(state runtimeRunnerTaskState) bool {
+		return state.TaskStatus == "waiting_user" && state.AgentTurnStatus == "failed"
+	})
+	if settled.WorkerSessionID != taskAActive.WorkerSessionID || settled.WorkerRunID != taskAActive.WorkerRunID ||
+		settled.AgentTurnID != taskAActive.AgentTurnID || settled.RuntimeInstanceID != taskAActive.RuntimeInstanceID ||
+		settled.RuntimeGeneration != taskAActive.RuntimeGeneration {
+		t.Fatalf("loss replaced original execution: %+v", settled)
+	}
 }
 
 func TestAssistantBackendRestartMakesUnknownModelEffectVisibleWithoutRetry(t *testing.T) {
@@ -676,6 +692,7 @@ FROM assistant_runs WHERE assistant_run_id=$1`,
 }
 
 type exitedRuntimeProvisioner struct {
+	exitedID           atomic.Value
 	ctx                context.Context
 	runner             *runtimeRunner
 	grpcAddress        string
@@ -710,10 +727,10 @@ func (provisioner *exitedRuntimeProvisioner) Provision(
 		go provisioner.runFirstRuntime(request)
 	})
 	return workerapp.ProvisionedRuntime{
-		RuntimeInstanceID: request.RuntimeInstanceID,
-		ContainerID:       "container-" + request.RuntimeInstanceID,
-		Generation:        request.Generation,
-		StartedAt:         time.Now().UTC(),
+		EngineID: "engine-integration", RuntimeInstanceID: request.RuntimeInstanceID,
+		ContainerID: "container-" + request.RuntimeInstanceID,
+		Generation:  request.Generation,
+		StartedAt:   time.Now().UTC(),
 	}, nil
 }
 
@@ -722,6 +739,13 @@ func (*exitedRuntimeProvisioner) Inspect(
 	_ string,
 ) (workerapp.RuntimeInspection, error) {
 	return workerapp.RuntimeInspection{}, nil
+}
+
+func (provisioner *exitedRuntimeProvisioner) InspectRuntimeLoss(_ context.Context, id, containerID string) (workerapp.RuntimeInspection, error) {
+	return workerapp.RuntimeInspection{
+		EngineID: "engine-integration", Exists: true, Running: provisioner.exitedID.Load() != id, ContainerID: containerID,
+		Generation: 1, ObservedAt: time.Now().UTC(),
+	}, nil
 }
 
 func (provisioner *exitedRuntimeProvisioner) runFirstRuntime(

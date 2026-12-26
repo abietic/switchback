@@ -129,12 +129,11 @@ func (runner *runtimeRunner) reconcileDurableTerminalSettlementByID(
 		return true, err
 	}
 	if needsDelivery {
-		event, err := (workerapp.DurableTerminalEventLoaderService{
-			Store: workerpostgres.NewDurableTerminalEventLoader(
-				runner.pool,
-				runner.now,
-			),
-		}).Load(ctx, current)
+		loader := workerpostgres.NewDurableTerminalEventLoader(runner.pool, runner.now)
+		if !runner.configuration.RuntimeRecoveryEnabled {
+			loader = loader.WithDisconnectedACPEOF()
+		}
+		event, err := (workerapp.DurableTerminalEventLoaderService{Store: loader}).Load(ctx, current)
 		if err != nil {
 			return true, err
 		}

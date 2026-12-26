@@ -13,6 +13,7 @@ import (
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/api/types/volume"
 	"github.com/moby/moby/client"
 
@@ -131,6 +132,31 @@ func TestProvisionCreatesOneFixedIsolatedWorkerContainer(t *testing.T) {
 	for _, environment := range create.Config.Env {
 		if strings.HasPrefix(environment, "DOCKER_HOST=") || environment == "SWITCHBACK_BOOTSTRAP_SECRET_REF=caller-secret" {
 			t.Fatalf("forbidden Worker environment: %q", environment)
+		}
+	}
+}
+
+type renamedWorkerEngine struct {
+	cleanupEngine
+	queries []string
+}
+
+func (e *renamedWorkerEngine) ContainerInspect(ctx context.Context, id string, opts client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	e.queries = append(e.queries, id)
+	if id != "container-runtime-1" {
+		return client.ContainerInspectResult{}, cerrdefs.ErrNotFound
+	}
+	return e.cleanupEngine.ContainerInspect(ctx, id, opts)
+}
+
+func TestInspectRuntimeLossRequiresBothNameAndIDAbsent(t *testing.T) {
+	for _, exists := range []bool{true, false} {
+		engine := &renamedWorkerEngine{cleanupEngine: cleanupEngine{containerExists: exists}}
+		provisioner := newProvisioner(t, engine, &recordingVerifier{})
+		result, err := provisioner.InspectRuntimeLoss(context.Background(), "runtime-1", "container-runtime-1")
+		if err != nil || result.EngineID != "engine-test" || result.Exists != exists || result.Running != exists ||
+			!slices.Equal(engine.queries, []string{"switchback-runtime-runtime-1", "container-runtime-1"}) {
+			t.Fatalf("exists=%t inspection=%+v error=%v queries=%v", exists, result, err, engine.queries)
 		}
 	}
 }
@@ -462,6 +488,10 @@ type recordingEngine struct {
 	volumeCreates []client.VolumeCreateOptions
 	inspect       client.ContainerInspectResult
 	inspectErr    error
+}
+
+func (*recordingEngine) Info(context.Context, client.InfoOptions) (client.SystemInfoResult, error) {
+	return client.SystemInfoResult{Info: system.Info{ID: "engine-test"}}, nil
 }
 
 type cleanupEngine struct {

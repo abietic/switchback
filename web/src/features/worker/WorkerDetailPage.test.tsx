@@ -31,6 +31,54 @@ function renderWorker(props: ComponentProps<typeof WorkerDetailPage>) {
 }
 
 describe("WorkerDetail", () => {
+  it("explains Worker loss and confirms exact cancellation before a retry with the same intent", async () => {
+    const onTaskCommand = vi.fn()
+      .mockRejectedValueOnce(new GatewayCommandError("network_error"))
+      .mockResolvedValueOnce({ command_id: "command-cancel", status: "accepted" });
+    renderWorker({
+      worker: worker({ status: "lost", task_status: "waiting_user", run_status: "failed", turn_status: "failed", artifacts: [] }),
+      availableActions: [{ action: "task.cancel", target_id: "task-switchback-counter", expected_revision: 8 }],
+      onTaskCommand, transient: [],
+    });
+    expect(screen.getByRole("alert", { name: "Worker 运行中断" })).toHaveTextContent("不会自动重试");
+    fireEvent.click(screen.getByRole("button", { name: "取消任务" }));
+    expect(onTaskCommand).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "确认取消任务" }));
+    expect(onTaskCommand).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: "task-switchback-counter", expectedTaskRevision: 8, action: "cancel",
+    }));
+    const retry = await screen.findByRole("button", { name: "Retry Task decision" });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    await waitFor(() => expect(onTaskCommand).toHaveBeenCalledTimes(2));
+    expect(onTaskCommand.mock.calls[1][0]).toEqual(onTaskCommand.mock.calls[0][0]);
+  });
+
+  it("keeps the previous report read-only and cancels only the interrupted rework Task", async () => {
+    const onTaskCommand = vi.fn().mockResolvedValue({ command_id: "cancel-rework", status: "accepted" });
+    renderWorker({
+      worker: worker({ status: "lost", task_status: "waiting_user", run_status: "failed", turn_status: "failed",
+        active_worker_run_id: "run-rework", active_agent_turn_id: "turn-rework" }),
+      availableActions: [{ action: "task.cancel", target_id: "task-switchback-counter", expected_revision: 8 }],
+      onTaskCommand, transient: [],
+    });
+    await screen.findByText("历史交付 · 只读");
+    expect(screen.queryByRole("button", {name:"Accept"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "取消任务" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认取消任务" }));
+    await waitFor(() => expect(onTaskCommand).toHaveBeenCalledWith(expect.objectContaining({
+      action: "cancel", taskId: "task-switchback-counter", expectedTaskRevision: 8,
+    })));
+  });
+
+  it("does not infer cancellation authority from a lost Session", () => {
+    renderWorker({
+      worker: worker({ status: "lost", task_status: "waiting_user", run_status: "failed", turn_status: "failed" }),
+      availableActions: [], transient: [],
+    });
+    expect(screen.queryByRole("button", { name: "取消任务" })).not.toBeInTheDocument();
+  });
+
   it("renders layered execution state and transient activity", () => {
     const live: TransientDisplayDelta = {
       schema_version: "frontier.transient_display_delta.v1",

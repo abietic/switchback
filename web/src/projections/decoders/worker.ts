@@ -257,6 +257,7 @@ function validateAction(
 ): void {
   const sessionAllowsInteraction = data.status !== "closed"
     && data.status !== "expired"
+    && data.status !== "lost"
     && data.status !== "recovering";
   const terminalRunTurn = data.run_status !== undefined
     && data.turn_status !== undefined
@@ -330,11 +331,15 @@ function validateAction(
       }
       return;
     }
-    case "task.accept":
+    case "task.cancel":
     case "task.rework":
+    case "task.accept":
       requireNoMetadata(action);
       if (
-        data.task_status !== "delivered"
+        (action.action === "task.cancel"
+          ? data.status !== "lost" || data.task_status !== "waiting_user" ||
+            data.run_status !== "failed" || data.turn_status !== "failed"
+          : data.task_status !== "delivered")
         || data.bound_task_id === undefined
         || data.task_revision === undefined
         || action.target_id !== data.bound_task_id

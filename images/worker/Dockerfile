@@ -19,6 +19,8 @@ RUN npm ci --omit=dev \
     && node --version | grep -F 'v24.17.0' \
     && test "$(node -p 'require("./node_modules/@agentclientprotocol/codex-acp/package.json").version')" = '1.1.2' \
     && test "$(node -p 'require("./node_modules/@openai/codex/package.json").version')" = '0.144.1'
+COPY images/worker/codex-acp-lifecycle.cjs images/worker/codex-acp-lifecycle.test.cjs ./
+RUN node --test codex-acp-lifecycle.test.cjs
 
 FROM ${PYTHON_IMAGE}
 RUN apt-get update \
@@ -34,6 +36,7 @@ COPY --from=go-build /usr/local/go /usr/local/go
 COPY --from=go-build /out/worker-shim /usr/local/bin/worker-shim
 COPY --from=node-deps /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-deps /opt/switchback/node_modules /opt/switchback/node_modules
+COPY --from=node-deps --chmod=0444 /opt/switchback/codex-acp-lifecycle.cjs /opt/switchback/codex-acp-lifecycle.cjs
 COPY --chmod=0644 images/worker/litellm/config.yaml images/worker/litellm/switchback_callback.py /opt/switchback/litellm/
 RUN mkdir -p /workspace /var/lib/switchback/agent-state /var/lib/switchback/trace-spool /run/switchback-secrets /run/switchback-runtime/app-server-logs /run/switchback-runtime/codex-sqlite \
     && chown -R switchback-agent:switchback-agent /workspace /var/lib/switchback/agent-state /var/lib/switchback/trace-spool /home/switchback-agent \

@@ -182,8 +182,13 @@ func (runner *runtimeRunner) restoreStartupRuntimeCandidate(
 		ctx,
 		candidate,
 		startupRestoreDependencies{
-			prepare:        runner.environment.RestoreLiveRuntime,
-			inspect:        runner.provisioner.Inspect,
+			prepare: runner.environment.RestoreLiveRuntime,
+			inspect: func(ctx context.Context, id string) (workerapp.RuntimeInspection, error) {
+				if runner.configuration.RuntimeRecoveryEnabled || candidate.ContainerID == "" {
+					return runner.provisioner.Inspect(ctx, id)
+				}
+				return runner.provisioner.InspectRuntimeLoss(ctx, id, candidate.ContainerID)
+			},
 			waitEvents:     runner.hub.WaitEvents,
 			markSuspect:    runner.markStartupRuntimeSuspect,
 			fence:          runner.hub.Fence,
@@ -1211,7 +1216,7 @@ WHERE runtime.runtime_instance_id=$1
 	if err != nil {
 		return fmt.Errorf("resolve startup Runtime rejection: %w", err)
 	}
-	_, err = runner.reconciler.Execute(ctx, workerapp.ReconcileUnownedRuntimeCommand{
+	_, err = runner.reconcileUnownedRuntime(ctx, workerapp.ReconcileUnownedRuntimeCommand{
 		TenantID: runner.configuration.Profile.TenantID, WorkerSessionID: sessionID,
 		WorkerRunID: runID, AgentTurnID: turnID, RuntimeInstanceID: runtimeID,
 		ExpectedContainerID: containerID, RuntimeGeneration: generation, RuntimeStatus: status,

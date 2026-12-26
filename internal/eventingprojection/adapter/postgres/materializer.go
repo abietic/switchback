@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -280,7 +281,10 @@ func (m Materializer) upgradeWorkerDetailContracts(
 	rows, err := m.Pool.Query(ctx, `
 SELECT view_id
 FROM view_projections
-WHERE tenant_id=$1 AND user_id=$2 AND view_type='worker_detail' AND data ? 'timeline'
+WHERE tenant_id=$1 AND user_id=$2 AND view_type='worker_detail'
+  AND (data ? 'timeline' OR (data->>'status'='lost' AND EXISTS (
+    SELECT 1 FROM jsonb_array_elements(available_actions) a
+    WHERE a->>'action' IN ('worker.follow_up','worker.queue','worker.interrupt','worker.approval','task.continue'))))
 ORDER BY view_id`, tenantID, m.UserID)
 	if err != nil {
 		return fmt.Errorf("query legacy WorkerDetail contracts: %w", err)
@@ -337,7 +341,19 @@ FOR UPDATE`, tenantID, m.UserID, sessionID).Scan(
 		if err := json.Unmarshal(data, &contract); err != nil {
 			return fmt.Errorf("decode WorkerDetail contract projection %q: %w", sessionID, err)
 		}
-		if _, legacy := contract["timeline"]; !legacy {
+		originalActions := len(actions)
+		if string(contract["status"]) == `"lost"` {
+			// Old read models can still carry impossible commands. Do not
+			// grant a replacement action from a persisted snapshot.
+			actions = slices.DeleteFunc(actions, func(a projectionapp.ActionRef) bool {
+				switch a.Action {
+				case "worker.follow_up", "worker.queue", "worker.interrupt", "worker.approval", "task.continue":
+					return true
+				}
+				return false
+			})
+		}
+		if _, legacy := contract["timeline"]; !legacy && len(actions) == originalActions {
 			return nil
 		}
 		delete(contract, "timeline")
@@ -357,7 +373,7 @@ FOR UPDATE`, tenantID, m.UserID, sessionID).Scan(
 			TraceID: sourceID, CorrelationID: "local-product-startup",
 			CausationID: "local-product-startup", IdempotencyKey: sourceID,
 			Visibility: "internal", OccurredAt: projectedAt,
-			Payload: json.RawMessage(`{"removed_field":"timeline","authoritative_history":"timeline_groups"}`),
+			Payload: json.RawMessage(`{"contract":"worker_detail","authoritative_history":"timeline_groups"}`),
 		}
 		update := m.update(
 			event, projectionapp.ViewWorkerDetail, sessionID, upgradedData, actions, refs,
@@ -1433,12 +1449,22 @@ WHERE worker_run_id=$1 ORDER BY created_at DESC,agent_turn_id DESC LIMIT 1`, run
 	}
 	var taskStatus string
 	var taskRevision uint64
+	var ownsLostTask bool
 	sessionBoundTaskID := boundTaskID
 	if sessionBoundTaskID == "" {
 		boundTaskID, _ = m.sessionTaskID(ctx, tenantID, sessionID)
 	}
 	if boundTaskID != "" {
-		_ = m.Pool.QueryRow(ctx, `SELECT status,revision FROM tasks WHERE task_id=$1 AND tenant_id=$2`, boundTaskID, tenantID).Scan(&taskStatus, &taskRevision)
+		err := m.Pool.QueryRow(ctx, `SELECT status,revision,
+       COALESCE(initiator_user_id=$3 AND worker_session_id=$4 AND current_worker_run_id=$5
+         AND waiting_reason->>'code'='runtime_lost'
+         AND EXISTS (SELECT 1 FROM worker_sessions s WHERE s.worker_session_id=$4 AND s.tenant_id=$2
+           AND s.user_id=$3 AND s.bound_task_id=$1 AND s.active_worker_run_id IS NULL AND s.status='lost'),false)
+FROM tasks WHERE task_id=$1 AND tenant_id=$2`, boundTaskID, tenantID, m.UserID, sessionID, runID).
+			Scan(&taskStatus, &taskRevision, &ownsLostTask)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, nil, nil, fmt.Errorf("read Worker Task state: %w", err)
+		}
 	}
 	var recovery any
 	var recoveryPhase, continuityStatus, outcomeReason string
@@ -1509,7 +1535,7 @@ LIMIT 1`, sessionID).Scan(
 	}
 
 	actions := make([]projectionapp.ActionRef, 0, 5)
-	if status != "closed" && status != "expired" && status != "recovering" &&
+	if status != "closed" && status != "expired" && status != "recovering" && status != "lost" &&
 		runID != "" && turnID != "" {
 		if terminalRun(runStatus) && terminalTurn(turnStatus) {
 			if sessionBoundTaskID == "" {
@@ -1546,13 +1572,19 @@ LIMIT 1`, sessionID).Scan(
 			)
 		}
 	}
+	if status == "lost" && sessionBoundTaskID != "" && ownsLostTask && taskStatus == "waiting_user" &&
+		runStatus == "failed" && runReason == "runtime_lost" && turnStatus == "failed" {
+		actions = append(actions, projectionapp.ActionRef{Action: "task.cancel", TargetID: sessionBoundTaskID, ExpectedRevision: taskRevision})
+	}
 	if sessionBoundTaskID != "" && taskStatus == "delivered" && taskRevision > 0 {
 		actions = append(actions,
 			projectionapp.ActionRef{Action: "task.accept", TargetID: sessionBoundTaskID, ExpectedRevision: taskRevision},
 			projectionapp.ActionRef{Action: "task.rework", TargetID: sessionBoundTaskID, ExpectedRevision: taskRevision},
 		)
 	}
-	actions = append(actions, approvalActions...)
+	if status != "lost" && status != "closed" && status != "expired" {
+		actions = append(actions, approvalActions...)
+	}
 	waiting := any(nil)
 	if status == "waiting_user" {
 		reason := "worker_waiting_user"

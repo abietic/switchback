@@ -158,7 +158,7 @@ func testInitialCleanupFailure(t *testing.T, mode string) {
 	if mode == "reject-startup" {
 		_, err := (workerapp.RuntimeResidencyService{Store: workerpostgres.NewRuntimeResidencyStore(pool), Now: func() time.Time { return now }}).Activate(ctx, workerapp.ActivateResidentRuntimeCommand{
 			TenantID: "tenant-local", WorkerSessionID: identity.WorkerSessionID, WorkerRunID: started.Ownership.WorkerRunID, AgentTurnID: started.Ownership.AgentTurnID,
-			RuntimeInstanceID: identity.RuntimeInstanceID, ContainerID: "container-initial", RuntimeGeneration: 1, ControlChannelEpoch: 1,
+			RuntimeInstanceID: identity.RuntimeInstanceID, EngineID: "test-engine", ContainerID: "container-initial", RuntimeGeneration: 1, ControlChannelEpoch: 1,
 			ExpectedSessionRevision: started.Ownership.SessionRevision, ExpectedRunRevision: 1, ExpectedTurnRevision: 1, ExpectedRuntimeRevision: 1,
 		})
 		if err != nil {

@@ -23,6 +23,53 @@ func TestStripKnownModelMetadataWarningKeepsCanonicalAgentReport(t *testing.T) {
 	}
 }
 
+func TestReportPreservesReadOnlyToolEvidenceWithoutInferringCommands(t *testing.T) {
+	var events []rawTraceEvent
+	add := func(update string) { events = append(events, reportUpdate(update)) }
+	add(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Checking. "}}`)
+	add(`{"sessionUpdate":"tool_call","toolCallId":"s","kind":"search","title":"private query","status":"in_progress"}`)
+	add(`{"sessionUpdate":"tool_call","toolCallId":"r","kind":"read","title":"Read test/private.txt","status":"in_progress"}`)
+	add(`{"sessionUpdate":"tool_call_update","toolCallId":"r","rawOutput":{"exit_code":0,"formatted_output":"private result"},"status":"completed"}`)
+	add(`{"sessionUpdate":"tool_call_update","toolCallId":"s","status":"completed","rawOutput":{"exit_code":0}}`)
+	add(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}}`)
+	got, err := buildReports(events, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Checking. Done.\n\nNo files changed.\n\n## Verification Appendix\n" +
+		"- ACP search (completed, exit code 0)\n- ACP read (completed, exit code 0)\n"
+	if text := string(got[0].Payload); text != want {
+		t.Fatalf("report = %q, want %q", text, want)
+	}
+}
+
+func TestReportShowsOnlyObservedToolOutcomes(t *testing.T) {
+	var events []rawTraceEvent
+	for _, update := range []string{
+		`{"sessionUpdate":"tool_call","toolCallId":"a","kind":"read","rawOutput":{"exit_code":2},"status":"failed"}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"b","kind":"search","status":"completed","rawOutput":{"exit_code":"unknown"}}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"c","kind":"read","rawOutput":null}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"d","kind":"search","rawInput":{"cmd":"grep needle file"},"status":"completed"}`,
+		`{"sessionUpdate":"tool_call","toolCallId":"e","kind":"other","title":"Not a check","status":"completed"}`,
+	} {
+		events = append(events, reportUpdate(update))
+	}
+	got, err := buildReports(events, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "## Verification Appendix\n- ACP read (failed, exit code 2)\n" +
+		"- ACP search (completed)\n- ACP read (status unknown)\n- `grep needle file` (completed)\n"
+	if text := string(got[0].Payload); text != want {
+		t.Fatalf("report = %q, want %q", text, want)
+	}
+}
+
+func reportUpdate(update string) rawTraceEvent {
+	return rawTraceEvent{Type: "acp.raw_frame", Direction: "agent_to_client",
+		Frame: `{"method":"session/update","params":{"update":` + update + `}}`}
+}
+
 func TestTraceIdentityCarriesNetworkEvidenceWithoutDestinationTelemetry(t *testing.T) {
 	profile, err := config.ProductionRuntimeNetworkProfiles().ResolveForDeployment(
 		config.SingleUserLocalProfileName,

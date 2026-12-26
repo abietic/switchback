@@ -50,10 +50,10 @@ func (store *RuntimeResidencyStore) ActivateResidentRuntime(
 		var runtimeRevision uint64
 		if err := tx.QueryRow(ctx, `
 UPDATE runtime_instances
-SET container_id=$2,status='active',revision=revision+1,started_at=$3
+SET container_id=$2,docker_engine_id=NULLIF($5,''),status='active',revision=revision+1,started_at=$3
 WHERE runtime_instance_id=$1 AND revision=$4 AND status='starting'
 RETURNING revision`, record.Command.RuntimeInstanceID, record.Command.ContainerID,
-			record.Now, record.Command.ExpectedRuntimeRevision).Scan(&runtimeRevision); err != nil {
+			record.Now, record.Command.ExpectedRuntimeRevision, record.Command.EngineID).Scan(&runtimeRevision); err != nil {
 			return fmt.Errorf("activate resident Runtime: %w", err)
 		}
 		var runRevision uint64

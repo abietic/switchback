@@ -445,6 +445,21 @@ describe("WorkerDetail production view contract", () => {
 });
 
 describe("WorkerDetail exact command authority", () => {
+  it("accepts cancellation only for the current interrupted task and forbids lost-session follow-up", () => {
+    const data = workerData({
+      status: "lost", status_tone: "danger", run_status: "failed", turn_status: "failed",
+      task_status: "waiting_user", task_status_label: "Waiting User", runtime_recovery: null,
+    });
+    const cancel = { action: "task.cancel", target_id: "task-1", expected_revision: 3 };
+    expect(() => decodeSnapshot(data, [cancel])).not.toThrow();
+    expectAuthorityViolation(() => decodeSnapshot(data, [{ ...cancel, expected_revision: 2 }]));
+    expectAuthorityViolation(() => decodeSnapshot(data, [{ ...cancel, target_id: "other" }]));
+    expectAuthorityViolation(() => decodeSnapshot(workerData(), [cancel]));
+    expectAuthorityViolation(() => decodeSnapshot(data, [
+      { action: "worker.follow_up", target_id: WORKER_SESSION_ID, expected_revision: 7 },
+    ]));
+  });
+
   it("admits standalone follow-up only for an observable terminal Run/Turn", () => {
     const data = workerData({
       task_status: null,

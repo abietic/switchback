@@ -19,8 +19,10 @@ import (
 )
 
 type RuntimeControlJournal struct {
-	pool        *pgxpool.Pool
-	observation ObservationCommitParticipant
+	pool          *pgxpool.Pool
+	observation   ObservationCommitParticipant
+	lossEOF       *application.DurableTerminalEventHeader
+	lossEOFStatus string
 }
 
 func NewRuntimeControlJournal(pool *pgxpool.Pool) *RuntimeControlJournal {
@@ -549,7 +551,21 @@ func (journal *RuntimeControlJournal) applyRuntimeControlEventTx(
 		return err
 	}
 	relaxedBackendDeadlineAuthority := false
-	state, err := lockRuntimeControlAuthority(ctx, tx, record.Command.Authority)
+	var state application.RuntimeControlChannelState
+	if journal.lossEOF != nil {
+		if terminalIdentity == nil {
+			return application.ErrRuntimeControlIdentityConflict
+		}
+		state, err = journal.lockLossEOF(ctx, tx, record)
+		if err == nil && state.EventAppliedSequence+1 < record.Command.Sequence {
+			err = journal.applyLossPredecessors(ctx, tx, &state, record)
+		}
+		if err != nil {
+			return err
+		}
+	} else {
+		state, err = lockRuntimeControlAuthority(ctx, tx, record.Command.Authority)
+	}
 	if err != nil {
 		if record.EffectDisposition !=
 			application.RuntimeControlEffectDispositionIgnore ||
@@ -582,6 +598,14 @@ func (journal *RuntimeControlJournal) applyRuntimeControlEventTx(
 		}
 		relaxedBackendDeadlineAuthority = true
 	}
+	return journal.applyLockedRuntimeControlEvent(ctx, tx, state, record, terminalIdentity, relaxedBackendDeadlineAuthority, result)
+}
+
+func (journal *RuntimeControlJournal) applyLockedRuntimeControlEvent(
+	ctx context.Context, tx platformpostgres.Tx, state application.RuntimeControlChannelState,
+	record application.ApplyRuntimeControlEventRecord, terminalIdentity *terminalApplyOutcomeIdentity,
+	relaxedBackendDeadlineAuthority bool, result *application.RuntimeControlEventAcceptance,
+) error {
 	message, err := readRuntimeControlMessage(
 		ctx, tx, state.RuntimeInstanceID, application.RuntimeControlDirectionEvent,
 		record.Command.Sequence,
@@ -635,6 +659,10 @@ func (journal *RuntimeControlJournal) applyRuntimeControlEventTx(
 	)
 	if err != nil {
 		return err
+	}
+	if h := journal.lossEOF; h != nil && terminalIdentity != nil && (!settlementPlan.Terminal ||
+		!durableTerminalHeaderMatchesSettlement(*h, settlementPlan.Settlement)) {
+		return application.ErrTurnSettlementConflict
 	}
 	if relaxedBackendDeadlineAuthority &&
 		settlementPlan.BackendDeadline == nil {

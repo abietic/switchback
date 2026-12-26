@@ -187,6 +187,26 @@ WHERE source_event_id LIKE 'local-worker-detail-contract-upgrade-v2/%'`,
 	if receipts != 1 {
 		t.Fatalf("WorkerDetail contract upgrade receipts=%d, want 1", receipts)
 	}
+	// A grouped snapshot written before the loss fix may still advertise a
+	// follow-up or approval. Revoke these without granting any new actions.
+	if _, err := pool.Exec(ctx, `UPDATE view_projections SET data=data || '{"status":"lost"}'::jsonb,
+ available_actions='[{"action":"worker.follow_up","target_id":"session-legacy-worker-detail","expected_revision":7},
+ {"action":"worker.approval","target_id":"approval-old","expected_revision":3}]'
+ WHERE view_type='worker_detail' AND view_id=$1`, legacyEvent.AggregateID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := materializer.Bootstrap(ctx, "tenant-local"); err != nil {
+			t.Fatal(err)
+		}
+		lost, err := views.ReadSnapshot(ctx, projectionapp.SnapshotQuery{
+			Viewer: viewer, ViewType: projectionapp.ViewWorkerDetail, ViewID: legacyEvent.AggregateID,
+		})
+		if err != nil || len(lost.AvailableActions) != 0 || lost.ViewCursor != after.ViewCursor+1 ||
+			!reflect.DeepEqual(lost.RelatedRefs, after.RelatedRefs) {
+			t.Fatalf("stale loss snapshot actions=%v cursor=%d err=%v", lost.AvailableActions, lost.ViewCursor, err)
+		}
+	}
 }
 
 func decodeWorkerDetailContract(t *testing.T, data json.RawMessage) map[string]json.RawMessage {

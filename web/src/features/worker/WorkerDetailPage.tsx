@@ -148,8 +148,11 @@ export function WorkerDetailPage({
   const [reworkArtifact, setReworkArtifact] = useState<ReworkArtifactTarget>();
   const reworkEditor = useRef<HTMLTextAreaElement>(null);
   const clearRequestedArtifact = useCallback(() => setRequestedArtifact(undefined), []);
+  // A failed rework has no new artifact. Selecting an earlier report keeps
+  // that report read-only without hiding the current Task's cancellation.
+  const cancelCurrent = canCancelLostTask(worker, availableActions);
   const hasReviewAction = availableActions.some((action) =>
-    (action.action === "task.accept" || action.action === "task.rework") &&
+    (action.action === "task.accept" || action.action === "task.rework" || action.action === "task.cancel") &&
     action.target_id === worker.bound_task_id &&
     action.expected_revision === worker.task_revision,
   );
@@ -233,7 +236,7 @@ export function WorkerDetailPage({
                 <ExecutionStatus worker={worker} />
                 <dl className="metadata-list"><div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div><div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div><div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div><div><dt>Runtime</dt><dd>{worker.runtime_health} · Generation {worker.runtime_generation}</dd></div></dl>
                 {diagnosticsOpen && <SessionCloseControl key={worker.worker_session_id} session={worker.worker_session_id}
-                  revision={worker.session_revision} status={worker.status} enabled={mutationsEnabled && !historical} refresh={onStale} />}
+                  revision={worker.session_revision} status={worker.status} enabled={mutationsEnabled && (!historical || worker.status === "lost")} refresh={onStale} />}
                 {diagnosticsOpen ? <WorkerDiagnostics sessionId={worker.worker_session_id}
                   runId={round?.worker_run_id ?? worker.active_worker_run_id}
                   turnId={round?.agent_turn_id ?? (worker.active_worker_run_id ? worker.active_agent_turn_id : undefined)} /> : null}
@@ -266,14 +269,14 @@ export function WorkerDetailPage({
           ? <div className="studio-readonly" role="status">
             {historical ? "历史交付 · 只读" : worker.task_status === "completed" ? "交付已验收 · 归档只读" : "当前交付 · 只读"}
           </div> : null}
-        {hasReviewAction ? <section className="studio-decision" hidden={historical} aria-label="Delivery review">
-          <span className="studio-revision">Task revision {worker.task_revision}</span>
+        {hasReviewAction ? <section className="studio-decision" hidden={historical && !cancelCurrent} aria-label={cancelCurrent ? "当前任务" : "Delivery review"}>
+          <span className="studio-revision">{cancelCurrent ? "当前任务版本" : "Task revision"} {worker.task_revision}</span>
           <ReviewActions
             key={`review-actions-${worker.worker_session_id}-${worker.bound_task_id ?? "none"}-${commandAuthority.taskDecisionAuthorityKey}`}
             worker={worker}
             availableActions={availableActions}
-            mutationBlocked={(action) => historical || commandAuthority.taskDecisionMutationBlocked(action)}
-            retryBlocked={(attempt) => historical || commandAuthority.taskDecisionRetryBlocked(attempt)}
+            mutationBlocked={(action) => (historical && action !== "cancel") || commandAuthority.taskDecisionMutationBlocked(action)}
+            retryBlocked={(attempt) => (historical && attempt.request.action !== "cancel") || commandAuthority.taskDecisionRetryBlocked(attempt)}
             reworkArtifact={targetedArtifact}
             issue={targetedArtifact ? reworkArtifact?.issue : undefined}
             reworkEditor={reworkEditor}
@@ -412,9 +415,11 @@ function ReviewActions({
   const [submitting, setSubmitting] = useState(false);
   const [attempt, setAttempt] = useState<UnknownTaskDeliveryAttempt>();
   const [deliveryUnknown, setDeliveryUnknown] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState<number>();
   const target = worker.bound_task_id && worker.task_revision ? { taskId: worker.bound_task_id, revision: worker.task_revision } : undefined;
   const canAccept = Boolean(target && availableActions.some((action) => action.action === "task.accept" && action.target_id === target.taskId && action.expected_revision === target.revision));
   const canRework = Boolean(target && availableActions.some((action) => action.action === "task.rework" && action.target_id === target.taskId && action.expected_revision === target.revision));
+  const canCancel = canCancelLostTask(worker, availableActions);
   const submit = async (deliveryAttempt: UnknownTaskDeliveryAttempt, retry = false) => {
     if (!target) return;
     const request = deliveryAttempt.request;
@@ -425,7 +430,7 @@ function ReviewActions({
       await (retry ? onRetryCommand : onCommand)(deliveryAttempt);
       setDeliveryUnknown(false);
       setAttempt(undefined);
-      setFeedback(request.action === "accept" ? "Acceptance submitted." : "Rework submitted.");
+      setFeedback(request.action === "cancel" ? "已提交取消请求。" : request.action === "accept" ? "Acceptance submitted." : "Rework submitted.");
       if (request.action === "rework") {
         setMessage("");
         onClearTarget();
@@ -447,8 +452,12 @@ function ReviewActions({
   };
   const quote = issue ? `Argus · ${findingLocation(issue.finding)} · ${issue.finding.severity}\n${issue.finding.summary}\n评审 ID ${issue.reviewID}` : "";
   const feedbackMessage = quote ? [quote, message].filter(Boolean).join("\n\n") : reworkArtifact ? message : message.trim();
-  const begin = (action: "accept" | "rework") => {
+  const begin = (action: TaskCommandRequest["action"]) => {
     if (!target || attempt) return;
+    if (action === "cancel") {
+      if (!canCancel || confirmCancel !== target.revision) return;
+      setConfirmCancel(undefined);
+    }
     const request: TaskCommandRequest = {
       taskId: target.taskId,
       action,
@@ -465,14 +474,15 @@ function ReviewActions({
     attempt.workerSessionId === worker.worker_session_id &&
     attempt.request.taskId === target.taskId &&
     attempt.request.expectedTaskRevision === target.revision &&
-    ((attempt.request.action === "accept" && canAccept) || (attempt.request.action === "rework" && canRework)));
+    ((attempt.request.action === "accept" && canAccept) || (attempt.request.action === "rework" && canRework) ||
+      (attempt.request.action === "cancel" && canCancel)));
   useEffect(() => {
     if (!deliveryUnknown || !attempt || attemptAuthorized) return;
     setDeliveryUnknown(false);
     setAttempt(undefined);
     setFeedback("Task authority changed. The previous retry is no longer valid.");
   }, [attempt, attemptAuthorized, deliveryUnknown]);
-  if (!canAccept && !canRework) return null;
+  if (!canAccept && !canRework && !canCancel) return null;
   return <div className="review-command">
     {canRework ? <>
       {reworkArtifact ? <div className="rework-target">
@@ -494,6 +504,10 @@ function ReviewActions({
       <textarea ref={reworkEditor} aria-label="Request changes message" placeholder={issue ? "补充修改要求（可选）…" : reworkArtifact ? "描述这份产物需要修改的地方…" : "填写返工要求…"} value={message} disabled={Boolean(attempt)} onChange={(event) => setMessage(event.target.value)} />
     </> : null}
     <div className="review-actions">
+      {canCancel && !attempt && (confirmCancel === target?.revision ? <>
+        <button type="button" className="secondary-button" onClick={() => setConfirmCancel(undefined)}>保留任务</button>
+        <button type="button" className="danger-button" disabled={submitting || mutationBlocked("cancel")} onClick={() => begin("cancel")}>确认取消任务</button>
+      </> : <button type="button" className="secondary-button" disabled={submitting || mutationBlocked("cancel")} onClick={() => setConfirmCancel(target?.revision)}>取消任务</button>)}
       {canRework ? <button className="secondary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("rework") || !feedbackMessage.trim()} aria-label="Request changes" onClick={() => begin("rework")}>要求返工</button> : null}
       {canAccept ? <button className="primary-button" disabled={submitting || Boolean(attempt) || mutationBlocked("accept")} aria-label="Accept" onClick={() => begin("accept")}><Check size={16} /> 验收</button> : null}
     </div>
@@ -530,7 +544,25 @@ function ExecutionStatus({ worker }: { worker: WorkerDetailData }) {
   ))}</div>;
 }
 
+function canCancelLostTask(worker: WorkerDetailData, actions: ActionRef[]) {
+  return worker.status === "lost" && worker.task_status === "waiting_user" && worker.run_status === "failed" &&
+    worker.turn_status === "failed" && actions.some((action) => action.action === "task.cancel" &&
+      action.target_id === worker.bound_task_id && action.expected_revision === worker.task_revision);
+}
+
 function RuntimeRecoveryStatus({ worker }: { worker: WorkerDetailData }) {
+  if (worker.status === "lost" && worker.task_status === "cancelled") {
+    return <section role="status" className="recovery-status">
+      <strong>任务已取消</strong>
+      <p>运行环境清理完成后，可在「运行诊断」中关闭会话，释放槽位。</p>
+    </section>;
+  }
+  if (worker.status === "lost" && worker.task_status === "waiting_user" && worker.run_status === "failed") {
+    return <section role="alert" aria-label="Worker 运行中断" className="recovery-status runtime_recovery_failed">
+      <strong>Worker 运行中断，任务等待处理</strong>
+      <p>本次执行已停止，不会自动重试。请先核对工具输出和已有改动，取消任务不会撤销已执行的操作。</p>
+    </section>;
+  }
   const recovery = worker.runtime_recovery;
   if (!recovery) return null;
   // A healthy replacement can still leave the interrupted turn's result unknown.

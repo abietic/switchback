@@ -10,6 +10,7 @@ import (
 )
 
 type ActivateResidentRuntimeCommand struct {
+	EngineID                string
 	TenantID                string
 	WorkerSessionID         string
 	WorkerRunID             string
