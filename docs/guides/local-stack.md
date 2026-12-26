@@ -145,6 +145,8 @@ docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml ps
 
 确认无人使用后，在原目录和启动环境中执行 `make local-down`。它直接读取 `deploy/local/.env` 和 `deploy/local/compose.yaml`，不会初始化，也不读取 `LOCAL_COMPOSE_FILE`。如果原配置丢失，先找回原文件。使用过覆盖文件的部署要沿用启动时的完整清单。
 
-默认命令没有 `-v`，保留 PostgreSQL 等命名卷与宿主挂载目录。用原 Compose 命令的 `ps -a` 核对服务，再单独检查 Worker 容器、账号卷、镜像和宿主数据的归属。保留项注明维护者、用途和复查时间。
+默认命令没有 `-v`，保留 PostgreSQL 等命名卷与宿主挂载目录。旧版 `switchback-migrate` 还可能挂有不带项目标签的匿名卷。停栈前从容器挂载记录核对归属，不要按「无标签」批量删除。
+
+停栈后用原 Compose 命令的 `ps -a` 核对服务，再单独检查 Worker 容器、账号卷、镜像和宿主数据的归属。保留项注明维护者、用途和复查时间。
 
 [启动目标](../../Makefile) · [默认 Compose](../../deploy/local/compose.yaml) · [按症状排查](troubleshooting.md)

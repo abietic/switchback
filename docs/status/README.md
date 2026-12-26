@@ -4,12 +4,26 @@
 
 | 场景 | 已观察到的结果 | 范围与证据 |
 | --- | --- | --- |
+| 工具执行完，报告未送达 | 真实 DeepSeek 在输出时中断。原版用模拟上游复现，修复版两种协议均完整交付 | [12 月 26 日流式报告对照](#工具完成后为什么没有报告)，隔离 Ubuntu ARM64 |
 | Codex relay 冷恢复 | 已交付任务可恢复。活跃 Turn 中断后，修复版能恢复原 Session，仍需核对工具是否已写入 | [12 月 25 日修复前后](#为什么两次都是-waiting_user)，隔离 Lima、假上游 |
 | 固定仓库交付 | Switchback 与 YHC 均产出非空补丁，独立重放并验收 | [12 月 3 日固定响应](repository-coding-2026-12-03.md)，真实模型 0 次 |
 | 个人 Codex 订阅 | 先后两单均回读 `completed` | [真实订阅两单](repository-coding-2026-12-03.md#个人-codex-订阅的两单正式验收)，仓库提交与补丁分列 |
 | 候选与回滚 | 关闭首个 Session 后再次接单，切回旧版后两张 Task 和补丁可读 | [候选 `b29e346` 与上一版 `1360a13`](repository-coding-2026-12-03.md#switchback-候选连续接单与实际回滚) |
 | YHC 作为执行器 | 首次中断无正式补丁，修复后两代执行器分别交付 | [中断、重派与二进制核对](repository-coding-2026-12-03.md#yhc-作为编码执行器)，DeepSeek 经 ACP 链路 |
 | 正式首报 | 报告、Trace、模型观测及浏览器刷新后 `completed` 通过 | [11 月 23 日首报](first-report-acceptance-2026-11-23.md)。原窗口 Langfuse 导出待定，后续合成 Task 单独验证 |
+
+## 工具完成后为什么没有报告
+
+在 Ubuntu 24.04 ARM64 上从 [`b3ab3f5`](https://github.com/abietic/switchback/commit/b3ab3f58716ed612b8cefc4e99ee614a62b7d864) 导出公开源码。模型成功响应、工具完成、报告正式交付是三项独立证据。
+
+| 核对项 | 原版，真实 DeepSeek | 原版，模拟 DeepSeek | [修复版](https://github.com/abietic/switchback/pull/53)，模拟 DeepSeek 和 Kimi |
+| --- | --- | --- | --- |
+| 读取源码后 | 1 条成功的模型观测，读工具完成 | 模拟服务收到两个函数的工具输出 | 两种协议都收到工具输出及结束事件 |
+| Worker | 已记录 311 个文本块，控制队列满，退出 1 | 已记录 343 个文本块，同一错误 | 每单保留 974 个原始文本块，整轮分别发出 29 和 33 条 `agent.update` |
+| 交付 | 无报告。退出 7 分钟后页面仍为 `running` | 无报告 | 最后一次工具之后的 973 个片段组成 2,919 字节正文，与固定答复一致且只出现一次 |
+| 回读 | 取证后用合成配置重启隔离服务，原 Run 以 `runtime_lost` 失败，Task 转为 `waiting_user` | 重启隔离 Backend 后同样收敛 | 两单均验收至 `completed`。会话关闭后在桌面和窄屏重读，报告摘要未变 |
+
+模拟对照使用真实 Codex ACP 和同一份固定回答，Worker 仅能连接隔离网络。修复复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpclient/text_batch.go)的逻辑。[回归测试](../../internal/workerruntime/adapter/codexacp/adapter_test.go)同时检查工具顺序、正文和原始帧。原实单没有补发，模拟结果不能替代真实账号复测。遇到类似情况先[保留执行现场](../guides/troubleshooting.md#执行中断)。
 
 ## 为什么两次都是 `waiting_user`
 
