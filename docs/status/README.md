@@ -16,14 +16,16 @@
 
 在 Ubuntu 24.04 ARM64 上从 [`b3ab3f5`](https://github.com/abietic/switchback/commit/b3ab3f58716ed612b8cefc4e99ee614a62b7d864) 导出公开源码。模型成功响应、工具完成、报告正式交付是三项独立证据。
 
-| 核对项 | 原版，真实 DeepSeek | 原版，模拟 DeepSeek | [修复版](https://github.com/abietic/switchback/pull/53)，模拟 DeepSeek 和 Kimi |
+| 核对项 | 原版，真实 DeepSeek | 原版，模拟 DeepSeek | 修复版，模拟 DeepSeek 和 Kimi |
 | --- | --- | --- | --- |
 | 读取源码后 | 1 条成功的模型观测，读工具完成 | 模拟服务收到两个函数的工具输出 | 两种协议都收到工具输出及结束事件 |
 | Worker | 已记录 311 个文本块，控制队列满，退出 1 | 已记录 343 个文本块，同一错误 | 每单保留 974 个原始文本块，整轮分别发出 29 和 33 条 `agent.update` |
-| 交付 | 无报告。退出 7 分钟后页面仍为 `running` | 无报告 | 最后一次工具之后的 973 个片段组成 2,919 字节正文，与固定答复一致且只出现一次 |
+| 交付 | 无报告。退出 7 分钟后页面仍为 `running` | 无报告 | 工具后的 973 个片段组成 2,919 字节最终答复，与固定回答一致且只出现一次。含无改动标记和附录的报告为 3,018 字节 |
 | 回读 | 取证后用合成配置重启隔离服务，原 Run 以 `runtime_lost` 失败，Task 转为 `waiting_user` | 重启隔离 Backend 后同样收敛 | 两单均验收至 `completed`。会话关闭后在桌面和窄屏重读，报告摘要未变 |
 
-模拟对照使用真实 Codex ACP 和同一份固定回答，Worker 仅能连接隔离网络。修复复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpclient/text_batch.go)的逻辑。[回归测试](../../internal/workerruntime/adapter/codexacp/adapter_test.go)同时检查工具顺序、正文和原始帧。原实单没有补发，模拟结果不能替代真实账号复测。遇到类似情况先[保留执行现场](../guides/troubleshooting.md#执行中断)。
+修复版在原版上应用补丁，逐字节核对与 [PR #53](https://github.com/abietic/switchback/pull/53) 中 [`813a89b`](https://github.com/abietic/switchback/commit/813a89beaf0d16a5d14624e7a7889e9fb77563b8) 相对原版的 `git diff --binary` 一致。两版都用真实 Codex ACP，在测试镜像中仅把 LiteLLM 的上游地址指向隔离网络中的模拟服务。
+
+Codex 复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpclient/text_batch.go)的逻辑。[回归测试](../../internal/workerruntime/adapter/codexacp/adapter_test.go)同时检查工具顺序、正文和原始帧。原实单没有补发，模拟结果不能替代真实账号复测。遇到类似情况先[保留执行现场](../guides/troubleshooting.md#执行中断)。
 
 ## 为什么两次都是 `waiting_user`
 

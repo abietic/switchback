@@ -46,7 +46,16 @@ docker run --rm --pull=never --network none --read-only --cap-drop ALL \
 
 ## 执行中断
 
-`Active` 来自[最近一次状态投影](../../internal/eventingprojection/adapter/postgres/materializer.go)。Worker 已经输出文字时，首次就绪的 3 分钟超时不再适用。维护者在对应 Engine 上用本次容器 ID 核对退出时间、退出码和内存状态。
+`Active` 来自[最近一次状态投影](../../internal/eventingprojection/adapter/postgres/materializer.go)。Worker 已经输出文字时，首次就绪的 3 分钟超时不再适用。维护者在原 Engine 上，把「运行诊断」中的 Session ID 和代次数字分别填入 `SESSION_ID` 和 `GENERATION`，按[容器标签](../../internal/workerruntime/adapter/docker/provisioner.go)查找。
+
+```sh
+docker ps -a --no-trunc --format '{{.ID}} {{.Status}}' \
+  --filter 'label=com.switchback.managed=worker-runtime' \
+  --filter "label=com.switchback.worker-session-id=${SESSION_ID:?set the Session ID}" \
+  --filter "label=com.switchback.runtime-generation=${GENERATION:?set the generation number}"
+```
+
+只有唯一匹配时，才把第一列填入 `WORKER_CONTAINER`。没有结果或匹配多项时，保留时间与时区，请维护者核对 Engine 和实例记录。
 
 ```sh
 docker inspect --type container --format '{{.State.Status}} {{.State.FinishedAt}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' \
