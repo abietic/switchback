@@ -461,6 +461,7 @@ index 1111111..2222222 100644
     const patch = mockRenderablePatch();
     renderThemeWorkbench(patch);
 
+    fireEvent.click(screen.getByRole("radio", { name: "深色主题" }));
     await waitFor(() => expect(lastFileDiffTheme()).toBe("dark"));
 
     fireEvent.click(screen.getByRole("radio", { name: "浅色主题" }));

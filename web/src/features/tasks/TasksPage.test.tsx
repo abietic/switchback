@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TaskIndexData } from "../../api/contracts";
+import { GatewayCommandError } from "../../api/workerCommands";
 import { TasksPage } from "./TasksPage";
 
 const taskCommandMocks = vi.hoisted(() => ({
@@ -104,7 +105,12 @@ describe("TasksPage", () => {
     render(<TasksPage data={data} onNavigate={vi.fn()} />);
 
     await openCreateForm();
-    expect(screen.getByText(createOptions.workspace_revision_id)).toBeVisible();
+    const context = screen.getByRole("group", { name: "Task creation context" });
+    expect(within(context).getByText(createOptions.project_id)).toBeVisible();
+    expect(within(context).getByText(createOptions.workspace_id)).toBeVisible();
+    expect(within(context).getByText(createOptions.workspace_revision_id)).toBeVisible();
+    expect(within(context).getByText("Codex · DeepSeek")).toBeVisible();
+    expect(within(context).getByText("交付后由用户手动验收")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "  Direct task  " } });
     fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "  Preserve commands\n  go test ./...  " } });
     fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "kimi-codex-anthropic-v1" } });
@@ -122,7 +128,91 @@ describe("TasksPage", () => {
         workspace_revision_id: createOptions.workspace_revision_id,
       },
     }));
-    expect(screen.getByRole("status")).toHaveTextContent("Task accepted. The live index will update when projection catches up.");
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Task accepted, but the receipt did not include a trusted task ID. Waiting without choosing a target.",
+    );
+  });
+
+  it("tracks the exact returned task through projection lag, filters, and delayed Worker assignment", async () => {
+    const createdTaskId = `task-${"a1234567".repeat(4)}`;
+    taskCommandMocks.createTask.mockResolvedValue({
+      command_id: "command-created", status: "accepted",
+      view_ref: `/api/v1/views/task_summary/${createdTaskId}`,
+    });
+    const onNavigate = vi.fn();
+    const { rerender } = render(<TasksPage data={data} onNavigate={onNavigate} />);
+
+    await openCreateForm();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Running delivery" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Track only the receipt target" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    const result = await screen.findByRole("status", { name: "Task creation status" });
+    expect(within(result).getByText(createdTaskId, { exact: true })).toBeVisible();
+    expect(result).toHaveTextContent("等待任务投影同步");
+    expect(screen.queryByRole("button", { name: /打开工作台/ })).not.toBeInTheDocument();
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Completed" }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索任务" }), {
+      target: { value: "another task" },
+    });
+    const projected = {
+      task_id: createdTaskId, title: "Running delivery", workspace: "workspace-local",
+      status: "queued", status_tone: "waiting" as const, updated_at: "2026-12-26T00:00:00Z",
+    };
+    rerender(<TasksPage data={{ ...data, tasks: [...data.tasks, projected] }} onNavigate={onNavigate} />);
+    expect(screen.getByText("No tasks match this view.")).toBeVisible();
+    expect(within(result).getByText("queued")).toBeVisible();
+    expect(result).toHaveTextContent("等待分配 Worker");
+
+    rerender(<TasksPage data={{ ...data, tasks: [
+      ...data.tasks,
+      { ...projected, status: "running", status_tone: "active" as const,
+        worker_session_id: "session-created-exact" },
+      { ...projected, task_id: "task-same-name", worker_session_id: "session-wrong" },
+    ] }} onNavigate={onNavigate} />);
+    expect(result).toHaveTextContent("running");
+    expect(within(result).getByText(createdTaskId, { exact: true })).toBeVisible();
+    const openWorkbench = screen.getByRole("button", { name: /打开工作台/ });
+    expect(result).not.toContainElement(openWorkbench);
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    rerender(<TasksPage data={{ ...data, tasks: [
+      ...data.tasks,
+      { ...projected, status: "delivered", status_tone: "success" as const,
+        worker_session_id: "session-created-exact" },
+    ] }} onNavigate={onNavigate} />);
+    expect(result).toHaveTextContent("delivered");
+    expect(within(result).getByText(createdTaskId, { exact: true })).toBeVisible();
+    fireEvent.click(openWorkbench);
+    expect(onNavigate).toHaveBeenCalledWith("/workers/session-created-exact");
+    expect(onNavigate).not.toHaveBeenCalledWith("/workers/session-wrong");
+  });
+
+  it.each([
+    undefined,
+    "/api/v1/views/task_summary/",
+    "/api/v1/views/task_summary/not-a-task",
+    "/api/v1/views/task_summary/task-created/extra",
+    "/api/v1/views/worker_detail/task-created",
+  ])("does not guess a task target from an untrusted receipt %s", async (viewRef) => {
+    taskCommandMocks.createTask.mockResolvedValue({
+      command_id: "command-untrusted", status: "accepted", view_ref: viewRef,
+    });
+    const onNavigate = vi.fn();
+    render(<TasksPage data={data} onNavigate={onNavigate} />);
+
+    await openCreateForm();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Running delivery" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Do not infer by title" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status", { name: "Task creation status" }))
+      .toHaveTextContent("did not include a trusted task ID");
+    expect(screen.queryByText("task-running", { selector: ".task-create-result code" })).not.toBeInTheDocument();
+    expect(onNavigate).not.toHaveBeenCalled();
   });
 
   it("routes Assistant through the explicit start page and only exact Workers through Worker links", () => {
@@ -202,6 +292,118 @@ describe("TasksPage", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Task creation is suspended until the projection is live.",
     );
+  });
+
+  it("replaces an earlier accepted task with a definitive failure from the next submission", async () => {
+    const taskA = "task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    taskCommandMocks.newTaskIdempotencyKey
+      .mockReturnValueOnce("web-task-a")
+      .mockReturnValueOnce("web-task-b")
+      .mockReturnValueOnce("web-task-b-revised");
+    taskCommandMocks.createTask
+      .mockResolvedValueOnce({ command_id: "command-a", status: "accepted",
+        view_ref: `/api/v1/views/task_summary/${taskA}` })
+      .mockRejectedValueOnce(new GatewayCommandError("invalid_request"))
+      .mockResolvedValueOnce({ command_id: "command-b-revised", status: "accepted",
+        view_ref: "/api/v1/views/task_summary/task-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" });
+    const onNavigate = vi.fn();
+    const { rerender } = render(<TasksPage data={data} onNavigate={onNavigate} />);
+    await openCreateForm();
+
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Task A" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Create the first task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText(taskA, { exact: true });
+    rerender(<TasksPage data={{ ...data, tasks: [...data.tasks, {
+      task_id: taskA, title: "Task A", workspace: "workspace-local", status: "running",
+      status_tone: "active", worker_session_id: "session-a", updated_at: "2026-12-26T01:00:00Z",
+    }] }} onNavigate={onNavigate} />);
+    expect(screen.getByRole("button", { name: /打开工作台/ })).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Task B" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Reject this request clearly" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    const status = screen.getByRole("status", { name: "Task creation status" });
+    await waitFor(() => expect(status).toHaveTextContent("The command could not be validated."));
+    expect(within(status).queryByText(taskA, { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /打开工作台/ })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Title")).toBeEnabled();
+    expect(screen.getByLabelText("Title")).toHaveValue("Task B");
+    expect(screen.getByLabelText("Goal")).toHaveValue("Reject this request clearly");
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Task B revised" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(3));
+    expect(taskCommandMocks.createTask.mock.calls.map((call) => call[1].idempotencyKey))
+      .toEqual(["web-task-a", "web-task-b", "web-task-b-revised"]);
+    expect(taskCommandMocks.createTask.mock.calls[2][1].title).toBe("Task B revised");
+  });
+
+  it("holds the second request unchanged after response loss and tracks only it after a safe retry", async () => {
+    const taskA = "task-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const taskB = "task-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    taskCommandMocks.newTaskIdempotencyKey
+      .mockReturnValueOnce("web-task-a")
+      .mockReturnValueOnce("web-task-b");
+    taskCommandMocks.createTask
+      .mockResolvedValueOnce({ command_id: "command-a", status: "accepted",
+        view_ref: `/api/v1/views/task_summary/${taskA}` })
+      .mockRejectedValueOnce(new GatewayCommandError("network_error"))
+      .mockResolvedValueOnce({ command_id: "command-b", status: "accepted",
+        view_ref: `/api/v1/views/task_summary/${taskB}` });
+    const onNavigate = vi.fn();
+    const taskAProjection = {
+      task_id: taskA, title: "Task A", workspace: "workspace-local", status: "running",
+      status_tone: "active" as const, worker_session_id: "session-a", updated_at: "2026-12-26T01:00:00Z",
+    };
+    const { rerender } = render(<TasksPage data={data} onNavigate={onNavigate} />);
+    await openCreateForm();
+
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Task A" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Create the first task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByText(taskA, { exact: true });
+    rerender(<TasksPage data={{ ...data, tasks: [...data.tasks, taskAProjection] }} onNavigate={onNavigate} />);
+    expect(screen.getByRole("button", { name: /打开工作台/ })).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Task B" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Safely retry this exact request" } });
+    fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "kimi-codex-anthropic-v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    const retry = await screen.findByRole("button", { name: "Retry creation" });
+    const status = screen.getByRole("status", { name: "Task creation status" });
+    expect(status).toHaveTextContent(
+      "Creation could not be confirmed. Retry the same request to avoid creating a duplicate.",
+    );
+    expect(within(status).queryByText(taskA, { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /打开工作台/ })).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Title")).toBeDisabled();
+    expect(screen.getByLabelText("Title")).toHaveValue("Task B");
+    expect(screen.getByLabelText("Goal")).toBeDisabled();
+    expect(screen.getByLabelText("Agent")).toBeDisabled();
+    expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(2);
+
+    const secondRequest = taskCommandMocks.createTask.mock.calls[1][1];
+    fireEvent.click(retry);
+    await waitFor(() => expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(3));
+    expect(taskCommandMocks.createTask.mock.calls[2][1]).toBe(secondRequest);
+    expect(secondRequest).toMatchObject({
+      idempotencyKey: "web-task-b", title: "Task B", goal: "Safely retry this exact request",
+      agentProfileId: "kimi-codex-anthropic-v1",
+    });
+    expect(taskCommandMocks.newTaskIdempotencyKey).toHaveBeenCalledTimes(2);
+    expect(within(status).getByText(taskB, { exact: true })).toBeVisible();
+
+    rerender(<TasksPage data={{ ...data, tasks: [...data.tasks, taskAProjection, {
+      task_id: taskB, title: "Task B", workspace: "workspace-local", status: "running",
+      status_tone: "active", worker_session_id: "session-b", updated_at: "2026-12-26T02:00:00Z",
+    }] }} onNavigate={onNavigate} />);
+    fireEvent.click(screen.getByRole("button", { name: /打开工作台/ }));
+    expect(onNavigate).toHaveBeenCalledWith("/workers/session-b");
+    expect(onNavigate).not.toHaveBeenCalledWith("/workers/session-a");
   });
 
   it("shows the allowed YHC option and retries uncertain creation with the original payload", async () => {

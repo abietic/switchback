@@ -138,11 +138,21 @@
 .task-empty { padding: 28px 16px; color: var(--muted-foreground); font-size: 12px; text-align: center; }
 .create-task-form { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(260px, 1.5fr) 150px; gap: 12px; margin-bottom: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
 .create-task-form header, .create-task-form footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.create-task-form footer { justify-content: flex-end; }
 .create-task-form header strong { font-size: 13px; }.create-task-form header .icon-button { width: 28px; height: 28px; }
-.task-workspace-revision { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 6px; color: var(--muted-foreground); font-size: 12px; }
-.task-workspace-revision svg { align-self: center; flex: none; }
-.task-workspace-revision span { white-space: nowrap; }
-.task-workspace-revision code, .create-task-form footer code { color: var(--foreground); overflow-wrap: anywhere; user-select: all; }
+.task-create-context { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; margin: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--border); }
+.task-create-context div { min-width: 0; padding: 9px 10px; background: var(--surface-subtle); }
+.task-create-context dt { color: var(--muted-foreground); font-size: 10px; font-weight: 600; }
+.task-create-context dd { margin: 4px 0 0; color: var(--foreground); font-size: 12px; overflow-wrap: anywhere; }
+.task-create-context code, .create-task-form footer code { color: var(--foreground); overflow-wrap: anywhere; user-select: all; }
+.task-create-result { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 18px; min-width: 0; padding: 10px 12px; border: 1px solid var(--status-active-border); border-radius: 9px; background: var(--status-active-surface); }
+.task-create-result > div { display: grid; gap: 3px; min-width: 0; }
+.task-create-result span, .task-create-result p { color: var(--muted-foreground); font-size: 11px; }
+.task-create-result p { grid-column: 1 / -1; margin: 0; }
+.task-create-identity code { color: var(--foreground); font: 500 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: -.015em; overflow-wrap: anywhere; text-wrap: balance; user-select: all; }
+.task-create-progress { justify-items: start; }
+.task-create-progress strong { color: var(--foreground); font-size: 12px; }
+.task-create-open { grid-column: 1 / -1; justify-self: end; }
 .create-task-form label { display: flex; flex-direction: column; gap: 6px; color: var(--muted-foreground); font-size: 11px; font-weight: 600; }
 .create-task-form input, .create-task-form textarea, .create-task-form select { width: 100%; min-height: 34px; border: 1px solid var(--border); border-radius: 5px; padding: 7px 9px; color: var(--foreground); background: var(--surface); }
 .create-task-form textarea { min-height: 66px; resize: vertical; }.create-task-form footer span { color: var(--muted-foreground); font-size: 11px; }
@@ -390,6 +400,8 @@
 
 @container (max-width: 650px) {
   .create-task-form { grid-template-columns: minmax(0, 1fr); }
+  .task-create-context { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-create-revision { grid-column: 1 / -1; }
 }
 
 @media (max-width: 900px) {
@@ -415,6 +427,10 @@
   .artifact-workbench, .workbench-body { min-height: 0; }.patch-review-grid { grid-template-columns: 132px minmax(0, 1fr); }.workbench-tabs button { min-width: 72px; }.diff-toolbar { flex-wrap: wrap; justify-content: flex-start; }.file-tree-pane > * { min-height: 320px; }
 }
 @media (max-width: 520px) {
+  .task-create-context { grid-template-columns: minmax(0, 1fr); }
+  .task-create-revision { grid-column: auto; }
+  .task-create-result { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+  .task-create-result p { grid-column: 1; }
   .home-connection-state, .home-empty { align-items: flex-start; flex-direction: column; }
   .home-card-grid, .home-loading { grid-template-columns: minmax(0, 1fr); }
   .home-skeleton-wide { grid-column: 1; }

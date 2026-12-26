@@ -65,7 +65,8 @@ export function TasksPage({
               onChange={(event) => setQuery(event.currentTarget.value)} />
           </label>
         </div>
-        {creating ? <CreateTaskForm enabled={mutationsEnabled} isMutationAuthorized={isMutationAuthorized} onClose={() => {
+        {creating ? <CreateTaskForm enabled={mutationsEnabled} isMutationAuthorized={isMutationAuthorized}
+          tasks={data.tasks} onNavigate={onNavigate} onClose={() => {
           setCreating(false);
           requestAnimationFrame(() => createButton.current?.focus());
         }} /> : null}
@@ -129,10 +130,14 @@ export function TasksPage({
 function CreateTaskForm({
   enabled,
   isMutationAuthorized,
+  tasks,
+  onNavigate,
   onClose,
 }: {
   enabled: boolean;
   isMutationAuthorized: () => boolean;
+  tasks: TaskListItem[];
+  onNavigate: (href: string) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState("");
@@ -145,6 +150,7 @@ function CreateTaskForm({
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const [unknownRequest, setUnknownRequest] = useState<CreateTaskRequest>();
+  const [acceptedTaskId, setAcceptedTaskId] = useState<string>();
   const titleInput = useRef<HTMLInputElement>(null);
   useEffect(() => { titleInput.current?.focus(); }, []);
   useEffect(() => {
@@ -176,13 +182,15 @@ function CreateTaskForm({
     };
     inFlight.current = true;
     setSubmitting(true);
+    setAcceptedTaskId(undefined);
     setFeedback(undefined);
     try {
       const result = await createTask(fetch, request);
       setUnknownRequest(undefined);
-      const taskId = /^\/api\/v1\/views\/task_summary\/(task-[a-z0-9]+)$/.exec(result.view_ref ?? "")?.[1];
-      setFeedback(taskId ? <>Task accepted. <code>{taskId}</code></>
-        : "Task accepted. The live index will update when projection catches up.");
+      const taskId = taskIdFromViewRef(result.view_ref);
+      setAcceptedTaskId(taskId);
+      setFeedback(taskId ? undefined
+        : "Task accepted, but the receipt did not include a trusted task ID. Waiting without choosing a target.");
       setTitle("");
       setGoal("");
     } catch (cause) {
@@ -199,23 +207,43 @@ function CreateTaskForm({
     }
   };
   const editingDisabled = !enabled || submitting || Boolean(unknownRequest);
+  const acceptedTask = acceptedTaskId
+    ? tasks.find((task) => task.task_id === acceptedTaskId)
+    : undefined;
   return <form className="create-task-form" aria-labelledby="create-task-heading" onSubmit={submit}>
     <header><strong id="create-task-heading">Create task</strong><button type="button" className="icon-button" aria-label="Close task form" disabled={submitting || Boolean(unknownRequest)} onClick={onClose}><X size={16} /></button></header>
-    {options && <div className="task-workspace-revision">
-      <GitBranch size={14} aria-hidden="true" />
-      <span>工作区版本</span>
-      <code>{options.workspace_revision_id}</code>
-    </div>}
+    {options && <dl className="task-create-context" role="group" aria-label="Task creation context">
+      <div><dt>项目</dt><dd>{options.project_id}</dd></div>
+      <div><dt>工作区</dt><dd>{options.workspace_id}</dd></div>
+      <div className="task-create-revision"><dt>完整版本</dt><dd><code>{options.workspace_revision_id}</code></dd></div>
+      <div><dt>当前执行器</dt><dd>{options.agent_profiles.find((option) => option.id === profile)?.label ?? profile}</dd></div>
+      <div><dt>人工验收</dt><dd>交付后由用户手动验收</dd></div>
+    </dl>}
     <label>Title<input ref={titleInput} disabled={editingDisabled} required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <label>Goal<textarea disabled={editingDisabled} required value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
     <label>Agent<select disabled={editingDisabled || !optionsReady} value={profile} onChange={(event) => setProfile(event.target.value)}>
       {options?.agent_profiles.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
     </select></label>
     {profile === "codex-native-subscription-v1" && <SubscriptionLink />}
-    <footer>
-      <span role="status">{feedback ?? (!enabled ? "Task creation is suspended until the projection is live."
+    <section className="task-create-result" role="status" aria-label="Task creation status">
+      {acceptedTaskId ? <>
+        <div className="task-create-identity"><span>本次任务</span><code>{acceptedTaskId}</code></div>
+        <div className="task-create-progress"><span>当前进度</span>
+          {acceptedTask
+            ? <StatusBadge label={acceptedTask.status} tone={acceptedTask.status_tone} />
+            : <strong>等待任务投影同步</strong>}
+        </div>
+        {!acceptedTask ? <p>任务已受理，正在等待任务投影同步…</p>
+          : !acceptedTask.worker_session_id ? <p>任务已进入列表，正在等待分配 Worker…</p> : null}
+      </> : <p>{feedback ?? (!enabled ? "Task creation is suspended until the projection is live."
         : optionsUnavailable ? "Task creation options are unavailable."
-          : !options ? "Loading execution profiles…" : optionsReady ? "Manual acceptance" : "No execution profiles are available.")}</span>
+          : !options ? "Loading execution profiles…" : optionsReady ? "Manual acceptance" : "No execution profiles are available.")}</p>}
+    </section>
+    {acceptedTask?.worker_session_id ? <button type="button" className="secondary-button task-create-open"
+      onClick={() => onNavigate(`/workers/${acceptedTask.worker_session_id}`)}>
+      打开工作台 <ChevronRight size={16} aria-hidden="true" />
+    </button> : null}
+    <footer>
       {optionsUnavailable ? <button type="button" className="secondary-button" onClick={() => {
         setOptionsUnavailable(false);
         setOptionsAttempt((value) => value + 1);
@@ -240,4 +268,8 @@ function matchesFilter(task: TaskListItem, filter: TaskFilter): boolean {
 
 function titleCase(value: string): string {
   return value[0].toUpperCase() + value.slice(1);
+}
+
+function taskIdFromViewRef(viewRef: string | undefined): string | undefined {
+  return /^\/api\/v1\/views\/task_summary\/(task-[a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(viewRef ?? "")?.[1];
 }
