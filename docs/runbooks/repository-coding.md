@@ -35,7 +35,7 @@
 
 `prepare` 从 Git 对象导出文件，忽略工作区未提交的改动。保留 Git 可执行位，遇到符号链接或子模块时拒绝导出。若 Engine 在另一台机器，连目录和文件模式一起传输 `base`，在 Engine 上指定实际挂载源。
 
-Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。要求最终答复写明实际改动、验证结果和未完成项，补丁由平台冻结，无需在报告里手写 diff。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。
+Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。核验 Switchback 自身时可直接用[多行 Goal 和短日志示例](../guides/delivery.md#用短日志核对每个用例)。要求最终答复写明实际改动、验证结果和未完成项，补丁由平台冻结，无需在报告里手写 diff。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。
 
 - 导出失败会跳过 Compose。遇到 `File exists` 时保留原件，换新的 `RUN_DIR`。
 - 导出成功但 Compose 失败时，沿用原 `RUN_DIR`。核对 `$RUN_DIR/base/manifest.json` 的 `commit` 和 `source_sha256` 与本次回执一致，再修正配置，单独重试最后两行（路径赋值和 `docker compose`）。配置通过无法证明挂载的是本次提交。
@@ -49,11 +49,11 @@ Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和
   export SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base"
   set -- --env-file deploy/local/.env -f deploy/local/compose.yaml -f deploy/local/compose.repository.yaml
   docker compose "$@" --profile image-build build switchback-web switchback-backend assistant-litellm worker-image &&
-    docker compose "$@" pull --ignore-buildable
+    docker compose "$@" pull --ignore-buildable --policy missing
 )
 ```
 
-失败时可沿用同一份快照和构建缓存。启动时仍由 [Makefile](../../Makefile) 重新构建并固定实际 Worker 镜像 ID。
+`--policy missing` 会跳过本机已有的[固定摘要镜像](../../deploy/local/compose.yaml)。遇到 `TLS handshake timeout` 时保留快照和缓存，网络恢复后在同一 Engine 重跑上面的整段。若 `docker compose pull --help` 没有 `--policy`，可去掉 `--policy missing`，已缓存的镜像也可能再次请求仓库。两种方式都要检查整段退出码为 `0`。启动时 [Makefile](../../Makefile) 会重新构建并固定实际 Worker 镜像 ID。
 
 下面用于 Kimi Code 和 DeepSeek 直连。订阅部署走[专用流程](codex-subscription.md#正式-task-部署)。已有任务的部署保留原快照。另用空闲 Engine、独立数据库和数据根，先完成[密钥检查](../guides/local-stack.md#检查实际文件)，核对[端口与镜像](../guides/local-stack.md#启动默认栈)。
 

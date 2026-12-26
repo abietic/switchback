@@ -12,7 +12,7 @@
 | Goal | 阅读 `scripts/repository_workspace.py`，报告补丁摘要与源码摘要允许的格式。各给一条会被拒绝的输入，标明校验函数。只读，不改文件。 |
 | Agent | 按部署和授权选择执行器。直连 DeepSeek 时选 [`Codex · DeepSeek`](../../internal/gateway/adapter/postgres/commands.go)（`deepseek-codex-openai-v1`）。带 `(isolated)` 的选项用于[独立首报](../../test/acceptance/firstreport/README.md) |
 
-Title 用一行。Goal 可以分段，命令各占一行。需要逐项核验测试时，明确要求在报告里列出用例和结果。表单会去掉首尾空白，[服务端](../../internal/contracts/v1/taskspec.go)保留内部换行和缩进。
+Title 用一行。Goal 可以分段，命令各占一行。需要逐项核验测试时可复制[短日志 Goal](#用短日志核对每个用例)。表单会去掉首尾空白，[服务端](../../internal/contracts/v1/taskspec.go)保留内部换行和缩进。
 
 表单使用手动验收。提交前核对「工作区版本」与[快照清单](../runbooks/repository-coding.md#启动和停止快照栈)的完整提交号。版本在打开表单时加载，切换部署后重新打开。在 Goal 中填另一个分支名不会切换快照。
 
@@ -28,7 +28,7 @@ Title 用一行。Goal 可以分段，命令各占一行。需要逐项核验测
 ## 核对这一版
 
 1. 确认 Task ID 和交付 revision。`Report` 与 `Diff` [各自选版](../../web/src/features/worker/workbench/ArtifactWorkbench.tsx)，两边的「第 2 版」可能来自不同轮次。切换后分别展开「产物溯源」，核对目标 Run、Turn 和各自的摘要。多个报告还要选对系列。切换历史版本只用于查看。
-2. 在 `Report` 中按 Goal 核对正文，读到 `Verification Appendix` 为止。上例中，`patch_digest` 可带 `sha256:` 前缀，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制，还应各有一条拒绝示例。即使附录很长，正文只说“准备运行测试”仍算缺结论。
+2. 在 `Report` 中按 Goal 核对正文。先排除末尾的 `Verification Appendix` 和它前面可能由系统[追加的 `No files changed.`](../../internal/artifacttrace/domain/turn_evidence.go)，再检查答复首尾。上例中，`patch_digest` 可带 `sha256:` 前缀，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制，还应各有一条拒绝示例。即使附录很长，正文只说“准备运行测试”仍算缺结论。
 3. 只读任务可以有 `No files changed.` 和零字节补丁。要求改代码时，从 `Diff` 选择「下载产物」，用[同版非空补丁和原提交复测](../runbooks/repository-coding.md#重放交付的补丁)。别复制报告里的 diff，新增代码相同也可能因块头行数错误而无法应用。Argus 意见要与这一版产物对应，缺少回执时评审结果仍未知。
 
 ### 查某一版交付的测试结果
@@ -39,9 +39,30 @@ Title 用一行。Goal 可以分段，命令各占一行。需要逐项核验测
 2. 在「对话与过程」展开「执行详情」。核对 Run 和 Turn 都一致，避免把另一次返工的结果算到这一版。
 3. 连续多步时先展开「N 个执行步骤」。点开[工具标题](../../web/src/features/worker/WorkerTimeline.tsx)，对照「调用标识」和「退出码」，再读「输出片段」。多个工具都叫 `Run command` 时，用标识区分。
 
-`ACP search`、`ACP read`、`ACP execute` 只给出操作类型。`Command withheld` 表示系统省略了命令。旧报告可能缺标识、退出码甚至整条记录。附录只列部分工具，不能靠行数统计调用次数。
+`ACP search`、`ACP read`、`ACP execute` 只给出操作类型。多行命令、含反引号或触发脱敏的命令会显示 `Command withheld`。仍按调用标识核对退出码。旧报告可能缺标识、退出码甚至整条记录。附录只列部分工具，不能靠行数统计调用次数。
 
-`Ran 7 tests` 只确认数量，还要查 `OK`、失败或跳过数。即使页面没有显示“已截断”，工具返回也可能缺开头。缺哪项就记哪项未知，带上 Task、Run、Turn 和调用标识请维护者[核对原始结果](../agent-navigation.md#这条测试命令通过了吗)。需要完整用例名时，参看[短日志复核示例](../status/README.md#七项测试为什么只有六个用例名)。改前、改后和独立复测分列。
+`Ran 7 tests` 只确认数量，还要查 `OK`、失败或跳过数。即使页面没有显示“已截断”，工具返回也可能缺开头。缺哪项就记哪项未知，带上 Task、Run、Turn 和调用标识请维护者[核对原始结果](../agent-navigation.md#这条测试命令通过了吗)。[曾有一次只显示了六个用例名](../status/README.md#七项测试为什么只有六个用例名)。
+
+### 用短日志核对每个用例
+
+适用于挂载了 [Switchback 快照](../runbooks/repository-coding.md#准备只读快照)的任务。Title 填「逐项核验仓库快照回归测试」。确认允许使用模型后，将下面整段粘进 Goal，保留换行。不要把预期的用例名单写进 Goal。
+
+````markdown
+只读核验当前公开快照。在快照根目录只调用一次 shell，原样执行下面六行，不拆分、不重跑，不联网，不读凭据，不修改源码。允许使用临时目录。
+```sh
+log=$(mktemp) || exit 1
+trap 'rm -f -- "$log"' EXIT
+rc=0
+python3 -B -m unittest discover -s test/acceptance/repositorycoding -p test_repository_workspace.py -v >"$log" 2>&1 || rc=$?
+cat "$log" || exit 1
+exit "$rc"
+```
+只根据本次输出写中文 Markdown 报告。按输出顺序列出完整用例名（模块名.类名.方法名）和结果，每项一行。附实际 Python 命令、Ran 汇总行、最终测试状态和 shell 退出码。缺失项标明“未知”。末行写「核验结束」。不要自行添加验证附录。
+````
+
+**独立复测**　在装有 Git 和 Python 3.10+ 的 Linux 上，进入导出端的 `"$RUN_DIR/base/source"`，单独启动 `sh`。只粘贴从 `log=` 到 `exit "$rc"` 的六行。最后一行会退出这个子 Shell，立即在原终端用 `echo "$?"` 读结果。标准输出和标准错误先写到同一个临时文件，`cat` 一次读出，正常退出时删除。测试失败时保留测试的退出码。
+
+**对照实单**　把[同一次调用](#查某一版交付的测试结果)的输出与正文逐行对照。括号内已有完整用例名时直接取用，只有模块和类名时再拼上行首的方法名。查有无遗漏、重复或错序，核对每项结果、汇总和退出码。按[正文边界](#核对这一版)确认答复以「核验结束」收尾。独立复测能提供对照名单，不能补全原始回执。长日志仍可能截断。
 
 ## 验收或返工
 

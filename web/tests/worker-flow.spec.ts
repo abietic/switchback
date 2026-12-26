@@ -365,6 +365,33 @@ test("preserves a stale Task draft and requires an explicit resend", async ({ pa
   expect(requests[1].idempotency_key).not.toBe(requests[0].idempotency_key);
 });
 
+test("closes an eligible Session even when its detail retains the completed Task and Run IDs", async ({ page }) => {
+  await mockFrontier(page);
+  await keepEventStreamLive(page);
+  const session = "session-local-03";
+  const { data } = productionWorkerSnapshot(session);
+  expect(data.bound_task_id).toBeTruthy();
+  expect(data.active_worker_run_id).toBeTruthy();
+  expect(data.session_revision).not.toBe(data.task_revision);
+  const requests: unknown[] = [];
+  await page.route(`**/api/v1/worker-sessions/${session}/close`, (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({ json: { worker_session_id: session, session_revision: data.session_revision, can_close: true } });
+    }
+    expect(route.request().method()).toBe("POST");
+    requests.push(route.request().postDataJSON());
+    return route.fulfill({ json: { worker_session_id: session, closed_revision: data.session_revision + 1 } });
+  });
+  await page.goto(`/workers/${session}`);
+  await expect(page.getByLabel("Execution status")).toContainText("TaskAccepted");
+  await page.getByText("运行诊断", { exact: true }).click();
+  await page.getByRole("button", { name: "关闭会话" }).click();
+  expect(requests).toHaveLength(0);
+  await page.getByRole("button", { name: "确认关闭" }).click();
+  await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
+  expect(requests).toEqual([{ expected_session_revision: data.session_revision, idempotency_key: expect.any(String) }]);
+});
+
 test("keeps a terminal Task Session interactive and retries safely", async ({ page }) => {
   await mockFrontier(page);
   await keepEventStreamLive(page);
