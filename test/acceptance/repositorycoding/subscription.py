@@ -69,6 +69,13 @@ class Run(h["Acceptance"]):
         print(f"Task {task} created", flush=True)
         return task, view
 
+    def review_exchange(self, task, view, request):
+        # The operator owns this single-task stack. Do not expose this to the Worker.
+        from review_gate.bridge import exchange
+
+        require(view == "/api/v1/views/task_summary/" + task, "unexpected review target")
+        return exchange(self, dict(task=task, view=view), request, PROFILE, self.worker_image)
+
     def verify(self, schema, *, case=None, key=None, output=None, objects=None):
         case = case or CASES[self.args.target]
         key = key or self.args.target

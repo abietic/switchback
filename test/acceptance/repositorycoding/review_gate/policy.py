@@ -1,0 +1,116 @@
+"""Trusted side only. A preview can never satisfy a delivery review."""
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def require(test, reason):
+    if not test:
+        raise ValueError(reason)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def tree(root):
+    root = Path(root)
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*"), key=lambda p: os.fsencode(p.relative_to(root))):
+        require(not path.is_symlink(), "symlink in source")
+        if path.is_dir():
+            continue
+        require(path.is_file() and path.stat().st_nlink == 1, "non-regular file")
+        name = os.fsencode(path.relative_to(root))
+        mode = b"755" if path.stat().st_mode & 0o111 else b"644"
+        digest.update(name + b"\0" + mode + b"\0" + sha(path.read_bytes()).encode() + b"\n")
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class Delivery:
+    task: str
+    revision: int
+    run: str
+    session: str
+    artifact: str
+    digest: str
+    base: str
+    source: str
+
+    def check(self, patch):
+        for name in (self.task, self.run, self.session, self.artifact):
+            require(re.fullmatch(r"[A-Za-z0-9_-]{1,180}", name), "missing or invalid binding")
+        require(self.revision > 0 and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", self.base)
+                and re.fullmatch("[0-9a-f]{64}", self.source), "invalid revision")
+        require(patch and sha(patch) == self.digest, "artifact mismatch")
+
+    def replay(self, repo, patch, dest):
+        self.check(Path(patch).read_bytes())
+        tool = Path(__file__).resolve().parents[4] / "scripts/repository_workspace.py"
+        subprocess.run([sys.executable, "-IB", str(tool), "replay", "--repo", str(repo),
+                        "--commit", self.base, "--expect-source-sha256", self.source,
+                        "--patch", str(patch), "--sha256", self.digest, "--output", str(dest)],
+                       check=True, capture_output=True, timeout=60)
+        record = json.loads((dest / "manifest.json").read_bytes())
+        require((record["commit"], record["source_sha256"], record["patch_sha256"])
+                == (self.base, self.source, self.digest), "replay identity mismatch")
+        return dest / "source"
+
+
+def verify(root, verifier, mode, required, *, expected=None):
+    """Only operator programs run here. They own isolation of all candidate builds."""
+    require(mode in {"build", "test", "accept"} and required, "unconfigured check")
+    if expected:
+        require(sha(verifier.read_bytes()) == expected, "verifier changed")
+    digest = tree(root)
+    process = subprocess.run([sys.executable, "-IB", str(verifier), "--source", str(root),
+                              "--mode", mode], timeout=420, capture_output=True)
+    require(process.returncode in (0, 1) and len(process.stdout) <= 65536, "verifier unavailable")
+    if expected:
+        require(sha(verifier.read_bytes()) == expected, "verifier changed")
+    result = json.loads(process.stdout)
+    require(result["source"] == digest == tree(root) and result["mode"] == mode, "stale result")
+    require(result["status"] == ("pass" if not process.returncode else "fail"), "inconsistent result")
+    checks = result["checks"]
+    require(isinstance(checks, dict) and checks and all(type(v) is bool for v in checks.values()),
+            "invalid check result")
+    if process.returncode == 0:
+        require((mode == "build" or set(required) <= checks.keys()) and all(checks.values()),
+                "incomplete pass")
+    else:
+        require(not all(checks.values()) and result.get("feedback"), "missing failure evidence")
+        safe_feedback(result["feedback"])
+    return result
+
+
+def safe_feedback(feedback):
+    require(isinstance(feedback, str) and 0 < len(feedback) <= 1600 and
+            not any(ord(c) < 32 for c in feedback), "unsafe feedback")
+
+
+def review(delivery, root, verifier, required, artifact_dir, *, allow_rework, expected=None):
+    result = verify(root, verifier, "accept", required, expected=expected)
+    if result["status"] == "pass":
+        decision = "ready_for_acceptance"
+    else:
+        decision = "rework" if allow_rework else "not_accepted"
+    report = dict(delivery=asdict(delivery), result=result, decision=decision)
+    with (artifact_dir / "review.json").open("x") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+    return report
+
+
+def rework_request(report, current):
+    require(report["decision"] == "rework" and report["delivery"] == asdict(current), "stale target")
+    feedback = report["result"]["feedback"]
+    safe_feedback(feedback)
+    key = sha(json.dumps(report["delivery"], sort_keys=True).encode())
+    return dict(schema_version="gateway.task_command.v1", idempotency_key="gate-" + key[:32],
+                target_artifact_id=current.artifact, expected_task_revision=current.revision,
+                message=feedback)

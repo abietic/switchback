@@ -1,0 +1,10 @@
+#!/usr/bin/env -S python3 -IB
+"""Read one JSON request on the dedicated deployment host."""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test/acceptance/repositorycoding"))
+from review_gate.stack import main
+
+if __name__ == "__main__":
+    main()
