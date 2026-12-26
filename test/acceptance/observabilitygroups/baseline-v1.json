@@ -1208,6 +1208,10 @@
       "sha256": "3991c4ccc1de1202611bfb63f3c9ca3bc7a7fcfede7c74af6fd54c094fd1437b"
     },
     {
+      "id": "internal/localproduct/TestStartupQuarantinesUnhealthyRuntimeOnWrongEngine",
+      "sha256": "a1943e713bd106536567839ac6a06471c962d81ffcc185da9b4cd37d3439e188"
+    },
+    {
       "id": "internal/localproduct/TestStartupQuarantinesWrongEngineBeforeCredentials",
       "sha256": "9adee9ed0d6c8c7ef8bfecd992117baba4729d7e873b03b8a60cdf1dc0e9343b"
     },
@@ -2662,6 +2666,7 @@
         "internal/localproduct/TestStartupPendingTerminalIsSettledBeforeFreshHeartbeatBarrier",
         "internal/localproduct/TestStartupPinsVerifiedLegacyRuntimeBeforeLaterRemoval",
         "internal/localproduct/TestStartupQuarantinesMissingUnpinnedRuntime",
+        "internal/localproduct/TestStartupQuarantinesUnhealthyRuntimeOnWrongEngine",
         "internal/localproduct/TestStartupQuarantinesWrongEngineBeforeCredentials",
         "internal/localproduct/TestStartupRecoverySignalStopsReconnectBeforeFreshHeartbeat",
         "internal/localproduct/TestStartupRejectionReconcilesRuntimeMarkedUnhealthyByWatchdog",

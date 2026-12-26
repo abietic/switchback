@@ -569,6 +569,30 @@ func TestStartupFindsExitBeforeFreshHeartbeat(t *testing.T) {
 	}
 }
 
+func TestStartupQuarantinesUnhealthyRuntimeOnWrongEngine(t *testing.T) {
+	runner, live, engine, control := newLiveLossRunner(t)
+	delete(runner.runtimes, live.identity.RuntimeInstanceID)
+	ctx := context.Background()
+	if _, err := runner.pool.Exec(ctx, `UPDATE runtime_instances SET status='unhealthy',revision=revision+1`); err != nil {
+		t.Fatal(err)
+	}
+	runner.reconciler = workerapp.UnownedRuntimeReconciler{Store: runner.loss.Store, Cleaner: engine, Control: control, IDs: randomIDs{}, Now: runner.now}
+	engine.Err = workerapp.ErrRuntimeEngineMismatch
+	if err := runner.rejectUnownedRuntimes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.rejectUnownedRuntimes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(control.Fences) != 0 || len(engine.CleanupRequests) != 1 || engine.CleanupRequests[0].EngineID != "engine-lost" || runner.beginRuntimeAdoption(live.identity.RuntimeInstanceID) {
+		t.Fatal("wrong Engine led to fencing or another cleanup attempt")
+	}
+	var intact bool
+	if err := runner.pool.QueryRow(ctx, `SELECT status='unhealthy' AND docker_engine_id='engine-lost' AND NOT cleanup_confirmed AND (SELECT status='running' AND revision=3 FROM tasks) FROM runtime_instances`).Scan(&intact); err != nil || !intact {
+		t.Fatalf("changed the unverified Runtime: %v", err)
+	}
+}
+
 func TestStartupQuarantinesWrongEngineBeforeCredentials(t *testing.T) {
 	runner, live, engine, control := newLiveLossRunner(t)
 	delete(runner.runtimes, live.identity.RuntimeInstanceID)

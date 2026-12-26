@@ -31,19 +31,24 @@ func (runner *runtimeRunner) inspectStartupEngine(ctx context.Context, sessionID
 	}
 	if seen.EngineID == "" || (owner != "" && seen.EngineID != owner) || (owner == "" && !seen.Exists) ||
 		(seen.Exists && (seen.ContainerID != containerID || seen.Generation != generation)) {
-		runner.mu.Lock()
-		if runner.unverifiedEngines == nil {
-			runner.unverifiedEngines = make(map[string]bool)
-		}
-		runner.unverifiedEngines[runtimeID] = true
-		runner.mu.Unlock()
-		slog.Warn("defer Runtime until Backend restarts on verified Docker Engine", "runtime_instance_id", runtimeID)
-		return seen, errRuntimeEngineUnproven
+		return seen, runner.deferUnverifiedEngine(runtimeID)
 	}
 	if owner == "" {
 		err = workerpostgres.PinRestoredRuntimeEngine(ctx, runner.pool, sessionID, runtimeID, seen)
 	}
 	return seen, err
+}
+
+func (runner *runtimeRunner) deferUnverifiedEngine(runtimeID string) error {
+	runner.mu.Lock()
+	if runner.unverifiedEngines == nil {
+		runner.unverifiedEngines = make(map[string]bool)
+	}
+	runner.unverifiedEngines[runtimeID] = true
+	runner.mu.Unlock()
+	slog.Warn("defer Runtime until Backend restarts on verified Docker Engine", "runtime_instance_id", runtimeID)
+
+	return errRuntimeEngineUnproven
 }
 
 func (runner *runtimeRunner) reconcileUnownedRuntime(ctx context.Context, c workerapp.ReconcileUnownedRuntimeCommand) (workerapp.RuntimeLossResult, error) {
@@ -59,7 +64,13 @@ func (runner *runtimeRunner) reconcileUnownedRuntime(ctx context.Context, c work
 		owner = seen.EngineID
 	}
 	c.EngineID = owner
-	return runner.reconciler.Execute(ctx, c)
+	result, err := runner.reconciler.Execute(ctx, c)
+	// An unhealthy Runtime can skip live restore and reach cleanup directly.
+	// Only the pre-effect Engine mismatch is safe to quarantine here.
+	if errors.Is(err, workerapp.ErrRuntimeEngineMismatch) {
+		return result, runner.deferUnverifiedEngine(c.RuntimeInstanceID)
+	}
+	return result, err
 }
 
 // Automatic replacement is optional. A confirmed container or ACP exit needs a

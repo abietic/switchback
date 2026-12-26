@@ -276,8 +276,11 @@ func (p *Provisioner) Cleanup(
 	}
 	if request.EngineID != "" {
 		actual, err := p.cleanupEngineID(ctx)
-		if err != nil || actual != request.EngineID {
-			return observation, fmt.Errorf("runtime cleanup engine identity mismatch")
+		if err != nil {
+			return observation, fmt.Errorf("read Runtime cleanup Engine: %w", err)
+		}
+		if actual != request.EngineID {
+			return observation, application.ErrRuntimeEngineMismatch
 		}
 	}
 	p.mu.Lock()
