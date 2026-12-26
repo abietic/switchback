@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 报告与补丁能否复用 | 真实 Kimi Code 完整交付。正式补丁可重放，报告里手写的 diff 无法应用 | [12 月 26 日交付核对](#报告与模型观测一致吗)，隔离 Ubuntu ARM64 |
 | 工具执行完，报告未送达 | 真实 DeepSeek 在旧版中断。修复后另下一单，模型可见文本、ACP 和报告正文一致 | [12 月 26 日流式报告对照](#工具完成后为什么没有报告)，隔离 Ubuntu ARM64 |
+| Worker 退出，任务仍在运行 | 关闭自动替换时，五种已确认的退出都转为等待用户，无重发 | [12 月 26 日主线复测](#worker-退出后还会卡住吗)，隔离 Ubuntu ARM64、模拟上游 |
 | Codex relay 冷恢复 | 已交付任务可恢复。活跃 Turn 中断后，修复版能恢复原 Session，仍需核对工具是否已写入 | [12 月 25 日修复前后](#为什么两次都是-waiting_user)，隔离 Lima、假上游 |
 | 固定仓库交付 | Switchback 与 YHC 均产出非空补丁，独立重放并验收 | [12 月 3 日固定响应](repository-coding-2026-12-03.md)，真实模型 0 次 |
 | 个人 Codex 订阅 | 先后两单均回读 `completed` | [真实订阅两单](repository-coding-2026-12-03.md#个人-codex-订阅的两单正式验收)，仓库提交与补丁分列 |
@@ -56,16 +57,17 @@ Codex 复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpc
 
 ### Worker 退出后还会卡住吗
 
-同一台隔离 Linux 在默认设置 `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0` 下，用真实 Docker、Codex ACP 和本地模拟上游复现。每种故障用独立 Task，等模拟上游收到请求再注入。观测到清理完成后才重启测试 Backend。
+从 GitHub 重新克隆 [`060c055`](https://github.com/abietic/switchback/commit/060c055634fbf38ed46cfc613e752748b9e78dcf)，重建 Backend、Web 和 Worker。两版都给任务提供 `7ba488d` 的只读快照，使用真实 Docker 和 Codex ACP，关闭自动替换。Worker 只连隔离网络，LiteLLM 的上游地址指向模拟服务。每种故障用独立 Task，等模拟上游收到请求再注入。
 
-| 核对项 | `7ba488d` | 本次退出处理修复 |
+| 核对项 | `7ba488d` | `060c055` |
 | --- | --- | --- |
-| 强制终止 Worker 容器 | 退出码 137，约 57 秒后 Task 和页面仍为 `running` | 约 1.8 秒后 Task 和页面均为 `waiting_user`，原因为 `runtime_lost`，同代容器已清理 |
-| 移除容器、终止 ACP 或仅终止 Codex 子进程 | 未测 | 各一单，约 0.9 至 2.2 秒确认等待和清理。原 Run 和 Turn 失败，无替换或重发 |
-| 容器改名和健康对照 | 未测 | 仅改名时继续执行，随后终止才判丢失。独立健康任务交付的 970 个字符与固定回答一致，只出现一次 |
-| 用户操作与重启 | 未测 | 390 像素宽度下取消并关闭，回读配额归零。整组 6 单结束后重启 Backend，Task、Run、Turn 仍各 6 条，健康任务的报告摘要未变 |
+| 强制终止 Worker 容器 | 退出码 137，约 57 秒后 Task 和查询结果仍为 `running` | 退出码 137，0.91 秒后确认等待和清理。桌面端回读 `waiting_user` |
+| 移除容器、终止 ACP、仅终止 Codex 子进程 | 未测 | 分别为 0.93、0.48、2.08 秒。两次进程退出均记录 `acp_eof` |
+| 容器改名后再终止 | 未测 | 改名 8 秒后原容器仍在运行。终止后 1.76 秒确认等待和清理 |
+| 健康对照 | 未测 | 6.44 秒交付。固定回答由“对照开始。”、480 次“读完”和“校验结束。”组成，970 个字符在正文中完整出现一次 |
+| 用户操作与重启 | 未测 | 390 像素宽度下确认取消第一单，再关闭会话，配额回到 0。整组结束后重启 Backend，Task、Run、Turn 和模拟请求仍各 6 条，健康单报告摘要未变 |
 
-这些时间是单次采样。处理新故障时按[执行中断](../guides/troubleshooting.md#执行中断)核对所属 Engine 和同代容器。模拟故障没有动用真实模型。
+`060c055` 的故障处理用时从发起操作算到 Task 与查询结果均为 `waiting_user` 且同代清理已确认。每种故障只测一次。五单各记一次 `runtime_lost`，原 Run 和 Turn 失败，没有替换或重发。Engine 归属无法确认时，[保留现场](../architecture/m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)，不能套用表中时间。
 
 ## 为什么两次都是 `waiting_user`
 

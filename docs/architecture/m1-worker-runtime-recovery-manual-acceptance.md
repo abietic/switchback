@@ -4,9 +4,17 @@
 
 _目标：证明 Runtime generation 可以安全替换一次，同时逻辑执行 identity、原 deadline 和持久证据保持一致。_
 
+## 默认部署如何复测退出
+
+保持 `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED=0`。按[独立测试库说明](../contributing/verification.md#postgresql-与完整-go-回归)运行集成测试并检查跳过项。[退出回归](../../internal/localproduct/runtime_live_loss_integration_test.go)用模拟容器状态核对任务、旧记录归属和清理。用 Node.js 24 从仓库根目录运行 `node --test images/worker/codex-acp-lifecycle.test.cjs`，核对哪些子进程退出会关闭 ACP。这两步不调用模型。
+
+验证真实容器时，按[主线六单对照](../status/README.md#worker-退出后还会卡住吗)在独立 Engine 上使用测试占位密钥和隔离的模拟上游。每种故障单独创建 Task，让上游发出首段文本后暂缓结束。核对原容器 ID、Session、Run 和代次后再操作，保持 Backend 运行，按[默认部署退出处理](m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)检查。健康单正常结束。最后重启测试 Backend，核对六单历史、报告摘要和请求总数。
+
+这组手工对照不运行下方的真实 DeepSeek 基线。[首报模拟服务](../../test/acceptance/firstreport/stub_upstream.py)会在最多 25 秒后继续答复，首报脚本要求交付成功，不能据此判断异常退出。
+
 ## 通过标准
 
-验收必须同时满足：
+启用自动替换后，核对以下各项。
 
 - 一个 eligible hard signal 只产生一个 incident 和一个 replacement
 - WorkerSession、WorkerRun、AgentSession 与 WorkingCopy 不变
