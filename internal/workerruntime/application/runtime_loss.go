@@ -16,6 +16,9 @@ type ObserveRuntimeLossCommand struct {
 	RuntimeInstanceID       string
 	ExpectedContainerID     string
 	RuntimeGeneration       uint64
+	ExpectedRuntimeStatus   string
+	ExpectedChannelEpoch    uint64
+	CheckIgnoredTerminal    bool
 	ExpectedSessionRevision uint64
 	ExpectedRunRevision     uint64
 	ExpectedTurnRevision    uint64
@@ -26,16 +29,18 @@ type ObserveRuntimeLossCommand struct {
 }
 
 type RuntimeLossRecord struct {
-	Command          ObserveRuntimeLossCommand
-	Inspection       RuntimeInspection
-	FenceStatus      string
-	ExpectedStatus   string
-	TaskTransitionID string
-	EventID          string
-	Now              time.Time
+	UnownedCleanupConfirmed bool
+	Command                 ObserveRuntimeLossCommand
+	Inspection              RuntimeInspection
+	FenceStatus             string
+	ExpectedStatus          string
+	TaskTransitionID        string
+	EventID                 string
+	Now                     time.Time
 }
 
 type ReconcileUnownedRuntimeCommand struct {
+	EngineID                string
 	TenantID                string
 	WorkerSessionID         string
 	WorkerRunID             string
@@ -71,6 +76,7 @@ func (service UnownedRuntimeReconciler) Execute(
 		return RuntimeLossResult{}, err
 	}
 	cleanup, err := service.Cleaner.Cleanup(ctx, RuntimeCleanupRequest{
+		EngineID:            command.EngineID,
 		RuntimeInstanceID:   command.RuntimeInstanceID,
 		ExpectedContainerID: command.ExpectedContainerID,
 		Generation:          command.RuntimeGeneration,
@@ -78,7 +84,7 @@ func (service UnownedRuntimeReconciler) Execute(
 	if err != nil {
 		return RuntimeLossResult{}, fmt.Errorf("cleanup unowned Runtime: %w", err)
 	}
-	if !cleanup.Confirmed {
+	if !cleanup.Confirmed || cleanup.ContainerExists || cleanup.SecretVolumeExists {
 		return RuntimeLossResult{}, fmt.Errorf("cleanup unowned Runtime is unconfirmed")
 	}
 	fenceStatus := "confirmed"
@@ -94,7 +100,7 @@ func (service UnownedRuntimeReconciler) Execute(
 		return RuntimeLossResult{}, err
 	}
 	inspection := RuntimeInspection{
-		Exists: cleanup.ContainerExists, ContainerID: cleanup.ContainerRef,
+		EngineID: command.EngineID, Exists: cleanup.ContainerExists, ContainerID: cleanup.ContainerRef,
 		Generation: command.RuntimeGeneration, ObservedAt: cleanup.ObservedAt,
 	}
 	state, err := service.Store.RecordRuntimeLoss(ctx, RuntimeLossRecord{
@@ -110,7 +116,8 @@ func (service UnownedRuntimeReconciler) Execute(
 			IdempotencyKey:          command.IdempotencyKey,
 		},
 		Inspection: inspection, FenceStatus: fenceStatus, ExpectedStatus: command.RuntimeStatus,
-		TaskTransitionID: transitionID, EventID: eventID, Now: service.Now().UTC(),
+		UnownedCleanupConfirmed: true,
+		TaskTransitionID:        transitionID, EventID: eventID, Now: service.Now().UTC(),
 	})
 	if err != nil {
 		return RuntimeLossResult{}, err
@@ -171,9 +178,13 @@ type RuntimeLossStore interface {
 	RecordRuntimeLoss(context.Context, RuntimeLossRecord) (RuntimeLossState, error)
 }
 
+type RuntimeLossInspector interface {
+	InspectRuntimeLoss(ctx context.Context, runtimeID, expectedContainerID string) (RuntimeInspection, error)
+}
+
 type RuntimeLossService struct {
 	Store       RuntimeLossStore
-	Provisioner RuntimeProvisioner
+	Provisioner RuntimeLossInspector
 	Control     WorkerControl
 	IDs         AllocationIDGenerator
 	Now         func() time.Time
@@ -190,18 +201,23 @@ func (service RuntimeLossService) Observe(
 	if err := validateRuntimeLossCommand(command); err != nil {
 		return RuntimeLossResult{}, err
 	}
-	inspection, err := service.Provisioner.Inspect(ctx, command.RuntimeInstanceID)
+	inspection, err := service.Provisioner.InspectRuntimeLoss(ctx, command.RuntimeInstanceID, command.ExpectedContainerID)
 	if err != nil {
 		return RuntimeLossResult{}, fmt.Errorf("inspect Runtime loss evidence: %w", err)
 	}
-	if inspection.Exists && inspection.Running &&
-		inspection.ContainerID == command.ExpectedContainerID &&
-		inspection.Generation == command.RuntimeGeneration {
-		return RuntimeLossResult{Lost: false, Inspection: inspection}, nil
+	if inspection.Exists {
+		if inspection.ContainerID != command.ExpectedContainerID ||
+			inspection.Generation != command.RuntimeGeneration {
+			return RuntimeLossResult{}, fmt.Errorf("Runtime loss inspection identity conflict")
+		}
+		// A live container can still have a dead agent. An ignored terminal
+		// is only a lookup hint. The store must prove the exact ACP EOF.
+		if inspection.Running && !(command.CheckIgnoredTerminal && command.ExpectedChannelEpoch != 0) {
+			return RuntimeLossResult{Inspection: inspection}, nil
+		}
 	}
-	fenceStatus := "confirmed"
-	if err := service.Control.Fence(ctx, command.RuntimeInstanceID, command.RuntimeGeneration, "runtime_lost"); err != nil {
-		fenceStatus = "unconfirmed"
+	if err := ctx.Err(); err != nil {
+		return RuntimeLossResult{}, err
 	}
 	transitionID, err := service.IDs.NewID("task-transition-runtime-loss")
 	if err != nil {
@@ -212,11 +228,18 @@ func (service RuntimeLossService) Observe(
 		return RuntimeLossResult{}, err
 	}
 	state, err := service.Store.RecordRuntimeLoss(ctx, RuntimeLossRecord{
-		Command: command, Inspection: inspection, FenceStatus: fenceStatus,
+		Command: command, Inspection: inspection, FenceStatus: "unconfirmed",
+		ExpectedStatus:   command.ExpectedRuntimeStatus,
 		TaskTransitionID: transitionID, EventID: eventID, Now: service.Now().UTC(),
 	})
 	if err != nil {
 		return RuntimeLossResult{}, err
+	}
+	// A terminal event may have won the outcome lock during inspection.
+	// Never revoke its stream before the store commits the loss.
+	fenceStatus := "confirmed"
+	if err := service.Control.Fence(ctx, command.RuntimeInstanceID, command.RuntimeGeneration, "runtime_lost"); err != nil {
+		fenceStatus = "unconfirmed"
 	}
 	return RuntimeLossResult{
 		Lost: true, FenceStatus: fenceStatus, Inspection: inspection, State: state,
@@ -224,6 +247,11 @@ func (service RuntimeLossService) Observe(
 }
 
 func validateRuntimeLossCommand(command ObserveRuntimeLossCommand) error {
+	switch command.ExpectedRuntimeStatus {
+	case "", "active", "suspect", "unhealthy":
+	default:
+		return fmt.Errorf("Runtime status is not observable for loss")
+	}
 	if err := validateResidentIdentity(
 		command.TenantID, command.WorkerSessionID, command.WorkerRunID,
 		command.AgentTurnID, command.RuntimeInstanceID,

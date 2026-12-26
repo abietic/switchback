@@ -33,11 +33,12 @@ type CloseSessionResult struct {
 }
 
 type SessionCloseTarget struct {
-	Status       string
-	Revision     uint64
-	Busy         bool
-	Runtime      RuntimeCleanupRequest
-	PinnedEngine string
+	Status                 string
+	Revision               uint64
+	Busy                   bool
+	Runtime                RuntimeCleanupRequest
+	PinnedEngine           string
+	ConfirmedLossCleanupID string
 }
 
 // CloseEngine is used outside the database transaction. The immutable Runtime
@@ -112,7 +113,8 @@ func (t SessionCloseTarget) Check(rev uint64) error {
 	if t.Revision != rev {
 		return ErrCloseStale
 	}
-	if t.Busy || (t.Status != "interactive" && t.Status != "idle") {
+	reconciledLoss := t.Status == "lost" && t.ConfirmedLossCleanupID != "" && t.Runtime.RuntimeInstanceID == ""
+	if t.Busy || (t.Status != "interactive" && t.Status != "idle" && !reconciledLoss) {
 		return ErrCloseBusy
 	}
 	return nil

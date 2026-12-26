@@ -710,6 +710,8 @@ func normalizePartLifecycle(value string) string {
 
 func terminalDisplayStatus(stopReason string) string {
 	switch {
+	case stopReason == "runtime_lost":
+		return "failed"
 	case strings.Contains(strings.ToLower(stopReason), "cancel"):
 		return "cancelled"
 	case strings.Contains(strings.ToLower(stopReason), "timeout"),

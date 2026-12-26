@@ -91,6 +91,23 @@ func TestACPDisplayStreamCheckpointsSafeToolLifecycleAndTruncatesOutput(t *testi
 	}
 }
 
+func TestACPDisplayStreamMarksUnfinishedTextFailedOnRuntimeLoss(t *testing.T) {
+	stream := displayStream(t)
+	now := time.Now().UTC()
+	if _, err := stream.Start(now); err != nil {
+		t.Fatal(err)
+	}
+	applyDisplay(t, stream, 1, "agent_message_chunk", `{"messageId":"m1","content":{"type":"text","text":"Unfinished"}}`, now)
+	terminal, err := stream.Terminate("runtime_lost", now)
+	if err != nil || terminal.Checkpoint == nil || len(terminal.Checkpoint.Parts) != 1 ||
+		terminal.Checkpoint.Status != "failed" || terminal.Checkpoint.Parts[0].LifecycleStatus != "failed" {
+		t.Fatalf("interrupted display=%+v err=%v", terminal.Checkpoint, err)
+	}
+	if err := projectionapp.ValidateDisplayCheckpoint(*terminal.Checkpoint); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestACPDisplayStreamKeepsCheckpointOrderedAcrossClockRollback(t *testing.T) {
 	stream := displayStream(t)
 	base := time.Date(2026, time.July, 25, 14, 0, 0, 0, time.UTC)

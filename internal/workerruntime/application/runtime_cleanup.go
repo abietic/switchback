@@ -2,9 +2,13 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
+
+// ErrRuntimeEngineMismatch means cleanup stopped before touching any resource.
+var ErrRuntimeEngineMismatch = errors.New("runtime cleanup engine identity mismatch")
 
 type BeginRuntimeCleanupCommand struct {
 	EngineID                string

@@ -391,15 +391,9 @@ export function useWorkerCommandAuthority(input: AuthorityInput) {
       ),
       [isRetryMutationBlocked],
     ),
-    taskDecisionAuthorityKey: `${authority.generation(taskDecisionScopeKeyFor(
-      "accept",
-      input.worker.bound_task_id,
-      input.worker.worker_session_id,
-    ))}-${authority.generation(taskDecisionScopeKeyFor(
-      "rework",
-      input.worker.bound_task_id,
-      input.worker.worker_session_id,
-    ))}`,
+    taskDecisionAuthorityKey: ["accept", "rework", "cancel"].map((action) =>
+      authority.generation(taskDecisionScopeKeyFor(action, input.worker.bound_task_id, input.worker.worker_session_id))
+    ).join("-"),
   };
 }
 
@@ -478,8 +472,10 @@ function taskDecisionAttemptAuthorized(
   availableActions: ActionRef[],
 ): boolean {
   const request = attempt.request;
-  if ((request.action !== "accept" && request.action !== "rework") ||
-    attempt.workerSessionId !== worker.worker_session_id ||
+  if (!["accept", "rework", "cancel"].includes(request.action)) return false;
+  if (request.action === "cancel" && (worker.status !== "lost" || worker.task_status !== "waiting_user" ||
+    worker.run_status !== "failed" || worker.turn_status !== "failed")) return false;
+  if (attempt.workerSessionId !== worker.worker_session_id ||
     request.taskId !== worker.bound_task_id ||
     request.expectedTaskRevision !== worker.task_revision) return false;
   return availableActions.some((action) =>

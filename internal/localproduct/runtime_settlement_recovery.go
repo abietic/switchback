@@ -302,7 +302,9 @@ func (runner *runtimeRunner) reconcilePendingTurnSettlement(
 			if recoveryErr != nil {
 				return runtimeTurnSettlementCheckpoint{}, recoveryErr
 			}
-			if !opened {
+			// When replacement is disabled the committed ignore hands the
+			// exact EOF to the loss observer or startup reconciliation.
+			if !opened && runner.configuration.RuntimeRecoveryEnabled {
 				return runtimeTurnSettlementCheckpoint{}, fmt.Errorf(
 					"pending Runtime recovery signal could not open recovery",
 				)

@@ -31,7 +31,7 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
   const [refreshCount, setRefreshCount] = useState(0);
   const [readFailed, setReadFailed] = useState(false);
   const submitting = useRef(false);
-  const eligibleState = status === "idle" || status === "interactive";
+  const eligibleState = status === "idle" || status === "interactive" || status === "lost";
   useEffect(() => {
     setAllowed(undefined);
     setReadFailed(false);

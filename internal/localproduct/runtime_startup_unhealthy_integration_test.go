@@ -20,6 +20,9 @@ func TestStartupRejectionReconcilesRuntimeMarkedUnhealthyByWatchdog(t *testing.T
 	now := resumeAt.Add(workerapp.RuntimeUnhealthyAfter + time.Second)
 	seedBackendDeadlineClaimGraph(t, pool, resumeAt.Add(24*time.Hour))
 	const runtimeID, sessionID = "runtime-deadline-claim", "session-deadline-claim"
+	if _, err := pool.Exec(ctx, `UPDATE runtime_instances SET docker_engine_id='test-engine' WHERE runtime_instance_id=$1`, runtimeID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `
 INSERT INTO runtime_control_channels
  (runtime_instance_id,worker_session_id,runtime_generation,channel_epoch,

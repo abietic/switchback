@@ -736,37 +736,38 @@ ORDER BY sequence`,
 	rows.Close()
 
 	for _, command := range accepted {
-		tag := strconv.FormatUint(
-			command.RuntimeGeneration,
-			10,
-		) + "/" + strconv.FormatUint(
-			command.HeartbeatSequence,
-			10,
-		)
-		if _, err := recordRuntimeHeartbeatTx(
-			ctx,
-			tx,
-			application.RecordRuntimeHeartbeat{
-				Command: command,
-				ScheduledCommandID: "runtime-heartbeat-repair/" +
-					row.RuntimeInstanceID + "/" + tag +
-					"/suspect",
-				SuspectDueAt: command.ReceivedAt.Add(
-					application.RuntimeSuspectAfter,
-				),
-				UnhealthyDueAt: command.ReceivedAt.Add(
-					application.RuntimeUnhealthyAfter,
-				),
-			},
-		); err != nil {
-			return false,
-				fmt.Errorf(
-					"project accepted Runtime heartbeat evidence: %w",
-					err,
-				)
+		if err := projectAcceptedHeartbeat(ctx, tx, command); err != nil {
+			return false, fmt.Errorf("project accepted Runtime heartbeat evidence: %w", err)
 		}
 	}
 	return len(accepted) != 0, nil
+}
+
+func projectAcceptedHeartbeat(ctx context.Context, tx platformpostgres.Tx, command application.ObserveRuntimeHeartbeatCommand) error {
+	tag := strconv.FormatUint(
+		command.RuntimeGeneration,
+		10,
+	) + "/" + strconv.FormatUint(
+		command.HeartbeatSequence,
+		10,
+	)
+	_, err := recordRuntimeHeartbeatTx(
+		ctx,
+		tx,
+		application.RecordRuntimeHeartbeat{
+			Command: command,
+			ScheduledCommandID: "runtime-heartbeat-repair/" +
+				command.RuntimeInstanceID + "/" + tag +
+				"/suspect",
+			SuspectDueAt: command.ReceivedAt.Add(
+				application.RuntimeSuspectAfter,
+			),
+			UnhealthyDueAt: command.ReceivedAt.Add(
+				application.RuntimeUnhealthyAfter,
+			),
+		},
+	)
+	return err
 }
 
 func markRuntimeFirstHeartbeatSuspect(

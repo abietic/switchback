@@ -112,6 +112,8 @@ type sessionUpdate struct {
 	Title         string          `json:"title"`
 	Status        string          `json:"status"`
 	RawInput      json.RawMessage `json:"rawInput"`
+	Kind          json.RawMessage `json:"kind"`
+	RawOutput     json.RawMessage `json:"rawOutput"`
 }
 
 type contentBlock struct {
@@ -120,10 +122,12 @@ type contentBlock struct {
 }
 
 type verification struct {
-	ID      string
-	Title   string
-	Command string
-	Status  string
+	ID       string
+	Title    string
+	Command  string
+	Status   string
+	Kind     string
+	ExitCode *int
 }
 
 func BuildTurnEvidence(input BuildTurnEvidenceInput) (TurnEvidenceBundle, error) {
@@ -394,6 +398,18 @@ func buildReports(events []rawTraceEvent, noFilesChanged bool, targetKey string)
 			if command := commandFromRawInput(update.RawInput); command != "" {
 				call.Command = command
 			}
+			// ACP may send kind on the first frame and only the result on
+			// a later one. These optional fields must not block delivery.
+			var kind string
+			if len(update.Kind) != 0 && json.Unmarshal(update.Kind, &kind) == nil && kind != "" {
+				call.Kind = kind
+			}
+			var result struct {
+				ExitCode *int `json:"exit_code"`
+			}
+			if len(update.RawOutput) != 0 && json.Unmarshal(update.RawOutput, &result) == nil && result.ExitCode != nil {
+				call.ExitCode = result.ExitCode
+			}
 			if status := strings.TrimSpace(update.Status); status != "" {
 				call.Status = status
 			}
@@ -437,7 +453,26 @@ func renderReport(markdown string, noFilesChanged bool, order []string, verifica
 	written := 0
 	for _, id := range order {
 		call := verifications[id]
-		if call == nil || !isVerification(call) {
+		if call == nil {
+			continue
+		}
+		if call.Command == "" && (call.Kind == "search" || call.Kind == "read") {
+			// A title can contain a private query or path. Report only
+			// structured evidence, without inferring a shell command.
+			status := call.Status
+			switch status {
+			case "pending", "in_progress", "completed", "failed":
+			default:
+				status = "status unknown"
+			}
+			if call.ExitCode != nil {
+				status += fmt.Sprintf(", exit code %d", *call.ExitCode)
+			}
+			fmt.Fprintf(&report, "- ACP %s (%s)\n", call.Kind, status)
+			written++
+			continue
+		}
+		if !isVerification(call) {
 			continue
 		}
 		report.WriteString("- ")

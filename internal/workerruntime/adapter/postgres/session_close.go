@@ -19,17 +19,32 @@ func readCloseTarget(ctx context.Context, q interface {
 }, c app.CloseSessionCommand) (app.SessionCloseTarget, error) {
 	const query = `SELECT s.status,s.session_revision,
  (s.active_worker_run_id IS NOT NULL OR s.bound_task_id IS NOT NULL OR
+ (reservation.engine_id IS NOT NULL AND r.docker_engine_id IS NOT NULL AND reservation.engine_id<>r.docker_engine_id) OR
  EXISTS (SELECT 1 FROM session_task_queue_entries WHERE worker_session_id=s.worker_session_id AND status IN ('pending','permit_issued')) OR
  EXISTS (SELECT 1 FROM session_dispatch_permits WHERE worker_session_id=s.worker_session_id AND status='active' AND expires_at>statement_timestamp()) OR
  EXISTS (SELECT 1 FROM tasks WHERE (worker_session_id=s.worker_session_id OR (worker_session_id IS NULL AND requested_worker_session_id=s.worker_session_id)) AND status NOT IN ('completed','failed','cancelled')) OR
  EXISTS (SELECT 1 FROM worker_runs WHERE worker_session_id=s.worker_session_id AND status IN ('starting','running','waiting_user'))),
  COALESCE(s.active_runtime_instance_id,''),COALESCE(r.container_id,''),COALESCE(r.generation,0),
- COALESCE((SELECT fr.engine_id FROM first_report_capacity_reservations fr JOIN session_dispatch_permits p USING(permit_id)
- WHERE p.worker_session_id=s.worker_session_id),'')
+ COALESCE(reservation.engine_id,r.docker_engine_id,''),
+ COALESCE((SELECT i.cleanup_diagnostic->>'scheduled_command_id'
+   FROM runtime_instances i
+   WHERE s.status='lost' AND s.active_runtime_instance_id IS NULL AND i.worker_session_id=s.worker_session_id
+     AND i.generation=s.runtime_generation AND i.status='terminated' AND i.cleanup_confirmed
+     AND i.cleanup_diagnostic->>'status'='confirmed' AND i.cleanup_diagnostic->>'fence_status'='confirmed'
+     AND i.loss_diagnostic->>'idempotency_key' IN (
+       'live-loss/' || i.runtime_instance_id || '/' || i.generation::text,
+       'backend-restart/' || i.runtime_instance_id || '/' || i.generation::text,
+       'startup-failed/' || i.runtime_instance_id)
+     AND i.cleanup_diagnostic->>'engine_id'=i.docker_engine_id
+     AND (reservation.engine_id IS NULL OR i.cleanup_diagnostic->>'engine_id'=reservation.engine_id)
+     AND NOT EXISTS (SELECT 1 FROM worker_turn_settlements x WHERE x.worker_session_id=s.worker_session_id AND x.phase<>'completed')
+     AND NOT EXISTS (SELECT 1 FROM runtime_recovery_incidents x WHERE x.worker_session_id=s.worker_session_id AND x.phase NOT IN ('recovered','exhausted'))),'')
  FROM worker_sessions s LEFT JOIN runtime_instances r ON r.runtime_instance_id=s.active_runtime_instance_id AND r.worker_session_id=s.worker_session_id
+ LEFT JOIN LATERAL (SELECT (SELECT fr.engine_id FROM first_report_capacity_reservations fr JOIN session_dispatch_permits p USING(permit_id)
+ WHERE p.worker_session_id=s.worker_session_id) AS engine_id) reservation ON true
  WHERE s.tenant_id=$1 AND s.user_id=$2 AND s.workspace_id=$3 AND s.worker_session_id=$4`
 	var t app.SessionCloseTarget
-	err := q.QueryRow(ctx, query, c.TenantID, c.ActorID, c.WorkspaceID, c.SessionID).Scan(&t.Status, &t.Revision, &t.Busy, &t.Runtime.RuntimeInstanceID, &t.Runtime.ExpectedContainerID, &t.Runtime.Generation, &t.PinnedEngine)
+	err := q.QueryRow(ctx, query, c.TenantID, c.ActorID, c.WorkspaceID, c.SessionID).Scan(&t.Status, &t.Revision, &t.Busy, &t.Runtime.RuntimeInstanceID, &t.Runtime.ExpectedContainerID, &t.Runtime.Generation, &t.PinnedEngine, &t.ConfirmedLossCleanupID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, app.ErrCloseTargetUnavailable
 	}
@@ -74,7 +89,7 @@ func (store *RuntimeCleanupStore) CommitSessionClose(ctx context.Context, c app.
 		if actual.Runtime.RuntimeInstanceID != "" && (engineID == "" || (actual.PinnedEngine != "" && actual.PinnedEngine != engineID)) {
 			return fmt.Errorf("runtime owner engine mismatch")
 		}
-		if actual.Runtime != target.Runtime || actual.PinnedEngine != target.PinnedEngine {
+		if actual.Runtime != target.Runtime || actual.PinnedEngine != target.PinnedEngine || actual.ConfirmedLossCleanupID != target.ConfirmedLossCleanupID {
 			return app.ErrCloseStale
 		}
 		result, err = commitCloseSession(ctx, tx, c, actual, digest, engineID)
@@ -127,6 +142,11 @@ func commitCloseSession(ctx context.Context, tx platform.Tx, c app.CloseSessionC
 	}
 	if _, err := tx.Exec(ctx, `UPDATE worker_sessions SET status='closed',session_revision=session_revision+1,terminal_at=$2,terminal_reason='owner_closed',updated_at=$2 WHERE worker_session_id=$1`, c.SessionID, now); err != nil {
 		return result, err
+	}
+	if t.ConfirmedLossCleanupID != "" {
+		if err := releaseClosedSessionCapacity(ctx, tx, c.SessionID, t.ConfirmedLossCleanupID); err != nil {
+			return result, err
+		}
 	}
 	if err := releaseContinuitySlot(ctx, tx, lifecycleSession{TenantID: c.TenantID, UserID: c.ActorID}, now); err != nil {
 		return result, err

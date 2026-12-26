@@ -30,8 +30,9 @@ var fixedAgentEnvironment = []string{
 }
 
 func fixedCommand() *exec.Cmd {
-	command := exec.Command(codexACPBinary)
-	command.Args = []string{codexACPBinary}
+	// Pass the lifecycle hook to this process only. NODE_OPTIONS would also
+	// change how Node tools launched inside the WorkingCopy start up.
+	command := exec.Command("/usr/local/bin/node", "--require", "/opt/switchback/codex-acp-lifecycle.cjs", codexACPBinary)
 	command.Env = append([]string(nil), fixedAgentEnvironment...)
 	if os.Geteuid() == 0 {
 		command.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{

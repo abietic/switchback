@@ -82,6 +82,7 @@ type runtimeRunner struct {
 	pauses                       taskapp.TaskPauseService
 	taskActions                  taskapp.TaskActionService
 	reconciler                   workerapp.UnownedRuntimeReconciler
+	loss                         workerapp.RuntimeLossService
 	cleanup                      workerapp.RuntimeCleanupService
 	recoveryStore                *workerpostgres.RuntimeRecoveryStore
 	failures                     *workerpostgres.RuntimeFailureObserver
@@ -105,6 +106,7 @@ type runtimeRunner struct {
 	mu                 sync.Mutex
 	runtimes           map[string]*liveRuntime
 	adoptingRuntimeIDs map[string]struct{}
+	unverifiedEngines  map[string]bool
 	turnSupervisors    activeTurnSupervisors
 }
 
@@ -168,6 +170,7 @@ func (supervisors *activeTurnSupervisors) stopAndWait() {
 
 type liveRuntime struct {
 	mu             sync.Mutex
+	lost           atomic.Bool
 	identity       controlgrpc.RuntimeIdentity
 	agentSessionID string
 	storage        workerapp.SessionStorage
@@ -422,6 +425,10 @@ func newRuntimeRunner(
 		Store: workerpostgres.NewRuntimeLossStore(pool), Cleaner: provisioner,
 		Control: hub, IDs: ids, Now: now,
 	}
+	runner.loss = workerapp.RuntimeLossService{
+		Store: runner.reconciler.Store, Provisioner: provisioner,
+		Control: hub, IDs: ids, Now: now,
+	}
 	runner.cleanup = workerapp.RuntimeCleanupService{
 		Store: workerpostgres.NewRuntimeCleanupStore(pool), Cleaner: provisioner,
 		Control: runtimeObservationCleanupControl{WorkerControl: hub, runner: runner}, IDs: ids, Now: now, RetryDelay: time.Minute,
@@ -630,6 +637,16 @@ func (runner *runtimeRunner) Run(ctx context.Context) error {
 		if err := runner.rejectUnownedRuntimes(ctx); err != nil {
 			return err
 		}
+		// An unrelated start or pending settlement may block runOnce.
+		lossDone := make(chan struct{})
+		go func() {
+			defer close(lossDone)
+			runner.watchRunningRuntimeLoss(workerCtx)
+		}()
+		defer func() {
+			cancelWorkers()
+			<-lossDone
+		}()
 	}
 	runner.startupReady.Store(true)
 	for _, restored := range restoredTurns {
@@ -1036,13 +1053,14 @@ func (handler localScheduledCommandHandler) HandleScheduledCommand(
 }
 
 func (runner *runtimeRunner) cleanupTerminalRuntime(ctx context.Context) error {
-	// Exhausted incidents and committed startup/unowned loss rediscover cleanup
+	// Exhausted incidents and committed startup, unowned or live loss rediscover cleanup
 	// after a crash before its first effect. Draining runtimes are already owned
 	// by ScheduledCommand; excluding them preserves the existing retry backoff.
 	var sessionID, runtimeID, containerID string
 	var sessionRevision, runtimeRevision, generation uint64
+	var lost bool
 	err := runner.pool.QueryRow(ctx, `SELECT session.worker_session_id,runtime.runtime_instance_id,
-       COALESCE(runtime.container_id,''),session.session_revision,runtime.revision,runtime.generation
+       COALESCE(runtime.container_id,''),session.session_revision,runtime.revision,runtime.generation,session.status='lost'
 FROM worker_sessions session
 JOIN runtime_instances runtime ON runtime.runtime_instance_id=session.active_runtime_instance_id
 WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
@@ -1050,6 +1068,7 @@ WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
     (session.status='lost' AND runtime.status='lost'
       AND runtime.loss_diagnostic->>'idempotency_key' IN (
         'startup-failed/' || runtime.runtime_instance_id,
+        'live-loss/' || runtime.runtime_instance_id || '/' || runtime.generation::text,
         'backend-restart/' || runtime.runtime_instance_id || '/' || runtime.generation::text)
       AND NOT EXISTS (
         SELECT 1 FROM runtime_recovery_incidents incident
@@ -1073,12 +1092,20 @@ WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
   AND runtime.status IN ('starting','active','lost')
 ORDER BY session.updated_at,session.worker_session_id LIMIT 1`, runner.configuration.Profile.TenantID,
 		runner.configuration.actorIDs()).Scan(
-		&sessionID, &runtimeID, &containerID, &sessionRevision, &runtimeRevision, &generation)
+		&sessionID, &runtimeID, &containerID, &sessionRevision, &runtimeRevision, &generation, &lost)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if lost {
+		// A successful loss commit can outlive its response to the observer.
+		runner.mu.Lock()
+		if live := runner.runtimes[runtimeID]; live != nil && uint64(live.identity.RuntimeGeneration) == generation {
+			live.lost.Store(true)
+		}
+		runner.mu.Unlock()
 	}
 	result, err := runner.cleanup.Cleanup(ctx, workerapp.BeginRuntimeCleanupCommand{
 		TenantID: runner.configuration.Profile.TenantID, WorkerSessionID: sessionID,
@@ -1262,6 +1289,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 		WorkerSessionID: started.Ownership.WorkerSessionID,
 		WorkerRunID:     started.Ownership.WorkerRunID, AgentTurnID: started.Ownership.AgentTurnID,
 		RuntimeInstanceID: started.Ownership.RuntimeInstanceID,
+		EngineID:          started.Runtime.EngineID,
 		ContainerID:       started.Runtime.ContainerID, RuntimeGeneration: 1, ControlChannelEpoch: 1,
 		ExpectedSessionRevision: bound.SessionRevision, ExpectedRunRevision: bound.RunRevision,
 		ExpectedTurnRevision: bound.TurnRevision, ExpectedRuntimeRevision: bound.RuntimeRevision,
@@ -1866,7 +1894,7 @@ WHERE runtime.runtime_instance_id=$1 AND session.worker_session_id=$2
 	if err != nil {
 		return errors.Join(fmt.Errorf("Runtime startup failed after ownership commit: %w", cause), err)
 	}
-	_, reconcileErr := runner.reconciler.Execute(ctx, workerapp.ReconcileUnownedRuntimeCommand{
+	_, reconcileErr := runner.reconcileUnownedRuntime(ctx, workerapp.ReconcileUnownedRuntimeCommand{
 		TenantID: runner.configuration.Profile.TenantID, WorkerSessionID: ownership.WorkerSessionID,
 		WorkerRunID: ownership.WorkerRunID, AgentTurnID: ownership.AgentTurnID,
 		RuntimeInstanceID: ownership.RuntimeInstanceID, ExpectedContainerID: containerID,
@@ -2088,7 +2116,13 @@ JOIN LATERAL (
   WHERE worker_run_id=run.worker_run_id ORDER BY created_at DESC,agent_turn_id DESC LIMIT 1
 ) turn ON true
 WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
-  AND runtime.status IN ('starting','active','suspect','unhealthy','draining')`,
+  AND runtime.status IN ('starting','active','suspect','unhealthy','draining')
+  AND NOT (session.status='lost' AND runtime.status='draining' AND EXISTS (
+    SELECT 1 FROM scheduled_commands cleanup
+    WHERE cleanup.tenant_id=session.tenant_id AND cleanup.command_type='runtime_cleanup_reconcile'
+      AND cleanup.scheduled_command_id=runtime.cleanup_diagnostic->>'scheduled_command_id'
+      AND cleanup.target_type='RuntimeInstance' AND cleanup.target_id=runtime.runtime_instance_id
+      AND cleanup.status IN ('pending','leased')))`,
 		runner.configuration.Profile.TenantID, runner.configuration.actorIDs())
 	if err != nil {
 		return err
@@ -2105,16 +2139,10 @@ WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
 		); err != nil {
 			return err
 		}
-		runner.mu.Lock()
-		owned := runner.runtimes[runtimeID] != nil
-		runner.mu.Unlock()
-		if owned {
+		if runner.runtimeAdoptionBlocked(runtimeID) || pendingSettlement {
 			continue
 		}
-		if pendingSettlement {
-			continue
-		}
-		if _, err := runner.reconciler.Execute(ctx, workerapp.ReconcileUnownedRuntimeCommand{
+		if _, err := runner.reconcileUnownedRuntime(ctx, workerapp.ReconcileUnownedRuntimeCommand{
 			TenantID: runner.configuration.Profile.TenantID, WorkerSessionID: sessionID,
 			WorkerRunID: runID, AgentTurnID: turnID, RuntimeInstanceID: runtimeID,
 			ExpectedContainerID: containerID, RuntimeGeneration: generation, RuntimeStatus: status,
@@ -2123,6 +2151,9 @@ WHERE session.tenant_id=$1 AND session.user_id=ANY($2::text[])
 			IdempotencyKey: "backend-restart/" + runtimeID + "/" +
 				strconv.FormatUint(generation, 10),
 		}); err != nil {
+			if errors.Is(err, errRuntimeEngineUnproven) {
+				continue
+			}
 			return fmt.Errorf("reconcile unowned Runtime %s: %w", runtimeID, err)
 		}
 	}
@@ -2309,6 +2340,12 @@ func (runner *runtimeRunner) waitTurnTerminal(
 		case <-ctx.Done():
 			return turnTerminalResult{}, ctx.Err()
 		case <-poll.C:
+			// The control event queue outlives a disconnected stream. Only a
+			// committed loss can release the waiter without a terminal event.
+			if live.lost.Load() {
+				runner.terminateDisplayStream(ctx, display, "runtime_lost")
+				return turnTerminalResult{}, errRuntimeRecoverySettled
+			}
 			handoff, err :=
 				runner.backendDeadlineSourceWaiterHandoff(ctx, turn)
 			if err != nil {
@@ -2468,6 +2505,10 @@ func (runner *runtimeRunner) waitTurnTerminal(
 						// The concrete delivery owns retry after Apply was
 						// attempted; do not release it through eventFailure.
 						return turnTerminalResult{}, err
+					}
+					if !runner.configuration.RuntimeRecoveryEnabled {
+						runner.terminateDisplayStream(ctx, display, "runtime_lost")
+						return turnTerminalResult{}, errRuntimeRecoverySettled
 					}
 					if !opened {
 						return turnTerminalResult{},

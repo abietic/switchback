@@ -35,6 +35,7 @@ type ProfileRef struct {
 }
 
 type ProvisionedRuntime struct {
+	EngineID          string
 	RuntimeInstanceID string
 	ContainerID       string
 	Generation        uint64
@@ -42,6 +43,7 @@ type ProvisionedRuntime struct {
 }
 
 type RuntimeInspection struct {
+	EngineID    string `json:"engine_id,omitempty"`
 	Exists      bool
 	Running     bool
 	ContainerID string

@@ -2,6 +2,7 @@ package docker_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	app "github.com/abietic/switchback/internal/workerruntime/application"
@@ -35,8 +36,8 @@ func TestWorkerSessionCloseTargetsOwningEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.EngineID = "engine-2"
-	if _, err := p.Cleanup(ctx, r); err == nil || !e.containerExists || !e.volumeExists {
-		t.Fatal("cleanup reached wrong engine")
+	if _, err := p.Cleanup(ctx, r); !errors.Is(err, app.ErrRuntimeEngineMismatch) || !e.containerExists || !e.volumeExists {
+		t.Fatalf("wrong Engine should reject before touching the container or volume: %v", err)
 	}
 	r.EngineID = "engine-1"
 	obs, err := p.Cleanup(ctx, r)

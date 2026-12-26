@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +17,18 @@ import (
 )
 
 type DurableTerminalEventLoader struct {
-	pool *pgxpool.Pool
-	now  func() time.Time
+	pool                *pgxpool.Pool
+	now                 func() time.Time
+	observationPreparer application.ModelObservationPreparer
+	observationCommit   ObservationCommitParticipant
+}
+
+// WithDisconnectedACPEOF limits backend replay after a disconnect to ignoring
+// an already accepted pre-deadline ACP exit. The old stream never regains write
+// authority. Normal terminal delivery still requires a connected owner.
+func (loader DurableTerminalEventLoader) WithDisconnectedACPEOF(preparer application.ModelObservationPreparer, commit ObservationCommitParticipant) *DurableTerminalEventLoader {
+	loader.observationPreparer, loader.observationCommit = preparer, commit
+	return &loader
 }
 
 func NewDurableTerminalEventLoader(
@@ -36,6 +47,8 @@ func (loader *DurableTerminalEventLoader) LoadDurableTerminalEvent(
 			fmt.Errorf("durable terminal event loader dependencies are required")
 	}
 	var result application.WorkerControlEvent
+	var replay *RuntimeControlJournal
+	var applied uint64
 	err := platformpostgres.InTransaction(
 		ctx,
 		loader.pool,
@@ -165,11 +178,15 @@ WHERE settlement.settlement_id=$1
 					err,
 				)
 			}
+			replayEOF := loader.observationPreparer != nil && loader.observationCommit != nil && (channelStatus == "disconnected" ||
+				((channelStatus == "connected" || channelStatus == "resuming") && eventAppliedSequence+1 < header.EventSequence)) &&
+				header.SourceKind == application.TurnSettlementSourceRuntimeEvent &&
+				settlement.Phase == application.TurnSettlementAccepted && effectStatus == "received"
 			if channelWorkerSessionID != header.WorkerSessionID ||
 				channelRuntimeGeneration != header.RuntimeGeneration ||
 				channelEpoch != header.ChannelEpoch ||
 				(channelStatus != "connected" &&
-					channelStatus != "resuming") ||
+					channelStatus != "resuming" && !replayEOF) ||
 				processNonce == "" ||
 				streamAttempt == 0 ||
 				ownerFence == 0 {
@@ -205,7 +222,7 @@ WHERE settlement.settlement_id=$1
 			}
 			switch effectStatus {
 			case "received":
-				if eventAppliedSequence+1 != header.EventSequence {
+				if eventAppliedSequence >= header.EventSequence || (!replayEOF && eventAppliedSequence+1 != header.EventSequence) {
 					return application.ErrRuntimeControlSequenceGap
 				}
 			case "applied":
@@ -250,6 +267,22 @@ WHERE settlement.settlement_id=$1
 			); err != nil {
 				return err
 			}
+			journal := NewRuntimeControlJournal(loader.pool)
+			if replayEOF {
+				var payload struct {
+					Kind   string `json:"update_kind"`
+					Update struct {
+						Code string `json:"code"`
+					} `json:"update"`
+				}
+				if json.Unmarshal(envelope.Payload, &payload) != nil || payload.Kind != "error" || payload.Update.Code != "acp_eof" {
+					return application.ErrRuntimeControlStaleOwner
+				}
+				journal.lossEOF = &header
+				journal.lossEOFStatus = channelStatus
+				journal.observation = loader.observationCommit
+				replay, applied = journal, eventAppliedSequence
+			}
 			result = application.WorkerControlEvent{
 				Envelope: envelope,
 				Payload: append(
@@ -258,7 +291,7 @@ WHERE settlement.settlement_id=$1
 				),
 				Delivery: &durableTerminalEventDelivery{
 					journal: application.RuntimeControlJournalService{
-						Store: NewRuntimeControlJournal(loader.pool),
+						Store: journal,
 						Now:   loader.now,
 					},
 					authority: application.RuntimeControlAuthority{
@@ -278,7 +311,161 @@ WHERE settlement.settlement_id=$1
 			return nil
 		},
 	)
-	return result, err
+	if err == nil && replay != nil && applied+1 < header.EventSequence {
+		err = replay.prepareLossObservations(ctx, loader.observationPreparer, applied)
+	}
+	if err != nil {
+		return application.WorkerControlEvent{}, err
+	}
+	return result, nil
+}
+
+// Scan with the original registry outside both transactions. Only an identical
+// envelope under the original stream fence can commit the prepared evidence.
+func (journal *RuntimeControlJournal) prepareLossObservations(ctx context.Context, preparer application.ModelObservationPreparer, applied uint64) error {
+	h := journal.lossEOF
+	rows, err := journal.pool.Query(ctx, `SELECT envelope, fingerprint FROM runtime_control_messages
+ WHERE runtime_instance_id=$1 AND direction='event' AND sequence>$2 AND sequence<$3
+ AND envelope->>'message_type'='model.observation' ORDER BY sequence`, h.RuntimeInstanceID, applied, h.EventSequence)
+	if err != nil {
+		return err
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (application.RuntimeControlMessage, error) {
+		var msg application.RuntimeControlMessage
+		err := row.Scan(&msg.Envelope, &msg.Fingerprint)
+		return msg, err
+	})
+	if err != nil {
+		return err
+	}
+	journal.lossCaptures = make(map[string]application.RuntimeObservationCapture, len(events))
+	for _, m := range events {
+		e, err := contractsv1.DecodeRuntimeControlEnvelope(m.Envelope)
+		if err != nil || e.Kind != "event" || string(e.WorkerSessionID) != h.WorkerSessionID ||
+			string(e.RuntimeInstanceID) != h.RuntimeInstanceID || uint64(e.RuntimeGeneration) != h.RuntimeGeneration || e.ChannelEpoch != h.ChannelEpoch {
+			return application.ErrRuntimeControlIdentityConflict
+		}
+		digest, err := contractsv1.RuntimeControlEnvelopeDigest(e)
+		if err != nil || digest != m.Fingerprint {
+			return application.ErrRuntimeControlMessageConflict
+		}
+		journal.lossCaptures[digest] = preparer.PrepareModelObservation(ctx, application.WorkerControlEvent{Envelope: e, Payload: e.Payload}).Clone()
+	}
+	return nil
+}
+
+// Only a delivery reconstructed from the exact inbox row gets this scope.
+// Check the observed fence, outcome and deadline under the same
+// locks used by normal Apply. A reconnect, successor or commit must win.
+func (journal *RuntimeControlJournal) lockLossEOF(ctx context.Context, tx platformpostgres.Tx, record application.ApplyRuntimeControlEventRecord) (application.RuntimeControlChannelState, error) {
+	h, a := journal.lossEOF, record.Command.Authority
+	state, err := lockRuntimeControlChannel(ctx, tx, runtimeControlIdentity{
+		workerSessionID: h.WorkerSessionID, runtimeID: h.RuntimeInstanceID, generation: h.RuntimeGeneration, channelEpoch: h.ChannelEpoch,
+	})
+	if err != nil {
+		return state, err
+	}
+	var outcome struct {
+		Status string `json:"status"`
+	}
+	if state.Status != journal.lossEOFStatus || state.ProcessNonce != a.ProcessNonce || state.StreamAttempt != a.StreamAttempt || state.OwnerFence != a.OwnerFence ||
+		record.Command.Sequence != h.EventSequence || record.Command.MessageID != h.MessageID || record.Command.TurnSettlement != nil ||
+		record.EffectDisposition != application.RuntimeControlEffectDispositionIgnore || json.Unmarshal(record.Command.Outcome, &outcome) != nil || outcome.Status != "ignored_runtime_recovery_signal" {
+		return state, application.ErrRuntimeControlStaleOwner
+	}
+	var current bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS(
+ SELECT 1 FROM worker_turn_settlements x
+ JOIN agent_turns t ON t.agent_turn_id=x.agent_turn_id AND t.worker_run_id=x.worker_run_id
+ JOIN worker_sessions s ON s.worker_session_id=x.worker_session_id AND s.active_worker_run_id=t.worker_run_id
+ WHERE x.settlement_id=$1 AND x.revision=$2 AND x.phase='accepted' AND x.source_kind='runtime_event'
+   AND s.active_runtime_instance_id=x.runtime_instance_id AND s.status='running'
+   AND t.status IN ('delivered','consumed') AND x.accepted_at<t.deadline_at)`, h.SettlementID, h.ExpectedSettlementRevision).Scan(&current)
+	if err == nil && !current {
+		err = application.ErrTurnSettlementConflict
+	}
+	return state, err
+}
+
+// Apply transport receipts, observations and same-Turn effects atomically
+// with the terminal. Unknown messages and broken proofs block the whole batch.
+func (journal *RuntimeControlJournal) applyLossPredecessors(ctx context.Context, tx platformpostgres.Tx, state *application.RuntimeControlChannelState, terminal application.ApplyRuntimeControlEventRecord) error {
+	h := journal.lossEOF
+	previous, err := runtimeControlCursorDigest(ctx, tx, state.RuntimeInstanceID, application.RuntimeControlDirectionEvent, state.EventAppliedSequence)
+	if err != nil {
+		return err
+	}
+	for seq := state.EventAppliedSequence + 1; seq <= h.EventSequence; seq++ {
+		m, err := readRuntimeControlMessage(ctx, tx, h.RuntimeInstanceID, application.RuntimeControlDirectionEvent, seq)
+		if err != nil {
+			return err
+		}
+		e, err := contractsv1.DecodeRuntimeControlEnvelope(m.Envelope)
+		if err != nil || m.EffectStatus != "received" || e.Sequence != seq || e.MessageID != m.MessageID ||
+			e.IdempotencyKey != m.IdempotencyKey || string(e.WorkerSessionID) != h.WorkerSessionID ||
+			string(e.RuntimeInstanceID) != h.RuntimeInstanceID || uint64(e.RuntimeGeneration) != h.RuntimeGeneration ||
+			e.ChannelEpoch != h.ChannelEpoch {
+			return application.ErrRuntimeControlMessageConflict
+		}
+		fingerprint, err := contractsv1.RuntimeControlEnvelopeDigest(e)
+		if err != nil || fingerprint != m.Fingerprint {
+			return application.ErrRuntimeControlMessageConflict
+		}
+		previous, err = contractsv1.AdvanceRuntimeControlCursor(previous, contractsv1.RuntimeControlDirectionRuntimeToBackend, e)
+		if err != nil || previous != m.CursorDigest {
+			return application.ErrRuntimeControlCursorConflict
+		}
+		if seq == h.EventSequence {
+			break
+		}
+		apply := application.ApplyRuntimeControlEventRecord{
+			Command: application.ApplyRuntimeControlEventCommand{Authority: terminal.Command.Authority, Sequence: seq,
+				MessageID: m.MessageID, IdempotencyKey: m.IdempotencyKey},
+			AppliedAt: terminal.AppliedAt,
+		}
+		sameTurn := e.Kind == "event" && string(e.WorkerRunID) == h.WorkerRunID && string(e.AgentSessionID) == h.AgentSessionID && string(e.AgentTurnID) == h.AgentTurnID
+		switch {
+		case e.Kind == "heartbeat" && e.MessageType == "runtime.heartbeat" && e.AgentTurnID == "runtime-heartbeat":
+			command, _, err := application.DecodeRuntimeHeartbeatEvent(application.WorkerControlEvent{Envelope: e}, m.CreatedAt)
+			if err != nil {
+				return err
+			}
+			if err := projectAcceptedHeartbeat(ctx, tx, command); err != nil {
+				return err
+			}
+			apply.Command.Outcome = json.RawMessage(`{"status":"adapter_replay_applied"}`)
+		case e.Kind == "ack" && e.MessageType == "runtime.control.ack":
+			// Accept already projected the command acknowledgement.
+			var ack struct {
+				Through uint64 `json:"through_sequence"`
+			}
+			if json.Unmarshal(e.Payload, &ack) != nil || ack.Through == 0 || ack.Through > e.AckSequence {
+				return application.ErrRuntimeControlMessageConflict
+			}
+			apply.Command.Outcome = json.RawMessage(`{"status":"adapter_replay_applied"}`)
+		case e.Kind == "event" && e.MessageType == "model.observation":
+			capture, ok := journal.lossCaptures[fingerprint]
+			if !ok {
+				return application.ErrRuntimeControlMessageConflict
+			}
+			apply.Command.ObservationCapture = &capture
+			apply.Command.Outcome = json.RawMessage(`{"status":"model_observation_recorded"}`)
+		case sameTurn && e.MessageType == "agent.update":
+			apply.Command.Outcome = json.RawMessage(`{"status":"agent_update_committed"}`)
+		case sameTurn && e.MessageType == "agent_turn.effect":
+			apply.EffectDisposition = application.RuntimeControlEffectDispositionCommit
+			apply.Command.Outcome = json.RawMessage(`{"status":"agent_turn_effect_committed","effect_disposition":"commit"}`)
+		default:
+			return application.ErrRuntimeControlSequenceGap
+		}
+		apply.OutcomeDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(apply.Command.Outcome))
+		var result application.RuntimeControlEventAcceptance
+		if err = journal.applyLockedRuntimeControlEvent(ctx, tx, *state, apply, nil, false, &result); err != nil {
+			return err
+		}
+		*state = result.Channel
+	}
+	return nil
 }
 
 func durableTerminalHeaderMatchesSettlement(

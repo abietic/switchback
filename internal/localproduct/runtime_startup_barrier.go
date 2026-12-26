@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	artifactpostgres "github.com/abietic/switchback/internal/artifacttrace/adapter/postgres"
 	workerpostgres "github.com/abietic/switchback/internal/workerruntime/adapter/postgres"
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
@@ -129,12 +130,11 @@ func (runner *runtimeRunner) reconcileDurableTerminalSettlementByID(
 		return true, err
 	}
 	if needsDelivery {
-		event, err := (workerapp.DurableTerminalEventLoaderService{
-			Store: workerpostgres.NewDurableTerminalEventLoader(
-				runner.pool,
-				runner.now,
-			),
-		}).Load(ctx, current)
+		loader := workerpostgres.NewDurableTerminalEventLoader(runner.pool, runner.now)
+		if !runner.configuration.RuntimeRecoveryEnabled {
+			loader = loader.WithDisconnectedACPEOF(runner, &artifactpostgres.ObservationCaptureStore{})
+		}
+		event, err := (workerapp.DurableTerminalEventLoaderService{Store: loader}).Load(ctx, current)
 		if err != nil {
 			return true, err
 		}

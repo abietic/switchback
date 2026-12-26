@@ -29,6 +29,15 @@ it.each(["lost response", "pending cleanup", "unknown conflict"])("retries %s wi
   expect(bodies[0]).toBe(bodies[1]);
   expect(JSON.parse(bodies[0])).toEqual({ expected_session_revision: 8, idempotency_key: expect.stringMatching(/^web-/) });
 });
+it.each([true, false])("checks closure of a lost Session against current server permission %s", async (can_close) => {
+  const read = vi.fn().mockResolvedValue(Response.json({worker_session_id:props.session,session_revision:8,can_close}));
+  vi.stubGlobal("fetch", read);
+  const { act } = await import("@testing-library/react");
+  await act(async () => { render(<SessionCloseControl {...props} status="lost" />); });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(Boolean(screen.queryByRole("button", {name:"关闭会话"}))).toBe(can_close);
+});
+
 it("withholds close when the server reports a different revision", async () => {
   vi.stubGlobal("fetch",vi.fn().mockResolvedValue(Response.json({worker_session_id:props.session,session_revision:9,can_close:true})));
   const { act } = await import("@testing-library/react");

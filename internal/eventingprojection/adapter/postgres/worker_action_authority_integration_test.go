@@ -37,6 +37,37 @@ func TestDeliveredBoundTaskProjectsTaskContinuationInsteadOfStandaloneFollowUp(t
 	}
 }
 
+func TestLostWorkerProjectsOnlyInitiatorCancelUntilUnbound(t *testing.T) {
+	ctx := context.Background()
+	pool := postgrestest.Open(t)
+	now := time.Now().UTC()
+	seedDeliveredBoundTask(t, ctx, pool, now)
+	m := Materializer{Pool: pool, UserID: "user-local", Now: func() time.Time { return now }}
+	check := func(change string, cancel bool) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, change); err != nil {
+			t.Fatal(err)
+		}
+		_, actions, _, _, err := m.workerDetail(ctx, "tenant-local", "session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cancel && (len(actions) != 1 || !hasAction(actions, "task.cancel", "task-1", 4)) ||
+			!cancel && len(actions) != 0 {
+			t.Fatalf("lost Worker actions = %+v, want cancel=%v", actions, cancel)
+		}
+	}
+	check(`UPDATE tasks SET status='waiting_user',waiting_reason='{"code":"runtime_lost"}',revision=4;
+UPDATE worker_sessions SET status='lost',active_runtime_instance_id=NULL,active_worker_run_id=NULL;
+UPDATE worker_runs SET status='failed',terminal_reason='runtime_lost';
+UPDATE agent_turns SET status='failed',terminal_reason='runtime_lost'`, true)
+	check(`UPDATE worker_sessions SET active_worker_run_id=(SELECT current_worker_run_id FROM tasks)`, false)
+	check(`UPDATE worker_sessions SET active_worker_run_id=NULL;UPDATE tasks SET initiator_user_id='other'`, false)
+	check(`UPDATE tasks SET initiator_user_id='user-local',waiting_reason='{"code":"other"}'`, false)
+	check(`UPDATE tasks SET status='cancelled',waiting_reason=NULL,revision=5;
+UPDATE worker_sessions SET bound_task_id=NULL`, false)
+}
+
 func hasAction(actions []projectionapp.ActionRef, action, targetID string, revision uint64) bool {
 	for _, candidate := range actions {
 		if candidate.Action == action && candidate.TargetID == targetID &&
