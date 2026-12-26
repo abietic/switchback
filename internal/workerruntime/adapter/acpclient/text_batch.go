@@ -75,7 +75,8 @@ func (a *Adapter) flushTextLocked() {
 		MessageID *string          `json:"messageId,omitempty"`
 		Content   sdk.ContentBlock `json:"content"`
 	}{b.kind, b.messageID, sdk.TextBlock(b.text.String())})
-	if err != nil || (a.preconfiguredProxyDigest != nil && a.recorder.containsProxyToken(string(payload))) {
+	// A previously absent credential can appear when adjacent fragments are joined.
+	if err != nil || a.recorder.containsProxyToken(string(payload)) {
 		a.systemError = true
 		return
 	}
