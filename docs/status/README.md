@@ -4,6 +4,7 @@
 
 | 场景 | 已观察到的结果 | 范围与证据 |
 | --- | --- | --- |
+| 报告与补丁能否复用 | 真实 Kimi Code 完整交付。正式补丁可重放，报告里手写的 diff 无法应用 | [12 月 26 日交付核对](#报告与模型观测一致吗)，隔离 Ubuntu ARM64 |
 | 工具执行完，报告未送达 | 真实 DeepSeek 在输出时中断。原版用模拟上游复现，修复版两种协议均完整交付 | [12 月 26 日流式报告对照](#工具完成后为什么没有报告)，隔离 Ubuntu ARM64 |
 | Codex relay 冷恢复 | 已交付任务可恢复。活跃 Turn 中断后，修复版能恢复原 Session，仍需核对工具是否已写入 | [12 月 25 日修复前后](#为什么两次都是-waiting_user)，隔离 Lima、假上游 |
 | 固定仓库交付 | Switchback 与 YHC 均产出非空补丁，独立重放并验收 | [12 月 3 日固定响应](repository-coding-2026-12-03.md)，真实模型 0 次 |
@@ -11,6 +12,24 @@
 | 候选与回滚 | 关闭首个 Session 后再次接单，切回旧版后两张 Task 和补丁可读 | [候选 `b29e346` 与上一版 `1360a13`](repository-coding-2026-12-03.md#switchback-候选连续接单与实际回滚) |
 | YHC 作为执行器 | 首次中断无正式补丁，修复后两代执行器分别交付 | [中断、重派与二进制核对](repository-coding-2026-12-03.md#yhc-作为编码执行器)，DeepSeek 经 ACP 链路 |
 | 正式首报 | 报告、Trace、模型观测及浏览器刷新后 `completed` 通过 | [11 月 23 日首报](first-report-acceptance-2026-11-23.md)。原窗口 Langfuse 导出待定，后续合成 Task 单独验证 |
+
+## 报告与模型观测一致吗
+
+从 GitHub 全新克隆 [`b37d93f`](https://github.com/abietic/switchback/commit/b37d93fbb65d422c88c321290c87d6b2f3b46e8b)，在独立 Ubuntu 24.04 ARM64 上构建并启动本地仓库栈。以下任务使用同一份公开源码。
+
+| 核对项 | 真实 Kimi Code | 模拟 DeepSeek 和 Kimi |
+| --- | --- | --- |
+| 最终答复 | 工具后的 2,371 字节在正文中完整出现一次。另有 296 字节进度，含标题和验证附录共 6,842 字节 | 两单各 2,919 字节，分别与固定回答一致且只出现一次 |
+| 模型观测 | 按调用顺序拼接 6 段非空可见文本，与正文逐字节一致 | DeepSeek 一致。Kimi 的一条观测与固定回答等长，973 个字符中有 44 个位置不同。原始 ACP 文本与报告均正确 |
+| 交付 | 同版[下载补丁](../guides/delivery.md#核对这一版)只新增一个零字节补丁拒绝测试。原执行和独立重放均从 7 项通过变为 8 项通过，退出码均为 0 | 两单均为只读，关闭会话后在桌面和窄屏回读报告 |
+
+真实任务验收后回读 `completed`。第 8 项来自交付补丁，未并入主线。基线和交付副本均从源码根运行 `python3 -B -m unittest discover -s test/acceptance/repositorycoding -p test_repository_workspace.py -v`。
+
+正式补丁共 1,398 字节，SHA-256 为 `1ad2ee2fcfa2e0f2f5e660beecaa69ef6ff04a66920859f6cc8931849e34ccc5`。模型在报告里额外写了一段 diff，13 行新增内容与交付一致，但块头行数错误。`git apply --check` 检查这段文字退出 128，检查正式下载退出 0。报告传输完整与示例可应用要分别判断。
+
+模拟 Kimi 执行期间客机时钟回拨。断网对照只改变分片时间戳，LiteLLM 1.93.0 在两条直连通道上都把 `done-`、`123` 记成了 `123done-`。修复后[回调](../../images/worker/litellm/switchback_callback.py)让每条流按接收顺序汇总，正序和倒序对照均记录 `done-123`。该对照没有调用真实模型。
+
+升级 LiteLLM 时需用构建后的镜像[断网复测](../guides/troubleshooting.md#检查-worker-镜像)。标准库单测没有加载代理的内部迭代器。
 
 ## 工具完成后为什么没有报告
 

@@ -25,19 +25,19 @@
 
 ## 核对这一版
 
-1. 确认 Task ID、交付 revision、WorkerRun 和产物。切换历史版本只用于查看。多个报告分别按系列和版本核对。
+1. 确认 Task ID 和交付 revision。`Report` 与 `Diff` [各自选版](../../web/src/features/worker/workbench/ArtifactWorkbench.tsx)，两边的「第 2 版」可能来自不同轮次。切换后分别展开「产物溯源」，核对目标 Run、Turn 和各自的摘要。多个报告还要选对系列。切换历史版本只用于查看。
 2. 在 `Report` 中按 Goal 核对正文，读到 `Verification Appendix` 为止。上例中，`patch_digest` 可带 `sha256:` 前缀，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制，还应各有一条拒绝示例。即使附录很长，正文只说“准备运行测试”仍算缺结论。
-3. 只读任务可以有 `No files changed.` 和零字节补丁，直接核对报告。要求改代码时，选择「下载产物」，用[非空补丁和交付基线复测](../runbooks/repository-coding.md#重放交付的补丁)。Argus 意见要与这一版产物对应。缺少回执时，评审结果仍未知。
+3. 只读任务可以有 `No files changed.` 和零字节补丁。要求改代码时，从 `Diff` 选择「下载产物」，用[同版非空补丁和原提交复测](../runbooks/repository-coding.md#重放交付的补丁)。别复制报告里的 diff，新增代码相同也可能因块头行数错误而无法应用。Argus 意见要与这一版产物对应，缺少回执时评审结果仍未知。
 
 ### 查某一版交付的测试结果
 
-先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。`completed` 不能证明测试通过。
+先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。附录会筛选调用，不能用行数统计工具次数。`completed` 只表示工具完成，附录不单列退出码。
 
 1. 在 Worker 详情的「会话轮次」选中目标轮次。窄屏先点「任务与轮次」，选完会回到「交付产物」。展开该版「产物溯源」，记下 Run 和 Turn。
 2. 在「对话与过程」展开「执行详情」。核对 Run 和 Turn 都一致，避免把另一次返工的结果算到这一版。
 3. 点开[工具标题](../../web/src/features/worker/WorkerTimeline.tsx)查看输出。连续多步时先展开「N 个执行步骤」。多个工具都叫 `Run command` 时，不能只凭标题认定是哪条命令。
 
-比较修改前后时，分别记录两次命令的退出码、通过数和失败原因。输出缺失或显示 [`[truncated]`](../../internal/eventingprojection/application/acp_display.go) 时，把无法确认的项记为未知，提供 Task、Run、Turn 和脱敏后的命令给维护者核对。独立复测另列。
+分别记录改前和改后的命令、退出码和测试结果。只看见 `Ran 8 tests` 时，只能确认跑了 8 项，还要看 `OK`、失败或跳过数。页面可能没有退出码，输出也可能被截断。缺哪项就记哪项未知，把 Task、Run、Turn 和脱敏后的命令交给维护者[查同一次调用](../agent-navigation.md#这条测试命令通过了吗)。独立复测另列。
 
 ## 验收或返工
 

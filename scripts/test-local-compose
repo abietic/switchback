@@ -138,6 +138,11 @@ mkdir "$work/bin"
 cat > "$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
 set -eu
+# Compose run can forward stdin even with -T. Check both one-off containers.
+if [[ ${CHECK_LAUNCH_STDIN:-} == 1 && $* == *' run '* ]] && IFS= read -r line; then
+  echo 'Compose preflight can read the caller script' >&2
+  exit 1
+fi
 case "$*" in
   'image inspect switchback-worker:local '*) echo "$TEST_IMAGE" ;;
   *' --profile image-build build '*) exit 0 ;;
@@ -180,9 +185,10 @@ for missing in init executable migrations; do
   test ! -e effective.json
 done
 mv pg/000001_test.sql pg/migrations/
+printf 'echo after-launch\n' > "$work/caller"
 for setting in 'export SWITCHBACK_WORKER_IMAGE=' 'SWITCHBACK_WORKER_IMAGE = ' 'SWITCHBACK_WORKER_IMAGE: '; do
   printf "%s'sha256:%064d'\n" "$setting" 4 >> deploy/local/.env
-  make local-repository-up local-repository-down >"$work/result"
+  CHECK_LAUNCH_STDIN=1 make local-repository-up local-repository-down <"$work/caller" >"$work/result"
   python3 -I -B - <<'PY'
 import json
 import os

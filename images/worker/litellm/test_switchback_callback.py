@@ -140,6 +140,52 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(change=change):
                 self.assertEqual(await self.collect(*events), events)
 
+    async def test_only_supported_codex_streams_override_their_own_logging_defaults(self):
+        shared = {"model_id": "test"}
+        callback = switchback_callback.switchback_callback
+
+        class Response:
+            async def __aiter__(self):
+                # Capture the metadata the first chunk actually gets.
+                stream.chunks.append(stream._base_hidden_params.copy())
+                yield event
+
+        event = self.delta
+        for model in ("anthropic/kimi-for-coding", "deepseek/deepseek-v4-pro", "openai/deepseek-v4-pro"):
+            for wrapped in (False, True):
+                stream = types.SimpleNamespace(_base_hidden_params=shared, chunks=[])
+                response = Response()
+                iterator = types.SimpleNamespace() if wrapped else response
+                if wrapped:
+                    response._inner = iterator
+                iterator.litellm_custom_stream_wrapper = stream
+                with self.subTest(model=model, wrapped=wrapped), \
+                        mock.patch.dict(os.environ, SWITCHBACK_UPSTREAM_MODEL=model):
+                    result = [part async for part in callback.async_post_call_streaming_iterator_hook(
+                        user_api_key_dict=None, response=response, request_data={},
+                    )]
+                    self.assertEqual(result, [event])
+                    self.assertIs(result[0], event)
+                    self.assertEqual(shared, {"model_id": "test"})
+                    if model == "openai/deepseek-v4-pro":
+                        self.assertIs(stream._base_hidden_params, shared)
+                        self.assertEqual(stream.chunks, [shared])
+                    else:
+                        self.assertEqual(stream.chunks, [{**shared, "created_at": None}])
+
+    def test_stream_logging_leaves_started_and_unrecognized_wrappers_alone(self):
+        class ReadOnly:
+            chunks = []
+            defaults = {}
+            _base_hidden_params = property(lambda self: self.defaults)
+
+        for stream in (types.SimpleNamespace(_base_hidden_params={}, chunks=[object()]),
+                       types.SimpleNamespace(_base_hidden_params={"created_at": 3}, chunks=[]),
+                       types.SimpleNamespace(_base_hidden_params={}), ReadOnly()):
+            original = stream._base_hidden_params
+            switchback_callback._keep_stream_order(types.SimpleNamespace(litellm_custom_stream_wrapper=stream))
+            self.assertIs(stream._base_hidden_params, original)
+
 
 class SwitchbackCallbackTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
