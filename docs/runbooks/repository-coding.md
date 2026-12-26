@@ -4,19 +4,31 @@
 
 ## 准备只读快照
 
-在 Switchback 仓库根目录运行。需要 Git 和 Python 3.10+。先按[本地配置说明](../guides/local-stack.md#先检查配置)生成用于独立部署的 `deploy/local/.env`。下列命令只准备快照并检查 Compose 配置。
+在 Switchback 仓库根目录设置下面两个变量，按用途**只选一段**。两段都会新建 `$RUN_DIR/base`，已有目录不会被覆盖。执行后立即用 `echo "$?"` 查看整段退出码。
 
 | 变量 | 如何取值 |
 | --- | --- |
-| `TARGET_REPO` | 目标 Git 仓库的本地路径。例子选它当前的 `HEAD`，请先确认这个提交就是交付基线 |
-| `RUN_DIR` | 本轮专用的绝对路径。该目录已存在，`base` 和 `replay` 子目录尚不存在 |
+| `TARGET_REPO` | 目标 Git 仓库的本地路径。以当前仓库为例，运行 `TARGET_REPO="$PWD"`，先确认其 `HEAD` 是交付基线 |
+| `RUN_DIR` | 运行 `RUN_DIR=$(mktemp -d "$HOME/.switchback-run.XXXXXX")`，用 `echo "$RUN_DIR"` 记下本轮目录。保留它供启动和重放使用 |
+
+**只导出源码**　有 Git 和 Python 3.10+ 就能运行，无需配置密钥或 Docker。退出码为 `0` 后，核对输出里的 `commit` 和 `source_sha256` 与 `$RUN_DIR/base/manifest.json` 一致。
+
+```sh
+(
+  : "${TARGET_REPO:?set the target repository}" "${RUN_DIR:?set the run directory}"
+  base=$(git -C "$TARGET_REPO" rev-parse --verify 'HEAD^{commit}') &&
+  python3 scripts/repository_workspace.py prepare --repo "$TARGET_REPO" --commit "$base" --output "$RUN_DIR/base"
+)
+```
+
+**导出并检查部署配置**　另需按[本地配置说明](../guides/local-stack.md#先检查配置)准备 Compose 和 `deploy/local/.env`。此时可以先用空密钥文件。
 
 ```sh
 (
   : "${TARGET_REPO:?set the target repository}" "${RUN_DIR:?set the run directory}"
   base=$(git -C "$TARGET_REPO" rev-parse --verify 'HEAD^{commit}') &&
   python3 scripts/repository_workspace.py prepare --repo "$TARGET_REPO" --commit "$base" --output "$RUN_DIR/base" &&
-  SWITCHBACK_REPOSITORY_BUNDLE="$RUN_DIR/base" \
+  SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base" \
     docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml -f deploy/local/compose.repository.yaml config --quiet
 )
 ```
@@ -25,7 +37,8 @@
 
 Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。交付后用原快照和重放目录核对改动。
 
-**先看整段退出码。** 导出失败会跳过 Compose。遇到 `File exists` 时保留原件，换新的 `RUN_DIR`。即便旧目录能通过 Compose 检查，也不能用它代表刚选的提交。若只收到快照回执，仍要确认 Compose 解析是否成功。
+- 导出失败会跳过 Compose。遇到 `File exists` 时保留原件，换新的 `RUN_DIR`。
+- 导出成功但 Compose 失败时，沿用原 `RUN_DIR`。核对 `$RUN_DIR/base/manifest.json` 的 `commit` 和 `source_sha256` 与本次回执一致，再修正配置，单独重试最后两行（路径赋值和 `docker compose`）。配置通过无法证明挂载的是本次提交。
 
 ## 启动和停止快照栈
 

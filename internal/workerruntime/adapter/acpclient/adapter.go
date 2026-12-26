@@ -384,7 +384,7 @@ func (a *Adapter) observeSessionUpdate(notification sdk.SessionNotification) {
 	if string(notification.SessionId) != a.agentSessionID || a.activeTurnID == "" || a.activeUpdates == nil {
 		return
 	}
-	if a.preconfiguredProxyDigest != nil && a.recorder.containsProxyToken(string(payload)) {
+	if a.recorder.containsProxyToken(string(payload)) {
 		a.systemError = true
 		return
 	}

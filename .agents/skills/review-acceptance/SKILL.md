@@ -12,8 +12,8 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 实跑提交在新克隆里找不到 | 先查浅克隆，再找[公开 PR 的候选提交](../../../docs/status/README.md#复核公开候选)。分别核对实跑版、PR 最后提交和合并版。源码相同、补丁字节相同、重新实跑要分开写 |
 | 快照准备成功 | 用原清单的完整提交核对[工作区版本](../../../docs/runbooks/repository-coding.md#启动和停止快照栈)和该次请求。配置能解析、进程挂载正确、Task 确实使用它，各查一份证据 |
 | 请求返回 `202`，列表没更新 | 用原请求的 `view_ref` 查同一 Task。由受理到执行还要看会话分配和 Run，结果未知时勿另建 |
-| 首页正常，Task 停在 `running` | 查[该次 Worker 镜像和启动记录](../../../docs/guides/troubleshooting.md#检查-worker-镜像)，分清启动失败、模型调用和工具执行。仅凭状态无法确定是否计费 |
-| 报告只有进度或测试计划 | 从验证附录找命令和状态，按[原轮次查工具输出](../../../docs/guides/delivery.md#查某一版交付的测试结果)。分列正文是否完整、原测试结果和独立复测结果 |
+| Task 停在 `running` | 没有就绪记录时查[Worker 启动](../../../docs/guides/troubleshooting.md#检查-worker-镜像)。有工具结果后停滞，按[同一代容器](../../../docs/guides/troubleshooting.md#执行中断)对齐退出时间与页面采样。重启前后分列。模型观测条数不能代替账单 |
+| 报告很长或只有进度 | 先去掉验证附录，按 Goal 核对正文。有同一 Turn 的最终答复时，检查是否完整、重复。分列[原测试输出](../../../docs/guides/delivery.md#查某一版交付的测试结果)与独立复测。只有文字片段、没有报告产物时记未交付 |
 | 文件、快照或补丁存在 | 对齐 Task、交付 revision、Run、Artifact 与[可信摘要](../../../docs/runbooks/repository-coding.md#重放交付的补丁)。区分旧文件、本次重放与独立测试。验收后读回同一 Task 的 `completed` |
 | Worker 回到 `waiting_user` | 对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |
 | Trace 有记录 | 按 Run、Turn 与观测 ID 分开核对本地写入、投影、远端读回及页面。合成事件、假上游与真实模型调用分别报告 |

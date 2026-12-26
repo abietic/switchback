@@ -5,6 +5,7 @@
 | 看到什么 | 先核对什么 | 下一步 |
 | --- | --- | --- |
 | `make: command not found`、`Before initializing` | 当前用户能否运行 `make --version` 和 `docker compose version` | 补齐[命令与插件](local-stack.md#先检查配置)，在同一终端重试 |
+| Compose 可用，`docker info` 访问 `/var/run/docker.sock` 报 `permission denied` | 先核对目标 Engine，再比较当前会话与账号的组 | [检查 Linux 登录会话](local-stack.md#linux-会话能否访问引擎)，不要放开 socket 权限 |
 | `Review … before use` | `.env` 中是否指定对应密钥，文件是否仍由本次部署管理 | [确认路径](local-stack.md#遇到备用密钥提示)，不要清空文件或重建所有配置 |
 | `Check PostgreSQL bind mounts` 或 `database "switchback" does not exist` | 核对检出权限和原数据卷 | 按[数据库启动记录](#postgresql-启动失败)区分初始化前拦截与初始化中断 |
 | `same read-only mount`、`requires a readable` | 先查[宿主文件与覆盖](local-stack.md#检查实际文件)，再查容器 UID 和文件内容格式 | 在 [Linux 上准备私有副本](local-stack.md#linux-上准备两份密钥)，保留原件 |
@@ -12,8 +13,9 @@
 | `prepare a repository snapshot first` 或工作区版本不符 | 检查 `SWITCHBACK_REPOSITORY_BUNDLE` 是否指向含清单和源码的目录 | 沿用[两份 Compose 文件](../runbooks/repository-coding.md#启动和停止快照栈)并核对版本，匹配后再提交 |
 | `Task accepted` 后没有新任务 | 选「全部」，按[受理提示旁的 Task ID](delivery.md#创建任务)搜索 | 列表仍无记录时[追踪原任务](../agent-navigation.md#建单成功后为什么还没开始执行)。只有创建结果未知时才重试原请求 |
 | Task 还在 `running`，Worker 报 `LiteLLM exited before readiness` | 按下文[检查 Worker 镜像](#检查-worker-镜像)。首页检查不覆盖 Worker | 保留原单和运行记录。确认有无模型调用、工具操作和费用后再决定如何处理原单，避免重复提交 |
+| 已有工具结果，页面仍显示 `Active`，消息停止更新 | 记下[运行诊断](#怎样判断恢复走到哪一步)里的 Session、Run、Generation 和最后消息时间 | 按[执行中断](#执行中断)对照同一代容器和正式交付，先别重发 |
 | `source tree SHA-256 mismatch` | `--commit` 与清单的 `commit` 是否相同，预期的是干净树还是补丁 | 按[三种值](first-run.md#三种值分别从哪里来)核对来源。不要删掉预期摘要绕过校验 |
-| `Artifact SHA-256 mismatch` | 当前下载的 patch 是否与同一版 Artifact 的摘要对应 | 回到[交付版本](delivery.md)核对原字节。确认前停止应用 |
+| `empty patch or Artifact SHA-256 mismatch` | 先查补丁字节数。零字节即使摘要正确也无法重放 | [只读任务核对报告](delivery.md#核对这一版)。要求改代码时，核对同一版补丁和服务端摘要，确认前停止应用 |
 | `requires a bare lowercase`、`patch does not apply` | 前者查[摘要格式](first-run.md#三种值分别从哪里来)，后者查原清单和交付版本 | 用[原基线和新输出目录](../runbooks/repository-coding.md#重放交付的补丁)复测 |
 | Web 能打开，首页无数据 | 分别读 Web、Backend 的健康接口和首页 API | [检查服务](local-stack.md#启动默认栈)和迁移，再查[指标时效](../runbooks/local-observability.md#staleness-and-log-loss) |
 | 个人订阅无法继续 | 区分登录失效、用量窗口与执行进程故障 | 根据[账号状态与故障演练](../runbooks/codex-subscription.md#一条命令复验三种订阅故障)选处理方式。不要为试错断开现有连接 |
@@ -41,6 +43,26 @@ docker run --rm --pull=never --network none --read-only --cap-drop ALL \
 退出 `0` 表示两个文件可读。旧镜像若把目录也设成 `0644`，会因无法进入目录报错。[当前镜像](../../images/worker/Dockerfile)在构建时以该身份检查。重新构建只影响新容器，原 Task 仍需单独核对。
 
 [Shim](../../internal/workerruntime/adapter/shimruntime/runtime.go) 等 LiteLLM 就绪最多 60 秒。[Backend](../../internal/localproduct/runtime_runner.go) 等首次 `runtime.ready` 最多 3 分钟，清理和页面更新还需要时间。刷新原单，若 Task 为 `waiting_user`、Run 为 `failed`，请维护者按 Run ID 查 `worker_runs.terminal_reason`。`runtime_lost` 只说明运行环境丢失，不能据此断定模型从未执行。
+
+## 执行中断
+
+`Active` 来自[最近一次状态投影](../../internal/eventingprojection/adapter/postgres/materializer.go)。Worker 已经输出文字时，首次就绪的 3 分钟超时不再适用。维护者在原 Engine 上，把「运行诊断」中的 Session ID 和代次数字分别填入 `SESSION_ID` 和 `GENERATION`，按[容器标签](../../internal/workerruntime/adapter/docker/provisioner.go)查找。
+
+```sh
+docker ps -a --no-trunc --format '{{.ID}} {{.Status}}' \
+  --filter 'label=com.switchback.managed=worker-runtime' \
+  --filter "label=com.switchback.worker-session-id=${SESSION_ID:?set the Session ID}" \
+  --filter "label=com.switchback.runtime-generation=${GENERATION:?set the generation number}"
+```
+
+只有唯一匹配时，才把第一列填入 `WORKER_CONTAINER`。没有结果或匹配多项时，保留时间与时区，请维护者核对 Engine 和实例记录。
+
+```sh
+docker inspect --type container --format '{{.State.Status}} {{.State.FinishedAt}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' \
+  "${WORKER_CONTAINER:?set the original Worker container ID}"
+```
+
+对齐同一代 Worker 的最后心跳、控制事件和错误日志。`spool AgentTurn update: WorkerControl queue is full` 表示 [Shim](../../internal/workerruntime/adapter/shimruntime/runtime.go) 无法把更新放入控制队列。模型可能已响应，工具也可能已写入。先保存证据，查[这一轮的交付](delivery.md#核对这一版)。重启 Backend 可能清理容器并改变任务状态。
 
 ## 怎样判断恢复走到哪一步
 

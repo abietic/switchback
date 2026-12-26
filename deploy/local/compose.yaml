@@ -235,6 +235,8 @@ services:
       - ../../migrations:/opt/switchback/migrations:ro
     tmpfs:
       - /tmp:size=16m,mode=1777
+      # This psql client needs no database. Cover the image's VOLUME to avoid an anonymous disk.
+      - /var/lib/postgresql/data:size=1m,mode=0700
     networks: [switchback-data]
 
   langfuse-web:

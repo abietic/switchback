@@ -28,7 +28,8 @@ func newAdapter(options processOptions) (*Adapter, error) {
 	client, err := acpclient.New(acpclient.Options{
 		Command: options.command, ProcessName: "codex-acp", WorkspaceRoot: options.workspaceRoot,
 		Trace: options.trace, Authentication: gatewayAuthentication(), IsSystemError: isCodexSystemError,
-		DrainCommandResults: true,
+		// Preserve every raw frame, but bound the rate of plain text sent to WorkerControl.
+		BatchTextChunks: true, DrainCommandResults: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("CodexAdapter workspace root is invalid")

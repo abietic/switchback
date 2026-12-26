@@ -26,18 +26,18 @@
 ## 核对这一版
 
 1. 确认 Task ID、交付 revision、WorkerRun 和产物。切换历史版本只用于查看。多个报告分别按系列和版本核对。
-2. 对照 Goal 检查结果。上例中，`patch_digest` 接受带 `sha256:` 前缀的摘要，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制。若报告说两个参数都能带前缀，就有了明确的返工理由。
-3. 有代码改动时选择「下载产物」，用[冻结补丁和交付基线复测](../runbooks/repository-coding.md#重放交付的补丁)。Argus 意见要与这一版产物对应。缺少回执时，评审结果仍未知。
+2. 在 `Report` 中按 Goal 核对正文，读到 `Verification Appendix` 为止。上例中，`patch_digest` 可带 `sha256:` 前缀，`source_digest` 只接受裸摘要。两者都要求 64 位小写十六进制，还应各有一条拒绝示例。即使附录很长，正文只说“准备运行测试”仍算缺结论。
+3. 只读任务可以有 `No files changed.` 和零字节补丁，直接核对报告。要求改代码时，选择「下载产物」，用[非空补丁和交付基线复测](../runbooks/repository-coding.md#重放交付的补丁)。Argus 意见要与这一版产物对应。缺少回执时，评审结果仍未知。
 
 ### 查某一版交付的测试结果
 
-报告停在“准备运行测试”时，先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。`completed` 不能证明测试通过。
+先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。`completed` 不能证明测试通过。
 
 1. 在 Worker 详情的「会话轮次」选中目标轮次。窄屏先点「任务与轮次」，选完会回到「交付产物」。展开该版「产物溯源」，记下 Run 和 Turn。
 2. 在「对话与过程」展开「执行详情」。核对 Run 和 Turn 都一致，避免把另一次返工的结果算到这一版。
 3. 点开[工具标题](../../web/src/features/worker/WorkerTimeline.tsx)查看输出。连续多步时先展开「N 个执行步骤」。多个工具都叫 `Run command` 时，不能只凭标题认定是哪条命令。
 
-只记录能确认的退出码、通过数和失败原因。输出缺失或显示 [`[truncated]`](../../internal/eventingprojection/application/acp_display.go) 时，把无法确认的项记为未知，提供 Task、Run、Turn 和脱敏后的命令给维护者核对。独立复测另列。若 Goal 要求报告结论，还要检查正文。
+比较修改前后时，分别记录两次命令的退出码、通过数和失败原因。输出缺失或显示 [`[truncated]`](../../internal/eventingprojection/application/acp_display.go) 时，把无法确认的项记为未知，提供 Task、Run、Turn 和脱敏后的命令给维护者核对。独立复测另列。
 
 ## 验收或返工
 

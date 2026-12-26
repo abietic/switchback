@@ -168,6 +168,89 @@ func TestAdapterDrivesTypedLifecycleAndRedactsPersistedFrames(t *testing.T) {
 	}
 }
 
+func streamTestPrompt(t *testing.T, trace io.Writer, content string) <-chan application.AgentUpdate {
+	t.Helper()
+	adapter := newTestAdapter(t, trace)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	initializeTestAdapter(t, ctx, adapter)
+	id, err := adapter.OpenSession(ctx, application.AgentSessionRequest{
+		WorkerSessionID: "worker-session-1", WorkingCopyPath: "/workspace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, err := adapter.Prompt(ctx, application.AgentPromptRequest{
+		AgentSessionID: id, AgentTurnID: "turn-stream", Content: content,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return updates
+}
+
+func TestAdapterRejectsProxyTokenInNormalizedUpdates(t *testing.T) {
+	for _, scenario := range []string{"split text", "annotated text"} {
+		t.Run(scenario, func(t *testing.T) {
+			var trace safeTraceBuffer
+			var last application.AgentUpdate
+			for u := range streamTestPrompt(t, &trace, scenario) {
+				if bytes.Contains(u.Payload, []byte(testProxyToken)) {
+					t.Fatal("gateway credential reached a control update")
+				}
+				last = u
+			}
+			if last.Kind != "error" || string(last.Payload) != `{"code":"acp_prompt_failed"}` {
+				t.Fatalf("expected sanitized prompt failure, got %s", last.Kind)
+			}
+		})
+	}
+}
+
+func TestAdapterBatchesStreamedAnswerAfterToolWithoutLosingRawFrames(t *testing.T) {
+	var trace safeTraceBuffer
+	updates := streamTestPrompt(t, &trace, "stream after tool")
+	var answer strings.Builder
+	var boundaries []string
+	batches := 0
+	for u := range updates {
+		if u.Kind != "agent_message_chunk" {
+			boundaries = append(boundaries, u.Kind)
+			if u.Kind == "terminal" && !bytes.Contains(u.Payload, []byte(`"end_turn"`)) {
+				t.Fatalf("unexpected terminal: %s", u.Payload)
+			}
+			continue
+		}
+		var message struct {
+			MessageID string                `json:"messageId"`
+			Content   struct{ Text string } `json:"content"`
+		}
+		if err := json.Unmarshal(u.Payload, &message); err != nil {
+			t.Fatal(err)
+		}
+		if message.MessageID == "" && message.Content.Text == "working" {
+			boundaries = append(boundaries, "progress")
+			continue
+		}
+		if message.MessageID != "answer" || len(boundaries) != 3 {
+			t.Fatalf("answer out of order after %v: %s", boundaries, u.Payload)
+		}
+		answer.WriteString(message.Content.Text)
+		batches++
+	}
+	if strings.Join(boundaries, ",") != "progress,tool_call,tool_call_update,terminal" ||
+		answer.String() != strings.Repeat("读完", 155) {
+		t.Fatalf("incomplete answer: %v, %d bytes", boundaries, answer.Len())
+	}
+	// The burst must fit in the live control spool even before its first ACK.
+	if batches >= 32 {
+		t.Fatalf("310 tiny answer frames produced %d control updates", batches)
+	}
+	if n := bytes.Count(trace.Bytes(), []byte(`\"sessionUpdate\":\"agent_message_chunk\"`)); n != 311 {
+		t.Fatalf("raw message frames = %d, want 311", n)
+	}
+}
+
 func TestAdapterReusesSessionAfterTerminal(t *testing.T) {
 	for _, firstContent := range []string{"finish naturally", "wait for cancel"} {
 		t.Run(firstContent, func(t *testing.T) {
@@ -539,23 +622,53 @@ func (agent *helperAgent) Prompt(ctx context.Context, request sdk.PromptRequest)
 	if request.SessionId == "" {
 		return sdk.PromptResponse{}, fmt.Errorf("missing session")
 	}
-	if len(request.Prompt) > 0 && request.Prompt[0].Text != nil && request.Prompt[0].Text.Text == "system-error" {
-		_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"systemError"}}}}}}`+"\n", string(request.SessionId))
+	var scenario string
+	if len(request.Prompt) > 0 && request.Prompt[0].Text != nil {
+		scenario = request.Prompt[0].Text.Text
 	}
-	if len(request.Prompt) > 0 && request.Prompt[0].Text != nil &&
-		request.Prompt[0].Text.Text == "emit unknown update" {
+	switch scenario {
+	case "system-error":
+		_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"systemError"}}}}}}`+"\n", string(request.SessionId))
+	case "emit unknown update":
 		_, _ = fmt.Fprintln(os.Stdout,
 			`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agent-session-new","update":{"sessionUpdate":"future_update"}}}`,
 		)
 	}
-	if err := agent.connection.SessionUpdate(ctx, sdk.SessionNotification{
-		SessionId: request.SessionId,
-		Update:    sdk.UpdateAgentMessageText("working"),
-	}); err != nil {
+	send := func(u sdk.SessionUpdate) error {
+		return agent.connection.SessionUpdate(ctx, sdk.SessionNotification{SessionId: request.SessionId, Update: u})
+	}
+	if err := send(sdk.UpdateAgentMessageText("working")); err != nil {
 		return sdk.PromptResponse{}, err
 	}
-	if len(request.Prompt) > 0 && request.Prompt[0].Text != nil &&
-		request.Prompt[0].Text.Text == "wait for cancel" {
+	switch scenario {
+	case "split text":
+		for _, part := range []string{testProxyToken[:6], testProxyToken[6:]} {
+			if err := send(sdk.UpdateAgentMessageText(part)); err != nil {
+				return sdk.PromptResponse{}, err
+			}
+		}
+	case "annotated text":
+		u := sdk.UpdateAgentMessageText(testProxyToken)
+		u.AgentMessageChunk.Meta = map[string]any{"test": true}
+		if err := send(u); err != nil {
+			return sdk.PromptResponse{}, err
+		}
+	case "stream after tool":
+		if err := send(sdk.StartToolCall("read", "Read file", sdk.WithStartKind(sdk.ToolKindExecute), sdk.WithStartStatus(sdk.ToolCallStatusInProgress))); err != nil {
+			return sdk.PromptResponse{}, err
+		}
+		if err := send(sdk.UpdateToolCall("read", sdk.WithUpdateStatus(sdk.ToolCallStatusCompleted))); err != nil {
+			return sdk.PromptResponse{}, err
+		}
+		id := "answer"
+		for _, r := range strings.Repeat("读完", 155) {
+			u := sdk.UpdateAgentMessageText(string(r))
+			u.AgentMessageChunk.MessageId = &id
+			if err := send(u); err != nil {
+				return sdk.PromptResponse{}, err
+			}
+		}
+	case "wait for cancel":
 		select {
 		case <-agent.cancelled:
 			return sdk.PromptResponse{StopReason: sdk.StopReasonCancelled}, nil
