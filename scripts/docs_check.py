@@ -41,6 +41,7 @@ def sections(text, *, first_line=1):
         if not fence:
             if marker:
                 fence, lang = marker.groups()
+                indent = marker.start(1)
                 start, body = n, []
             else:
                 yield n, line, None
@@ -48,6 +49,10 @@ def sections(text, *, first_line=1):
             yield start, "\n".join(body) + "\n", lang.strip()
             fence = ""
         else:
+            # Markdown removes up to the opening fence's indentation per line.
+            if indent:
+                spaces = len(line) - len(line.lstrip(" "))
+                line = line[min(spaces, indent):]
             body.append(line)
     if fence:
         raise ValueError(f"unclosed code fence at line {start}")

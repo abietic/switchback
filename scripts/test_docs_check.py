@@ -62,6 +62,20 @@ class DocsCheckTests(unittest.TestCase):
         self.pages[INDEX] += "````markdown\nGoal\n```sh\nexit 3\n````\n"
         self.assertIn("unclosed code fence at line 4", "\n".join(self.errors()))
 
+    def test_goal_fences_are_relative_to_the_outer_indent(self):
+        for spaces in (4, 6, 7):
+            with self.subTest(spaces=spaces):
+                indent = " " * spaces
+                self.pages[INDEX] = (
+                    "# Map\n   ~~~~markdown\n Goal\n"
+                    f"{indent}```sh\nexit 'unfinished\n{indent}```\n   ~~~~\n"
+                )
+                errors = self.errors()
+                if spaces <= 6:
+                    self.assertIn(f"{INDEX}:4: invalid shell example", "\n".join(errors))
+                else:
+                    self.assertEqual(errors, [])
+
     def test_parse_shell_and_json_without_running_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "not-executed"
