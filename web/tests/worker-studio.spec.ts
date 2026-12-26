@@ -20,6 +20,7 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
     const content = type === "report"
       ? `# ${title}\n\n## 执行摘要\n\n第 ${version} 版正文。\n\n## 证据与结论\n\n` +
         "报告提供可复核的窗口、场景和统计口径。\n\n".repeat(7) +
+        (version === 1 ? "核对中。```markdown\n已完成\n```\n\nNo files changed.\n\n" : "") +
         "## Verification Appendix\n- ACP read (completed, exit code 0) · `" +
         (version === 1 ? "5d7963c4f471e142" : "3e23e8160039594a") + "`\n"
       : changedFiles.map((path, index) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n` +
@@ -120,7 +121,15 @@ async function expectNoHorizontalOverflow(page: Page) {
 }
 
 async function checkHistoricalOutput(page: Page, narrow = false) {
-  await expect(page.getByLabel("Artifact workbench").getByText("5d7963c4f471e142", { exact: true })).toBeVisible();
+  const workbench = page.getByLabel("Artifact workbench");
+  const appendix = workbench.getByRole("heading", { level: 2, name: "Verification Appendix" });
+  await workbench.getByRole("navigation", { name: "报告目录" }).getByRole("button", { name: "Verification Appendix" }).click();
+  await expect(appendix).toBeFocused();
+  await expect(workbench.locator(".report-markdown").getByText("No files changed.", { exact: true })).toBeVisible();
+  await expect(workbench.locator(".report-markdown pre")).toBeHidden();
+  const entry = workbench.getByRole("listitem").filter({ hasText: "5d7963c4f471e142" });
+  await expect(entry).toContainText("exit code 0");
+  expect(await entry.evaluate(el => el.scrollWidth <= el.clientWidth && !el.closest("pre"))).toBe(true);
   const provenance = page.getByText("产物溯源", { exact: true });
   await provenance.click();
   const artifact = page.locator(".workbench-provenance");

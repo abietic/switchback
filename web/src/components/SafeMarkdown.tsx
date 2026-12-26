@@ -3,8 +3,29 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { FrozenCsvBlock } from "./FrozenCsvBlock";
 
+// renderReport appends a final list. Parse it independently so an unclosed
+// fence or HTML block in the model's text cannot consume the evidence.
+function reportParts(source: string) {
+  const heading = "\n\n## Verification Appendix\n";
+  const notice = "\n\nNo files changed.";
+  let start = source.lastIndexOf(heading);
+  if (start < 0 || !/^(?:- [^\n]+\n)+$/.test(source.slice(start + heading.length))) return [source];
+  if (source.endsWith(notice, start)) start -= notice.length;
+  return [source.slice(0, start), source.slice(start)];
+}
+
+export function ReportMarkdown({ children }: { children: string }) {
+  return <div className="report-markdown">
+    {reportParts(children).map((part, index) => <MarkdownContent key={index} frozenTables>{part}</MarkdownContent>)}
+  </div>;
+}
+
 export function SafeMarkdown({ children, className, frozenTables }: { children: string; className?: string; frozenTables?: boolean }) {
-  return <div className={className}><ReactMarkdown
+  return <div className={className}><MarkdownContent frozenTables={frozenTables}>{children}</MarkdownContent></div>;
+}
+
+function MarkdownContent({ children, frozenTables }: { children: string; frozenTables?: boolean }) {
+  return <ReactMarkdown
     remarkPlugins={[remarkGfm]}
     skipHtml
     components={{
@@ -12,5 +33,5 @@ export function SafeMarkdown({ children, className, frozenTables }: { children: 
       img: ({ alt }) => <span className="blocked-remote-image">Image blocked{alt ? `: ${alt}` : ""}</span>,
       a: (props: ComponentProps<"a">) => <a {...props} rel="noreferrer noopener" target="_blank" />,
     }}
-  >{children}</ReactMarkdown></div>;
+  >{children}</ReactMarkdown>;
 }

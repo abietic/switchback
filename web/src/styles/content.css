@@ -15,6 +15,10 @@
   overflow: auto;
 }
 
+.report-markdown pre:has(> code:only-child:empty) {
+  display: none;
+}
+
 .tool-output-header {
   display: flex;
   flex-wrap: wrap;

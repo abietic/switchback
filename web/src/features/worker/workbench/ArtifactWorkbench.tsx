@@ -17,7 +17,7 @@ import { parseDiffFromFile } from "@pierre/diffs";
 import { FileTree as PierreFileTree } from "@pierre/trees/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ArtifactSummary } from "../../../api/contracts";
-import { SafeMarkdown } from "../../../components/SafeMarkdown";
+import { ReportMarkdown } from "../../../components/SafeMarkdown";
 import {
   isArtifactDownloadAuthorized,
   type ReadonlyArtifactDetailData,
@@ -335,7 +335,7 @@ function ReportDocument({ content }: { content: string }) {
         heading.scrollIntoView({ block: "nearest" });
       }}>{heading.textContent}</button>)}
     </nav> : null}
-    <div ref={body}><SafeMarkdown frozenTables className="report-markdown">{content}</SafeMarkdown></div>
+    <div ref={body}><ReportMarkdown>{content}</ReportMarkdown></div>
   </>;
 }
 
