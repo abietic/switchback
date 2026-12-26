@@ -334,6 +334,8 @@ function ToolPart({ part }: { part: DisplayPart }) {
   const ref = stringValue(payload.tool_call_ref);
   const exitCode = Number.isSafeInteger(payload.exit_code) ? String(payload.exit_code) : "";
   const output = stringValue(payload.output);
+  const preview = useRef<HTMLPreElement>(null);
+  const truncated = payload.output_truncated === true;
   return <article className="timeline-entry tool-entry">
     <span className="timeline-icon timeline-tool"><Terminal size={15} /></span>
     <details>
@@ -349,8 +351,14 @@ function ToolPart({ part }: { part: DisplayPart }) {
             <div key={key}><dt>{key}</dt><dd>{String(value)}</dd></div>)}
         </dl> : null}
         {output ? <>
-          <small>{payload.output_truncated ? "输出片段（已截断）" : "输出片段"}</small>
-          <pre>{output}</pre>
+          <div className="tool-output-header">
+            <small>{truncated ? "输出片段（已截断）" : "输出片段"}</small>
+            {truncated ? <>
+              <button type="button" onClick={() => preview.current?.scrollTo(0, 0)}>跳到开头</button>
+              <button type="button" onClick={() => preview.current?.scrollTo(0, preview.current.scrollHeight)}>跳到末尾</button>
+            </> : null}
+          </div>
+          <pre ref={preview}>{output}</pre>
         </> : null}
         {locations.length ? <ul>{locations.map((location, index) =>
           <li key={`${stringValue(location.path)}-${index}`}>{stringValue(location.path)}{location.line ? `:${location.line}` : ""}</li>)}</ul> : null}
