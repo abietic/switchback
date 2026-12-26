@@ -654,7 +654,7 @@ func safeToolOutput(raw json.RawMessage, limit int) (output string, truncated, p
 	if len(raw) == 0 || json.Unmarshal(raw, &input) != nil || input.FormattedOutput == nil {
 		return "", false, false
 	}
-	value := secretcheck.RedactDisplayText(*input.FormattedOutput)
+	value := secretcheck.RedactToolOutput(*input.FormattedOutput)
 	if len(value) <= limit {
 		return value, false, true
 	}

@@ -89,6 +89,13 @@ func TestReportPreservesCommandOutcomes(t *testing.T) {
 	}
 }
 
+func TestReportV2KeepsCommandLabelsIndependentOfLogPreviewRules(t *testing.T) {
+	call := verification{Command: "rg 'token == nil' ./...", Status: "completed"}
+	if got, want := call.line(false), "`rg 'token == nil' ./...` (completed)"; got != want {
+		t.Fatalf("replayed command = %q, want %q", got, want)
+	}
+}
+
 func TestReportKeepsExecutionEvidenceWithoutCommand(t *testing.T) {
 	events := []rawTraceEvent{
 		reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","title":"Run command","status":"in_progress"}`),
