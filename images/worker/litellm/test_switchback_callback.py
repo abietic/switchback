@@ -140,7 +140,7 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(change=change):
                 self.assertEqual(await self.collect(*events), events)
 
-    async def test_only_direct_streams_override_their_own_logging_defaults(self):
+    async def test_only_supported_codex_streams_override_their_own_logging_defaults(self):
         shared = {"model_id": "test"}
         callback = switchback_callback.switchback_callback
 
@@ -149,7 +149,7 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
                 yield event
 
         event = self.delta
-        for model in ("anthropic/kimi-for-coding", "deepseek/deepseek-v4-pro", "openai/other"):
+        for model in ("anthropic/kimi-for-coding", "deepseek/deepseek-v4-pro", "openai/deepseek-v4-pro"):
             for wrapped in (False, True):
                 stream = types.SimpleNamespace(_base_hidden_params=shared, chunks=[])
                 response = Response()
@@ -165,7 +165,7 @@ class WorkerStreamTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result, [event])
                     self.assertIs(result[0], event)
                     self.assertEqual(shared, {"model_id": "test"})
-                    if model == "openai/other":
+                    if model == "openai/deepseek-v4-pro":
                         self.assertIs(stream._base_hidden_params, shared)
                     else:
                         self.assertEqual(stream._base_hidden_params, {**shared, "created_at": None})

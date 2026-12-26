@@ -42,7 +42,7 @@ docker run --rm --pull=never --network none --read-only --cap-drop ALL \
 
 退出 `0` 表示两个文件可读。旧镜像若把目录也设成 `0644`，会因无法进入目录报错。[当前镜像](../../images/worker/Dockerfile)在构建时以该身份检查。重新构建只影响新容器，原 Task 仍需单独核对。
 
-模型观测与报告[等长却顺序不同](../status/README.md#报告与模型观测一致吗)，或刚升级 LiteLLM 时，在仓库根目录运行[分片顺序检查](../../images/worker/litellm/check_stream_order.py)。它用镜像内的迭代器和日志组装函数模拟时钟回拨。两条直连通道都保留接收顺序时输出 `LiteLLM direct stream order OK`。
+模型观测与报告[等长却顺序不同](../status/README.md#报告与模型观测一致吗)，或刚升级 LiteLLM 时，在仓库根目录运行[分片顺序检查](../../images/worker/litellm/check_stream_order.py)。它使用镜像内的迭代器和日志组装函数。每条通道先用递增时间，再模拟时钟回拨。四组 `visible` 和 `logged` 均为 `done-123` 时输出 `LiteLLM direct stream order OK`。
 
 ```sh
 docker run --rm --pull=never --network none --read-only --cap-drop ALL -i \

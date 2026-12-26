@@ -42,8 +42,9 @@
 先按[产物溯源](guides/delivery.md#查某一版交付的测试结果)锁定交付版本、Run 和 Turn。以下适用于有权查看该轮 ACP 轨迹的维护者。只在原环境核对，别把原始帧或完整命令贴到公开工单。
 
 - **命令与结果**　在该轮同一 AgentSession 内按 `toolCallId` 配对 `tool_call` 和 `tool_call_update`。从 `rawInput.command` 或 `rawInput.cmd` 查命令，从 `rawOutput.exit_code` 查退出码，再读 `rawOutput.formatted_output` 里的测试摘要。多条命令串在一起时，外层退出码可能只反映最后一步。[页面](../internal/eventingprojection/application/acp_display.go)把执行工具统一显示为 `Run command`，输出可能脱敏或截断。字段缺失时保留已知结果，别按显示顺序猜。
-- **最终答复**　普通[单篇报告](../internal/artifacttrace/domain/turn_evidence.go)可能保留工具前的进度。排除附录和系统追加的 `No files changed.`，检查最后一次工具更新后的完整答复在正文中出现一次。多篇报告按系列和版本分别核对。
-- **顺序与完整性**　[文本合并](../internal/workerruntime/adapter/acpclient/text_batch.go)会改变更新条数。按同一次调用的接收顺序拼接可见文本，与同版下载的正文逐字节比对。模型观测单列，先排除脱敏和截断，再查[等长错序](status/README.md#报告与模型观测一致吗)。
+- **单篇报告**　按[生成规则](../internal/artifacttrace/domain/turn_evidence.go)拼接整轮 `agent_message_chunk` 的文本，保留工具前的进度。去掉首尾空白和开头已知的模型元数据警告。对照下载正文时排除系统追加的 `No files changed.` 和验证附录，再逐字节核对。另查最后一次工具更新后的答复是否完整、重复。
+- **多篇报告**　若最后一次工具更新后的文本经同样清理后以 `:::switchback-reports-v1` 独占首行，按[报告格式](../internal/artifacttrace/domain/report_bodies.go)解码后续 JSON 数组，按 `key` 分别与对应版本的 `markdown` 核对。
+- **模型观测**　按调用另查可见文本。先排除脱敏和截断，再查[等长错序](status/README.md#报告与模型观测一致吗)。[文本合并](../internal/workerruntime/adapter/acpclient/text_batch.go)会改变更新条数，不能据此判断丢字。
 
 ## 查调用路径
 

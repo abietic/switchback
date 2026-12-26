@@ -23,7 +23,9 @@
 | 模型观测 | 按调用顺序拼接 6 段非空可见文本，与正文逐字节一致 | DeepSeek 一致。Kimi 的一条观测与固定回答等长，973 个字符中有 44 个位置不同。原始 ACP 文本与报告均正确 |
 | 交付 | 同版[下载补丁](../guides/delivery.md#核对这一版)只新增一个零字节补丁拒绝测试。原执行和独立重放均从 7 项通过变为 8 项通过，退出码均为 0 | 两单均为只读，关闭会话后在桌面和窄屏回读报告 |
 
-真实任务验收后回读 `completed`。模型在报告里额外写了一段 diff，13 行新增内容与交付一致，但块头行数错误。`git apply --check` 检查这段文字退出 128，检查正式下载退出 0。报告传输完整与示例可应用要分别判断。
+真实任务验收后回读 `completed`。第 8 项来自交付补丁，未并入主线。基线和交付副本均从源码根运行 `python3 -B -m unittest discover -s test/acceptance/repositorycoding -p test_repository_workspace.py -v`。
+
+正式补丁共 1,398 字节，SHA-256 为 `1ad2ee2fcfa2e0f2f5e660beecaa69ef6ff04a66920859f6cc8931849e34ccc5`。模型在报告里额外写了一段 diff，13 行新增内容与交付一致，但块头行数错误。`git apply --check` 检查这段文字退出 128，检查正式下载退出 0。报告传输完整与示例可应用要分别判断。
 
 模拟 Kimi 执行期间客机时钟回拨。断网对照只改变分片时间戳，LiteLLM 1.93.0 在两条直连通道上都把 `done-`、`123` 记成了 `123done-`。修复后[回调](../../images/worker/litellm/switchback_callback.py)让每条流按接收顺序汇总，正序和倒序对照均记录 `done-123`。该对照没有调用真实模型。
 

@@ -16,28 +16,48 @@ from litellm.router_utils.add_retry_fallback_headers import HiddenParamsAsyncIte
 from switchback_callback import switchback_callback
 
 
-async def check_order(provider, name):
+async def check_order(provider, name, times):
     os.environ["SWITCHBACK_UPSTREAM_MODEL"] = f"{provider}/{name}"
-    stream = streaming_handler.CustomStreamWrapper(
+    parts = zip(times, ("done-", "123"))
+
+    # Feed the real Responses iterator, including the first read inside the hook.
+    class LocalStream(streaming_handler.CustomStreamWrapper):
+        async def __anext__(self):
+            item = next(parts, None)
+            if item is None:
+                raise StopAsyncIteration
+            at, text = item
+            with patch.object(streaming_handler, "time", SimpleNamespace(time=lambda: at)):
+                part = self.model_response_creator()
+            part.choices[0].delta.content = text
+            self.chunks.append(part)
+            return part
+
+    stream = LocalStream(
         completion_stream=iter(()), model=os.environ["SWITCHBACK_UPSTREAM_MODEL"], custom_llm_provider=provider,
         logging_obj=SimpleNamespace(model_call_details={"custom_llm_provider": provider}),
     )
     iterator = LiteLLMCompletionStreamingIterator(name, stream, "input", {}, provider)
     response = HiddenParamsAsyncIteratorWrapper(iterator)
-    # Exercise the real hook and iterator shape without starting an upstream request.
-    with patch.object(iterator, "__anext__", side_effect=StopAsyncIteration):
-        async for _ in switchback_callback.async_post_call_streaming_iterator_hook(None, response, {}):
-            raise AssertionError("unexpected response event")
-    for at, text in ((20, "done-"), (10, "123")):
-        with patch.object(streaming_handler, "time", SimpleNamespace(time=lambda: at)):
-            part = stream.model_response_creator()
-        part.choices[0].delta.content = text
-        stream.chunks.append(part)
+    visible = []
+    async for event in switchback_callback.async_post_call_streaming_iterator_hook(None, response, {}):
+        if event.type == "response.output_text.delta":
+            visible.append(event.delta)
     result = litellm.stream_chunk_builder(chunks=stream.chunks, messages=[])
-    if result.choices[0].message.content != "done-123":
-        raise AssertionError(f"{provider} logged chunks out of order")
+    return "".join(visible), result.choices[0].message.content
 
 
-asyncio.run(check_order("anthropic", "kimi-for-coding"))
-asyncio.run(check_order("deepseek", "deepseek-v4-pro"))
-print("LiteLLM direct stream order OK")
+async def main():
+    failed = []
+    for provider, name in (("anthropic", "kimi-for-coding"), ("deepseek", "deepseek-v4-pro")):
+        for times in ((10, 20), (20, 10)):
+            visible, logged = await check_order(provider, name, times)
+            print(provider, times, "visible", repr(visible), "logged", repr(logged))
+            if visible != "done-123" or logged != "done-123":
+                failed.append((provider, times))
+    if failed:
+        raise AssertionError(f"out-of-order streams: {failed}")
+    print("LiteLLM direct stream order OK")
+
+
+asyncio.run(main())

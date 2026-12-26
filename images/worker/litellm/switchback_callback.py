@@ -114,7 +114,7 @@ class SwitchbackModelObservationCallback(CustomLogger):
 
 def _keep_stream_order(response):
     # LiteLLM 1.93.0 sorts buffered chunks by wall time before logging.
-    # The direct Responses bridge consumes one ordered stream. Disable
+    # The Codex Responses bridge consumes one ordered stream. Disable
     # that private sort key before the first chunk, on this request only.
     inner = _safe_attribute(response, "_inner")
     iterator = response if inner is None else inner
