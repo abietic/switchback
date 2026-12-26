@@ -168,6 +168,65 @@ func TestAdapterDrivesTypedLifecycleAndRedactsPersistedFrames(t *testing.T) {
 	}
 }
 
+func TestAdapterBatchesStreamedAnswerAfterToolWithoutLosingRawFrames(t *testing.T) {
+	var trace safeTraceBuffer
+	adapter := newTestAdapter(t, &trace)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	initializeTestAdapter(t, ctx, adapter)
+	id, err := adapter.OpenSession(ctx, application.AgentSessionRequest{
+		WorkerSessionID: "worker-session-1", WorkingCopyPath: "/workspace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, err := adapter.Prompt(ctx, application.AgentPromptRequest{
+		AgentSessionID: id, AgentTurnID: "turn-stream", Content: "stream after tool",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer strings.Builder
+	var boundaries []string
+	batches := 0
+	for u := range updates {
+		if u.Kind != "agent_message_chunk" {
+			boundaries = append(boundaries, u.Kind)
+			if u.Kind == "terminal" && !bytes.Contains(u.Payload, []byte(`"end_turn"`)) {
+				t.Fatalf("unexpected terminal: %s", u.Payload)
+			}
+			continue
+		}
+		var message struct {
+			MessageID string                `json:"messageId"`
+			Content   struct{ Text string } `json:"content"`
+		}
+		if err := json.Unmarshal(u.Payload, &message); err != nil {
+			t.Fatal(err)
+		}
+		if message.MessageID == "" && message.Content.Text == "working" {
+			boundaries = append(boundaries, "progress")
+			continue
+		}
+		if message.MessageID != "answer" || len(boundaries) != 3 {
+			t.Fatalf("answer out of order after %v: %s", boundaries, u.Payload)
+		}
+		answer.WriteString(message.Content.Text)
+		batches++
+	}
+	if strings.Join(boundaries, ",") != "progress,tool_call,tool_call_update,terminal" ||
+		answer.String() != strings.Repeat("读完", 155) {
+		t.Fatalf("incomplete answer: %v, %d bytes", boundaries, answer.Len())
+	}
+	// The burst must fit in the live control spool even before its first ACK.
+	if batches >= 32 {
+		t.Fatalf("310 tiny answer frames produced %d control updates", batches)
+	}
+	if n := bytes.Count(trace.Bytes(), []byte(`\"sessionUpdate\":\"agent_message_chunk\"`)); n != 311 {
+		t.Fatalf("raw message frames = %d, want 311", n)
+	}
+}
+
 func TestAdapterReusesSessionAfterTerminal(t *testing.T) {
 	for _, firstContent := range []string{"finish naturally", "wait for cancel"} {
 		t.Run(firstContent, func(t *testing.T) {
@@ -553,6 +612,25 @@ func (agent *helperAgent) Prompt(ctx context.Context, request sdk.PromptRequest)
 		Update:    sdk.UpdateAgentMessageText("working"),
 	}); err != nil {
 		return sdk.PromptResponse{}, err
+	}
+	if len(request.Prompt) > 0 && request.Prompt[0].Text != nil && request.Prompt[0].Text.Text == "stream after tool" {
+		send := func(u sdk.SessionUpdate) error {
+			return agent.connection.SessionUpdate(ctx, sdk.SessionNotification{SessionId: request.SessionId, Update: u})
+		}
+		if err := send(sdk.StartToolCall("read", "Read file", sdk.WithStartKind(sdk.ToolKindExecute), sdk.WithStartStatus(sdk.ToolCallStatusInProgress))); err != nil {
+			return sdk.PromptResponse{}, err
+		}
+		if err := send(sdk.UpdateToolCall("read", sdk.WithUpdateStatus(sdk.ToolCallStatusCompleted))); err != nil {
+			return sdk.PromptResponse{}, err
+		}
+		id := "answer"
+		for _, r := range strings.Repeat("读完", 155) {
+			u := sdk.UpdateAgentMessageText(string(r))
+			u.AgentMessageChunk.MessageId = &id
+			if err := send(u); err != nil {
+				return sdk.PromptResponse{}, err
+			}
+		}
 	}
 	if len(request.Prompt) > 0 && request.Prompt[0].Text != nil &&
 		request.Prompt[0].Text.Text == "wait for cancel" {
