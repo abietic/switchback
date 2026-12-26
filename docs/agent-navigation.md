@@ -44,7 +44,7 @@
 - **定位调用**　在同一 Turn 和 AgentSession 内按 `toolCallId` 配对 `tool_call` 和 `tool_call_update`。[调用标识](../internal/contracts/v1/report_series.go)是该 ID 的 SHA-256 前 16 个十六进制字符，用于在附录和[页面](../internal/eventingprojection/application/acp_display.go)间查找。标识缺失或重复时，回到完整 ID。
 - **命令与结果**　从 `rawInput.command` 或 `rawInput.cmd` 查命令，核对 `rawOutput.exit_code` 和 `rawOutput.formatted_output`。串联命令的退出码可能只反映最后一步。输出缺开头时，若有权读同轮模型观测，用工具 ID 核对已有的 `function_call_output`。先确认命令、身份、脱敏和截断情况。[原回执与独立复测分列](status/README.md#七项测试为什么只有六个用例名)。
 - **单篇报告**　按[生成规则](../internal/artifacttrace/domain/turn_evidence.go)拼接整轮 `agent_message_chunk` 的文本，保留工具前的进度。去掉首尾空白和开头已知的模型元数据警告。对照下载正文时排除系统追加的 `No files changed.` 和最后一段验证附录，再逐字节核对。工具回执可能晚于正文开头，别用最后一条工具更新截取最终答复。
-- **多篇报告**　从最后一次工具调用开始，检查各次工具更新后拼接的文本。若 `:::switchback-reports-v1` 独占答复首行，按[报告格式](../internal/artifacttrace/domain/report_bodies.go)解码后续 JSON 数组，按 `key` 核对各篇 `markdown`。同一工具的晚到更新可能落在标记中间。Markdown 代码围栏内的示例按正文保留。
+- **多篇报告**　从最后一次工具调用开始，检查各次工具更新后拼接的文本。若 `:::switchback-reports-v1` 独占答复首行，按[报告格式](../internal/artifacttrace/domain/report_bodies.go)解码后续 JSON 数组，按 `key` 核对各篇 `markdown`。同一工具的晚到更新可能落在标记中间。Markdown 成对代码围栏内的示例按正文保留。
 - **模型观测**　按调用另查可见文本。先排除脱敏和截断，再查[等长错序](status/README.md#报告与模型观测一致吗)。[文本合并](../internal/workerruntime/adapter/acpclient/text_batch.go)会改变更新条数，不能据此判断丢字。
 
 [结算恢复](../internal/localproduct/runtime_settlement.go)沿用冻结时的报告格式。没有 `report_format` 的旧输入按原格式回放，已交付的报告不改写。新输入记录 `v2`。旧 Backend 会拒绝这个字段，降级前先停止新派发，确认相关 Turn 已结算完毕。

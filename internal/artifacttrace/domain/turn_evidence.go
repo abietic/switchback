@@ -451,7 +451,7 @@ func reportText(text string, starts []int, legacy bool) string {
 			continue
 		}
 		// An update can split the literal example in a Markdown guide.
-		if legacy || !inReportCodeFence(text[:starts[i]]) {
+		if legacy || !inReportCodeFence(text, starts[i]) {
 			return candidate
 		}
 	}

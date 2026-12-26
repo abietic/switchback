@@ -91,6 +91,36 @@ func TestNamedReportExampleInsideCodeFenceIsPlainMarkdown(t *testing.T) {
 	}
 }
 
+func TestNamedReportsInsideAndAfterLists(t *testing.T) {
+	start := reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a"}`)
+	progress := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"in_progress"}`)
+	done := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}`)
+	const answer = reportSetMarker + "\n" + `[{"key":"B","markdown":"Real"}]`
+	for _, tc := range []struct{ open, indent, close string }{
+		{"- ```text\n", "  ", "```"},
+		{"1. ~~~text\n", "   ", "~~~"},
+		{"- Example:\n\n    ```text\n", "    ", "```"},
+	} {
+		example := tc.indent + strings.ReplaceAll(answer, "\n", "\n"+tc.indent) + "\n" + tc.indent + tc.close + "\n"
+		events := []rawTraceEvent{start, reportChunk(t, tc.open), progress, reportChunk(t, example), done, reportChunk(t, "Plain answer")}
+		if got, err := buildReports(BuildTurnEvidenceInput{}, events); err != nil || len(got) != 1 ||
+			got[0].ReportKey != "" || !strings.HasPrefix(string(got[0].Payload), tc.open+example+"Plain answer") {
+			t.Errorf("example inside %q treated as real: %v", tc.open, err)
+		}
+		for _, prefix := range []string{tc.open + example, tc.open} {
+			// Neither a closing fence nor a stray opener can hide a real
+			// report set lacking a closing fence after its marker.
+			events = []rawTraceEvent{start, reportChunk(t, prefix), done, reportChunk(t, answer)}
+			if got, err := buildReports(BuildTurnEvidenceInput{}, events); err != nil || len(got) != 1 || got[0].ReportKey != "B" {
+				t.Errorf("real report after %q not decoded: %v", prefix, err)
+			}
+			if _, err := buildReports(BuildTurnEvidenceInput{TargetReportKey: "A"}, events); err == nil {
+				t.Errorf("accepted wrong key after %q", prefix)
+			}
+		}
+	}
+}
+
 func TestFinalNamedReportsFollowToolProgress(t *testing.T) {
 	event := func(kind, text string) rawTraceEvent {
 		frame, err := json.Marshal(map[string]any{"method": "session/update", "params": map[string]any{"update": map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}}}})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -18,32 +19,37 @@ type reportBody struct {
 
 const reportSetMarker = ":::switchback-reports-v1"
 
-// inReportCodeFence checks the Markdown preceding a possible report header.
-// A closing fence uses the opening character, is at least as long and has
-// no info string. Only scan when a tool boundary actually precedes a marker.
-func inReportCodeFence(prefix string) bool {
+// Examples can start on a list item or an indented continuation line.
+var reportFence = regexp.MustCompile(`^[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*(\x60{3,}|~{3,})(.*)$`)
+
+// Only a matching pair around the marker makes it an example. A stray
+// opening or closing fence in earlier progress must not bypass validation
+// of the final report keys.
+func inReportCodeFence(text string, boundary int) bool {
 	var open string
-	for line := range strings.Lines(prefix) {
-		s := strings.TrimLeft(line, " ")
-		if len(line)-len(s) > 3 || len(s) < 3 || (s[0] != '`' && s[0] != '~') {
+	for line := range strings.Lines(text) {
+		before := boundary > 0
+		boundary -= len(line)
+		if !before && open == "" {
+			return false
+		}
+		match := reportFence.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
+		if match == nil {
 			continue
 		}
-		n := 1
-		for n < len(s) && s[n] == s[0] {
-			n++
-		}
-		if n < 3 {
-			continue
-		}
+		fence, info := match[1], match[2]
 		if open == "" {
-			if s[0] != '`' || !strings.Contains(s[n:], "`") {
-				open = s[:n]
+			if fence[0] != '`' || !strings.Contains(info, "`") {
+				open = fence
 			}
-		} else if strings.HasPrefix(s, open) && strings.TrimSpace(s[n:]) == "" {
+		} else if strings.HasPrefix(fence, open) && strings.TrimSpace(info) == "" {
+			if !before {
+				return true
+			}
 			open = ""
 		}
 	}
-	return open != ""
+	return false
 }
 
 func decodeReportBodies(text, targetKey string) ([]reportBody, error) {
