@@ -42,6 +42,19 @@ Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和
 
 ## 启动和停止快照栈
 
+首次部署可以在准备密钥前先构建和拉取镜像。仅在空闲的独立 Engine 上执行，沿用上一步的 `RUN_DIR` 和 `deploy/local/.env`。这一步会更新本地镜像标签，不启动工作台。
+
+```sh
+(
+  export SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base"
+  set -- --env-file deploy/local/.env -f deploy/local/compose.yaml -f deploy/local/compose.repository.yaml
+  docker compose "$@" --profile image-build build switchback-web switchback-backend assistant-litellm worker-image &&
+    docker compose "$@" pull --ignore-buildable
+)
+```
+
+失败时可沿用同一份快照和构建缓存。启动时仍由 [Makefile](../../Makefile) 重新构建并固定实际 Worker 镜像 ID。
+
 下面用于 Kimi Code 和 DeepSeek 直连。订阅部署走[专用流程](codex-subscription.md#正式-task-部署)。已有任务的部署保留原快照。另用空闲 Engine、独立数据库和数据根，先完成[密钥检查](../guides/local-stack.md#检查实际文件)，核对[端口与镜像](../guides/local-stack.md#启动默认栈)。
 
 在 Switchback 根目录沿用上面的 `RUN_DIR`。前面的临时变量只用于解析配置，这里重新指定同一个目录。启动和停止都加载 `compose.yaml` 与 `compose.repository.yaml`。普通 `make local-up` 只适用于测试仓库。

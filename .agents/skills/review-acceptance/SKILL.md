@@ -14,7 +14,7 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 请求返回 `202`，列表没更新 | 用原请求的 `view_ref` 查同一 Task。由受理到执行还要看会话分配和 Run，结果未知时勿另建 |
 | Task 停在 `running` | 没有就绪记录时查[Worker 启动](../../../docs/guides/troubleshooting.md#检查-worker-镜像)。有工具结果后停滞，按[同一代容器](../../../docs/guides/troubleshooting.md#执行中断)对齐退出时间与页面采样。重启前后分列。模型观测条数不能代替账单 |
 | 报告很长或只有进度 | 报告与补丁[分别选版](../../../docs/guides/delivery.md#核对这一版)，核对各自摘要。按 Goal 检查正文，按[生成规则](../../../docs/agent-navigation.md#这条测试命令通过了吗)对照同一 Turn 的答复查遗漏或重复。只有文字片段、没有报告产物时记未交付 |
-| 工具显示 `completed` | 按[同一次调用](../../../docs/agent-navigation.md#这条测试命令通过了吗)核对命令、退出码和[原测试输出](../../../docs/guides/delivery.md#查某一版交付的测试结果)。改前、改后和独立复测分列，缺项记未知 |
+| 工具显示 `completed` | 在同一 Run 和 Turn 用[调用标识](../../../docs/guides/delivery.md#查某一版交付的测试结果)配对，核对命令、退出码和[原始结果](../../../docs/agent-navigation.md#这条测试命令通过了吗)。别从标题或 Goal 补命令。测试总数与可见用例名分开查。改前、改后和独立复测分列，缺项记未知 |
 | 文件、快照或补丁存在 | 对齐 Task、交付 revision、Run、Artifact 与[可信摘要](../../../docs/runbooks/repository-coding.md#重放交付的补丁)。报告中的 diff 与正式下载分别判断。区分旧文件、本次重放与独立测试。验收后读回同一 Task 的 `completed` |
 | Worker 回到 `waiting_user` | 先查原因。`runtime_lost` 按[默认部署](../../../docs/architecture/m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)分别核对当前 Run 的失败、容器清理、原单处置和会话关闭。其他恢复提示对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |
 | Trace 有记录 | 按 Run、Turn 与观测 ID 分开核对本地写入、投影、远端读回及页面。可见文本等长也要[比对顺序](../../../docs/status/README.md#报告与模型观测一致吗)。合成事件、假上游与真实模型调用分别报告 |
