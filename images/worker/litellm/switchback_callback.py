@@ -20,7 +20,10 @@ class SwitchbackModelObservationCallback(CustomLogger):
         super().__init__(turn_off_message_logging=True)
 
     async def async_post_call_streaming_iterator_hook(self, user_api_key_dict, response, request_data):
-        if os.getenv("SWITCHBACK_UPSTREAM_MODEL") != "anthropic/kimi-for-coding":
+        model = os.getenv("SWITCHBACK_UPSTREAM_MODEL")
+        if model in ("anthropic/kimi-for-coding", "deepseek/deepseek-v4-pro"):
+            _keep_stream_order(response)
+        if model != "anthropic/kimi-for-coding":
             async for event in response:
                 yield event
             return
@@ -107,6 +110,24 @@ class SwitchbackModelObservationCallback(CustomLogger):
             await asyncio.to_thread(_post_observation, observation)
         except Exception:
             return
+
+
+def _keep_stream_order(response):
+    # LiteLLM 1.93.0 sorts buffered chunks by wall time before logging.
+    # The direct Responses bridge consumes one ordered stream. Disable
+    # that private sort key before the first chunk, on this request only.
+    inner = _safe_attribute(response, "_inner")
+    iterator = response if inner is None else inner
+    stream = _safe_attribute(iterator, "litellm_custom_stream_wrapper")
+    defaults = _safe_attribute(stream, "_base_hidden_params")
+    chunks = _safe_attribute(stream, "chunks")
+    if type(defaults) is not dict or "created_at" in defaults or type(chunks) is not list or chunks:
+        return
+    try:
+        stream._base_hidden_params = {**defaults, "created_at": None}
+    except (AttributeError, TypeError):
+        # A different iterator implementation may expose read-only metadata.
+        return
 
 
 def _starts_missing_message(event, reasoning):
