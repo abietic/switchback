@@ -177,22 +177,22 @@ func TestStartupDeadlineWorkerClaimsDeadlineThatExpiresDuringRuntimeRestore(
 
 	nowNanos.Store(deadlineAt.Add(time.Second).UnixNano())
 	expiry := time.Now().Add(3 * time.Second)
+	// The settlement can be visible before the worker receives its commit
+	// response. Cancelling then can release the command for another attempt.
 	for {
-		var count int
+		var status string
 		if err := pool.QueryRow(ctx, `
-SELECT count(*)
-FROM worker_turn_settlements
-WHERE settlement_id='turn-settlement/turn-deadline-claim'
-  AND source_kind='backend_deadline'`).Scan(&count); err != nil {
+SELECT status FROM scheduled_commands
+WHERE scheduled_command_id='deadline-command-claim'`).Scan(&status); err != nil {
 			cancel()
 			t.Fatal(err)
 		}
-		if count == 1 {
+		if status == "applied" {
 			break
 		}
 		if time.Now().After(expiry) {
 			cancel()
-			t.Fatal("startup deadline worker did not claim the expired Turn")
+			t.Fatalf("startup deadline command still %q, want applied", status)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

@@ -24,19 +24,20 @@ import (
 func TestWorkerDiagnosticsExactAuthority(t *testing.T) {
 	pool := postgrestest.Open(t)
 	ctx := context.Background()
+	// The expected Grafana range is anchored to midnight UTC.
 	_, err := pool.Exec(ctx, `
 INSERT INTO worker_sessions
 (worker_session_id,tenant_id,user_id,workspace_id,workspace_revision_id,working_copy_id,status,quota_reservation_revision,idle_expires_at,absolute_expires_at,created_at,updated_at,terminal_at)
-VALUES ('session-1','tenant-local','user-local','workspace-local','revision-1','copy-1','closed',1,'2026-10-01','2026-10-10','2026-09-28','2026-09-29','2026-09-29'),
-('session-2','tenant-local','user-local','workspace-local','revision-1','copy-2','closed',1,'2026-10-01','2026-10-10','2026-09-28','2026-09-29','2026-09-29');
+VALUES ('session-1','tenant-local','user-local','workspace-local','revision-1','copy-1','closed',1,'2026-10-01T00:00:00Z','2026-10-10T00:00:00Z','2026-09-28T00:00:00Z','2026-09-29T00:00:00Z','2026-09-29T00:00:00Z'),
+('session-2','tenant-local','user-local','workspace-local','revision-1','copy-2','closed',1,'2026-10-01T00:00:00Z','2026-10-10T00:00:00Z','2026-09-28T00:00:00Z','2026-09-29T00:00:00Z','2026-09-29T00:00:00Z');
 INSERT INTO worker_runs
 (worker_run_id,worker_session_id,trigger_type,start_snapshot,agent_profile_id,agent_profile_revision,agent_profile_digest,status,created_at,terminal_at)
-VALUES ('run-1','session-1','direct_agent_turn','{}','profile','1','sha256:'||repeat('a',64),'completed','2026-09-28','2026-09-29'),
-('run-2','session-2','direct_agent_turn','{}','profile','1','sha256:'||repeat('a',64),'completed','2026-09-28','2026-09-29');
+VALUES ('run-1','session-1','direct_agent_turn','{}','profile','1','sha256:'||repeat('a',64),'completed','2026-09-28T00:00:00Z','2026-09-29T00:00:00Z'),
+('run-2','session-2','direct_agent_turn','{}','profile','1','sha256:'||repeat('a',64),'completed','2026-09-28T00:00:00Z','2026-09-29T00:00:00Z');
 INSERT INTO agent_turns
 (agent_turn_id,worker_session_id,worker_run_id,agent_session_id,mode,content,status,idempotency_key,created_at,terminal_at)
-VALUES ('turn-1','session-1','run-1','agent-1','prompt','{}','completed','one','2026-09-28','2026-09-29'),
-('turn-2','session-2','run-2','agent-2','prompt','{}','completed','two','2026-09-28','2026-09-29');`)
+VALUES ('turn-1','session-1','run-1','agent-1','prompt','{}','completed','one','2026-09-28T00:00:00Z','2026-09-29T00:00:00Z'),
+('turn-2','session-2','run-2','agent-2','prompt','{}','completed','two','2026-09-28T00:00:00Z','2026-09-29T00:00:00Z');`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +198,7 @@ VALUES ('tenant-local','user-local','worker_detail','session-1','frontier.projec
 		id := `session" | tenant_id != "safe` + "\n"
 		_, err := pool.Exec(ctx, `INSERT INTO worker_sessions
 (worker_session_id,tenant_id,user_id,workspace_id,workspace_revision_id,working_copy_id,status,quota_reservation_revision,idle_expires_at,absolute_expires_at,created_at,updated_at,terminal_at)
-VALUES ($1,'tenant-local','user-local','workspace-local','revision-1','copy-quoted','closed',1,'2026-10-01','2026-10-10','2026-09-28','2026-09-29','2026-09-29')`, id)
+VALUES ($1,'tenant-local','user-local','workspace-local','revision-1','copy-quoted','closed',1,'2026-10-01T00:00:00Z','2026-10-10T00:00:00Z','2026-09-28T00:00:00Z','2026-09-29T00:00:00Z','2026-09-29T00:00:00Z')`, id)
 		if err != nil {
 			t.Fatal(err)
 		}

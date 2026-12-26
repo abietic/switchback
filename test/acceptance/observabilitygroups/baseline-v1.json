@@ -1189,7 +1189,7 @@
     },
     {
       "id": "internal/localproduct/TestStartupDeadlineWorkerClaimsDeadlineThatExpiresDuringRuntimeRestore",
-      "sha256": "12449d830b729d250932c95629323e25bccf9e7e0b8f9f2a0e7e877ba63caf4d"
+      "sha256": "1a4a31e28b51f69b447a401ca9a1119b44b5bf89efe75fe57815d16438482a0b"
     },
     {
       "id": "internal/localproduct/TestStartupFindsExitBeforeFreshHeartbeat",
@@ -1361,7 +1361,7 @@
     },
     {
       "id": "internal/localproduct/TestWorkerDiagnosticsExactAuthority",
-      "sha256": "1e3ffc4cfc92c2ad74128ca70a558961ab7277ddc4dcf5e43635a3e2d94e5141"
+      "sha256": "ecc1d9244649b8a0ba151edd69917915df51ac6b4f4d06445fdff1ccf65f3861"
     },
     {
       "id": "internal/localproduct/TestWorkerExecutionRequiresProjectionAccess",
