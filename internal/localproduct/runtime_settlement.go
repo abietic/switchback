@@ -1758,7 +1758,7 @@ func (runner *runtimeRunner) finalizeRuntimeSettlementEvidence(
 			WorkerRecordedAt:       input.WorkerRecordedAt,
 			RawACPJSONL:            rawTrace,
 			TargetReportKey:        input.TargetReportKey,
-			LegacyAppendix:         input.ReportFormat == workerapp.LegacyReportFormat,
+			LegacyReport:           input.ReportFormat == workerapp.LegacyReportFormat,
 			ObservationSourceJSONL: observationSource,
 			Patch:                  patch,
 			NoFilesChanged:         input.NoFilesChanged,

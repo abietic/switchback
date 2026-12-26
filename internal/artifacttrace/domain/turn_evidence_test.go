@@ -124,7 +124,7 @@ func TestReportDoesNotPromoteTitlesOrSyntheticIDsToEvidence(t *testing.T) {
 			"- `make check` (completed, exit code 0) · `3e23e8160039594a`\n- ACP read (status unknown)\n" +
 			"- ACP tool (failed)\n- ACP execute (completed)\n"},
 	} {
-		got, err := buildReports(BuildTurnEvidenceInput{LegacyAppendix: tc.legacy}, events)
+		got, err := buildReports(BuildTurnEvidenceInput{LegacyReport: tc.legacy}, events)
 		if err != nil || len(got) != 1 || string(got[0].Payload) != "## Verification Appendix\n"+tc.lines {
 			t.Fatalf("legacy=%t reports=%+v err=%v", tc.legacy, got, err)
 		}

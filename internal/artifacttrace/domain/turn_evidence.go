@@ -65,7 +65,7 @@ type BuildTurnEvidenceInput struct {
 	RawACPJSONL            []byte
 	Patch                  []byte
 	TargetReportKey        string
-	LegacyAppendix         bool
+	LegacyReport           bool
 	NoFilesChanged         bool
 	ObservationSourceJSONL []byte
 }
@@ -352,7 +352,7 @@ func normalizeEvent(event rawTraceEvent) (json.RawMessage, error) {
 
 func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]EvidenceObject, error) {
 	var message strings.Builder
-	var afterTool int
+	var answerStarts []int
 	verifications := make(map[string]*verification)
 	var order []string
 	for index, event := range events {
@@ -384,8 +384,15 @@ func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]Evide
 				message.WriteString(content.Text)
 			}
 		case "tool_call", "tool_call_update":
-			afterTool = message.Len()
 			call := verifications[update.ToolCallID]
+			// A late status or output update can arrive halfway through
+			// the report marker. Only a new call supersedes earlier starts.
+			if input.LegacyReport || call == nil || update.SessionUpdate == "tool_call" {
+				answerStarts = answerStarts[:0]
+			}
+			if len(answerStarts) == 0 || answerStarts[len(answerStarts)-1] != message.Len() {
+				answerStarts = append(answerStarts, message.Len())
+			}
 			if call == nil {
 				call = &verification{ID: update.ToolCallID}
 				key := call.ID
@@ -416,13 +423,7 @@ func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]Evide
 		}
 	}
 
-	text := message.String()
-	final := stripKnownModelMetadataWarning(text[afterTool:])
-	header, _, _ := strings.Cut(final, "\n")
-	if strings.TrimSuffix(header, "\r") != reportSetMarker {
-		// Preserve the original single-report transcript, including progress before tools.
-		final = stripKnownModelMetadataWarning(text)
-	}
+	final := reportText(message.String(), answerStarts)
 	bodies, err := decodeReportBodies(final, input.TargetReportKey)
 	if err != nil {
 		return nil, err
@@ -435,6 +436,19 @@ func buildReports(input BuildTurnEvidenceInput, events []rawTraceEvent) ([]Evide
 		objects = append(objects, object)
 	}
 	return objects, nil
+}
+
+func reportText(text string, starts []int) string {
+	// Match only at a tool boundary, never in an arbitrary Markdown example.
+	for i := len(starts) - 1; i >= 0; i-- {
+		candidate := stripKnownModelMetadataWarning(text[starts[i]:])
+		if candidate == reportSetMarker || strings.HasPrefix(candidate, reportSetMarker+"\n") ||
+			strings.HasPrefix(candidate, reportSetMarker+"\r\n") {
+			return candidate
+		}
+	}
+	// Single reports include progress before tools.
+	return stripKnownModelMetadataWarning(text)
 }
 
 func renderReport(input BuildTurnEvidenceInput, markdown string, order []string, verifications map[string]*verification) []byte {
@@ -456,7 +470,7 @@ func renderReport(input BuildTurnEvidenceInput, markdown string, order []string,
 		if call == nil {
 			continue
 		}
-		line := call.line(input.LegacyAppendix)
+		line := call.line(input.LegacyReport)
 		if line == "" {
 			continue
 		}

@@ -27,6 +27,40 @@ func TestNamedReportsAndTargetInheritance(t *testing.T) {
 	}
 }
 
+func TestNamedReportMarkerSurvivesLateToolUpdates(t *testing.T) {
+	message := func(text string) rawTraceEvent {
+		body, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reportUpdate(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":` + string(body) + `}}`)
+	}
+	start := reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","status":"in_progress"}`)
+	finish := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"exit_code":0}}`)
+	const answer = ":::switchback-reports-v1\r\n" + `[{"key":"A","markdown":"# Analysis"},{"key":"B","markdown":"# Checks"}]`
+	for _, split := range []int{0, 16, len(reportSetMarker) + 1, len(answer) - 1, len(answer)} {
+		events := []rawTraceEvent{message("Reading. "), start, message(answer[:split]), finish, message(answer[split:])}
+		got, err := buildReports(BuildTurnEvidenceInput{}, events)
+		if err != nil || len(got) != 2 || got[0].ReportKey != "A" || got[1].ReportKey != "B" ||
+			!strings.HasPrefix(string(got[0].Payload), "# Analysis\n") || !strings.HasPrefix(string(got[1].Payload), "# Checks\n") {
+			t.Fatalf("split %d: got %d named reports, err %v", split, len(got), err)
+		}
+		if _, err := buildReports(BuildTurnEvidenceInput{TargetReportKey: "A"}, events); err == nil {
+			t.Fatalf("split %d bypassed the targeted report check", split)
+		}
+	}
+	events := []rawTraceEvent{message("Reading. "), start, message(answer[:16]), finish, message(answer[16:])}
+	legacy, err := buildReports(BuildTurnEvidenceInput{LegacyReport: true}, events)
+	if err != nil || len(legacy) != 1 || legacy[0].ReportKey != "" || !strings.HasPrefix(string(legacy[0].Payload), "Reading. "+answer) {
+		t.Fatalf("unversioned replay changed: %v", err)
+	}
+	events = append(events, reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"b"}`), message("Plain final report"))
+	if got, err := buildReports(BuildTurnEvidenceInput{}, events); err != nil || len(got) != 1 || got[0].ReportKey != "" ||
+		!strings.Contains(string(got[0].Payload), "Plain final report") {
+		t.Fatalf("an earlier response replaced the last answer: %v", err)
+	}
+}
+
 func TestFinalNamedReportsFollowToolProgress(t *testing.T) {
 	event := func(kind, text string) rawTraceEvent {
 		frame, err := json.Marshal(map[string]any{"method": "session/update", "params": map[string]any{"update": map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}}}})

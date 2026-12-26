@@ -34,7 +34,7 @@ type FinalizeTurnEvidenceCommand struct {
 	ObservationSourceJSONL []byte
 	Patch                  []byte
 	TargetReportKey        string
-	LegacyAppendix         bool
+	LegacyReport           bool
 	NoFilesChanged         bool
 	SourceCheckpointRef    contractsv1.CheckpointRef
 	// FrozenArtifacts makes evidence finalization replayable after a crash.
@@ -97,7 +97,7 @@ func (finalizer TurnEvidenceFinalizer) Execute(
 		WorkerRecordedAt: command.WorkerRecordedAt, RawACPJSONL: command.RawACPJSONL,
 		ObservationSourceJSONL: command.ObservationSourceJSONL,
 		TargetReportKey:        command.TargetReportKey,
-		LegacyAppendix:         command.LegacyAppendix,
+		LegacyReport:           command.LegacyReport,
 		Patch:                  command.Patch, NoFilesChanged: command.NoFilesChanged,
 	})
 	if err != nil {
