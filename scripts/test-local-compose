@@ -68,6 +68,12 @@ for profile in ("default", "repository", "codex-subscription"):
         compose.extend(["-f", f"deploy/local/compose.{profile}.yaml"])
     services = json.loads(subprocess.check_output(
         [*compose, "--profile", "image-build", "config", "--format", "json"]))["services"]
+    pgdata = "/var/lib/postgresql/data"
+    database, = [m for m in services["postgres"]["volumes"] if m["target"] == pgdata]
+    assert database["type"] == "volume" and database["source"] == "postgres-data", profile
+    migrate = services["switchback-migrate"]
+    assert pgdata in [m.split(":")[0] for m in migrate["tmpfs"]], profile
+    assert all(m["target"] != pgdata for m in migrate["volumes"]), profile
     health = services["postgres"]["healthcheck"]["test"]
     assert health[0] == "CMD-SHELL" and 'PGPASSWORD="$$POSTGRES_PASSWORD"' in health[1], profile
     assert 'psql -X -w -h 127.0.0.1 -U switchback -d switchback -c "SELECT 1"' in health[1], profile
