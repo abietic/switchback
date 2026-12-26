@@ -79,11 +79,15 @@ class RepositoryWorkspaceTests(unittest.TestCase):
                 text = (ROOT / "docs" / guide).read_text(encoding="utf-8").replace("\\\n", " ")
                 commands = [shlex.split(line) for line in re.findall(
                     r"^[ \t]*python3 (?:-B )?scripts/repository_workspace\.py (.+)$", text, re.M)]
-                self.assertEqual([cmd[0] for cmd in commands], ["prepare", "replay"])
                 if guide.startswith("runbooks/"):
-                    # A successful Compose check on an old directory must not mask a failed export.
-                    self.assertEqual(commands[0][-1], "&&")
-                    commands[0] = commands[0][:-1]
+                    # Both paths export the same snapshot. Only a successful export may reach Compose.
+                    self.assertEqual([cmd[0] for cmd in commands], ["prepare", "prepare", "replay"])
+                    self.assertEqual(commands[1], [*commands[0], "&&"])
+                    # Retrying just the config command must not turn an unset RUN_DIR into /base.
+                    self.assertRegex(text, r'(?m)^[ \t]*SWITCHBACK_REPOSITORY_BUNDLE="\$\{RUN_DIR:\?[^}\n]*\}/base"'
+                                           r'[ \t]+docker compose\b')
+                    del commands[1]
+                self.assertEqual([cmd[0] for cmd in commands], ["prepare", "replay"])
                 root = self.root / guide.split("/")[0]
                 root.mkdir()
                 values = {

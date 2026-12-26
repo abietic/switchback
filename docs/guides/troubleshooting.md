@@ -5,6 +5,7 @@
 | 看到什么 | 先核对什么 | 下一步 |
 | --- | --- | --- |
 | `make: command not found`、`Before initializing` | 当前用户能否运行 `make --version` 和 `docker compose version` | 补齐[命令与插件](local-stack.md#先检查配置)，在同一终端重试 |
+| Compose 可用，`docker info` 访问 `/var/run/docker.sock` 报 `permission denied` | 先核对目标 Engine，再比较当前会话与账号的组 | [检查 Linux 登录会话](local-stack.md#linux-会话能否访问引擎)，不要放开 socket 权限 |
 | `Review … before use` | `.env` 中是否指定对应密钥，文件是否仍由本次部署管理 | [确认路径](local-stack.md#遇到备用密钥提示)，不要清空文件或重建所有配置 |
 | `Check PostgreSQL bind mounts` 或 `database "switchback" does not exist` | 核对检出权限和原数据卷 | 按[数据库启动记录](#postgresql-启动失败)区分初始化前拦截与初始化中断 |
 | `same read-only mount`、`requires a readable` | 先查[宿主文件与覆盖](local-stack.md#检查实际文件)，再查容器 UID 和文件内容格式 | 在 [Linux 上准备私有副本](local-stack.md#linux-上准备两份密钥)，保留原件 |

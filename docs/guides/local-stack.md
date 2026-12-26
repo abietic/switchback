@@ -99,9 +99,17 @@ make local-key-check
 
 任一步失败都会在启动服务前停止，已构建的镜像、网络或空卷可能保留。这些检查都不调用模型。
 
+## Linux 会话能否访问引擎
+
+`docker compose version` 和 `make local-config` 都可以在连不上 Engine 时通过。启动前，在将要运行 Make 的终端核对 `docker context show` 和 `docker info --format '{{.ID}}'`。确认引擎归属后再继续。
+
+若访问本机 `/var/run/docker.sock` 报 `permission denied`，先运行 `id -Gn`，再运行 `id -Gn "$(id -un)"`。只有第二条列出 `docker` 时，账号已有该组，当前会话还没刷新。复用 SSH 连接可能保留旧会话。重新登录或按 [Docker 的 Linux 说明](https://docs.docker.com/engine/install/linux-postinstall/#manage-docker-as-a-non-root-user)运行 `newgrp docker`，在新 Shell 里重新核对引擎 ID。
+
+两条都没有该组时，请维护者确认访问方式。常规 Docker 的 `docker` 组具有宿主 root 级权限。不要把 socket 改为所有用户可写。
+
 ## 启动默认栈
 
-先运行 `docker buildx version` 和 `docker info --format '{{.ID}}'`，记录 Engine、数据根和项目名（默认 `switchback-m1`）。只改项目名仍会共用 Worker 网络名、本地镜像标签和端口。已有部署时，另用独立 Engine 和新工作目录。
+先运行 `docker buildx version` 和 `docker info --format '{{.ID}}'`，记录 Engine、数据根和项目名（默认 `switchback-m1`）。[无法访问引擎时先查会话](#linux-会话能否访问引擎)。只改项目名仍会共用 Worker 网络名、本地镜像标签和端口。已有部署时，另用独立 Engine 和新工作目录。
 
 核对宿主端口是否空闲。默认 Web 用 `4173`，Backend 用 `8080`，Langfuse 用 `3000`，Grafana 用 `3001`。特别留意 [Compose 端口映射](../../deploy/local/compose.yaml)，宿主的 `9090` 给 Langfuse 对象存储，`9091` 才转到 Prometheus 容器的 `9090`。
 
