@@ -63,18 +63,33 @@ class Delivery:
         return dest / "source"
 
 
-def verify(root, verifier, mode, required, *, expected=None):
+def verify(root, verifier, mode, required, *, expected=None, guards=None):
     """Only operator programs run here. They own isolation of all candidate builds."""
     require(mode in {"build", "test", "accept"} and required, "unconfigured check")
+    if guards:
+        return guards.verify(root, verifier, mode, required, expected)
+    result = invoke(root, verifier, mode, required, expected, tree(root))
+    if result["status"] == "fail":
+        require(result.get("feedback"), "missing failure evidence")
+        safe_feedback(result["feedback"])
+    return result
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate field")
+    return result
+
+
+def invoke(root, verifier, mode, required, expected, digest):
     if expected:
-        require(sha(verifier.read_bytes()) == expected, "verifier changed")
-    digest = tree(root)
+        require(not verifier.is_symlink() and sha(verifier.read_bytes()) == expected, "verifier changed")
     process = subprocess.run([sys.executable, "-IB", str(verifier), "--source", str(root),
                               "--mode", mode], timeout=420, capture_output=True)
     require(process.returncode in (0, 1) and len(process.stdout) <= 65536, "verifier unavailable")
     if expected:
         require(sha(verifier.read_bytes()) == expected, "verifier changed")
-    result = json.loads(process.stdout)
+    result = json.loads(process.stdout, object_pairs_hook=unique_keys)
     require(result["source"] == digest == tree(root) and result["mode"] == mode, "stale result")
     require(result["status"] == ("pass" if not process.returncode else "fail"), "inconsistent result")
     checks = result["checks"]
@@ -84,8 +99,7 @@ def verify(root, verifier, mode, required, *, expected=None):
         require((mode == "build" or set(required) <= checks.keys()) and all(checks.values()),
                 "incomplete pass")
     else:
-        require(not all(checks.values()) and result.get("feedback"), "missing failure evidence")
-        safe_feedback(result["feedback"])
+        require(not all(checks.values()), "missing failure evidence")
     return result
 
 
@@ -94,8 +108,8 @@ def safe_feedback(feedback):
             not any(ord(c) < 32 for c in feedback), "unsafe feedback")
 
 
-def review(delivery, root, verifier, required, artifact_dir, *, allow_rework, expected=None):
-    result = verify(root, verifier, "accept", required, expected=expected)
+def review(delivery, root, verifier, required, artifact_dir, *, allow_rework, expected=None, guards=None):
+    result = verify(root, verifier, "accept", required, expected=expected, guards=guards)
     if result["status"] == "pass":
         decision = "ready_for_acceptance"
     else:
