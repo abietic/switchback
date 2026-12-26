@@ -169,7 +169,7 @@ func assessDirectCommand(
 	if !canonical(command.Actor.TenantID) || !canonical(command.Actor.UserID) {
 		block(domain.DimensionContextAccess, "actor_identity_missing")
 	}
-	if !canonical(command.Request.Goal) || !canonical(command.Request.Title) {
+	if contractsv1.ValidateTaskGoal(command.Request.Goal) != nil || !canonical(command.Request.Title) {
 		block(domain.DimensionGoal, "goal_or_title_missing")
 	}
 	if len(command.Request.AcceptanceCriteria) == 0 || len(command.Request.UserVisibleTypes) == 0 {

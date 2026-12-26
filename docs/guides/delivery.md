@@ -10,7 +10,9 @@
 | --- | --- |
 | Title | 检查仓库快照的摘要校验 |
 | Goal | 阅读 `scripts/repository_workspace.py`，报告补丁摘要与源码摘要允许的格式。各给一条会被拒绝的输入，标明校验函数。只读，不改文件。 |
-| Agent | 从当前部署提供的选项中选择有权使用的执行器 |
+| Agent | 按部署和授权选择执行器。直连 DeepSeek 时选 [`Codex · DeepSeek`](../../internal/gateway/adapter/postgres/commands.go)（`deepseek-codex-openai-v1`）。带 `(isolated)` 的选项用于[独立首报](../../test/acceptance/firstreport/README.md) |
+
+Title 用一行。Goal 可以分段，命令各占一行。需要逐项核验测试时，明确要求在报告里列出用例和结果。表单会去掉首尾空白，[服务端](../../internal/contracts/v1/taskspec.go)保留内部换行和缩进。
 
 表单使用手动验收。提交前核对「工作区版本」与[快照清单](../runbooks/repository-coding.md#启动和停止快照栈)的完整提交号。版本在打开表单时加载，切换部署后重新打开。在 Goal 中填另一个分支名不会切换快照。
 
@@ -31,13 +33,15 @@
 
 ### 查某一版交付的测试结果
 
-先从 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令和工具状态。`ACP search` 和 `ACP read` 表示协议只提供了搜索或读取操作，未给出命令行。只有结果带整数 `exit_code` 时，这两项才显示退出码。`completed` 只表示工具完成。附录会筛选调用，不能用行数统计工具次数，也不能从旧报告的空附录推断没读过源码。
+从报告末尾系统追加的 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go) 找命令、退出码和行尾的调用标识。`completed` 表示工具执行完毕，进程仍可能返回非零退出码。只有工具结果带整数 `exit_code` 时，附录才列出退出码。
 
 1. 在 Worker 详情的「会话轮次」选中目标轮次。窄屏先点「任务与轮次」，选完会回到「交付产物」。展开该版「产物溯源」，记下 Run 和 Turn。
 2. 在「对话与过程」展开「执行详情」。核对 Run 和 Turn 都一致，避免把另一次返工的结果算到这一版。
-3. 点开[工具标题](../../web/src/features/worker/WorkerTimeline.tsx)查看输出。连续多步时先展开「N 个执行步骤」。多个工具都叫 `Run command` 时，不能只凭标题认定是哪条命令。
+3. 连续多步时先展开「N 个执行步骤」。点开[工具标题](../../web/src/features/worker/WorkerTimeline.tsx)，对照「调用标识」和「退出码」，再读「输出片段」。多个工具都叫 `Run command` 时，用标识区分。
 
-分别记录改前和改后的命令、退出码和测试结果。只看见 `Ran 8 tests` 时，只能确认跑了 8 项，还要看 `OK`、失败或跳过数。页面可能没有退出码，输出也可能被截断。缺哪项就记哪项未知，把 Task、Run、Turn 和脱敏后的命令交给维护者[查同一次调用](../agent-navigation.md#这条测试命令通过了吗)。独立复测另列。
+`ACP search`、`ACP read`、`ACP execute` 只给出操作类型。`Command withheld` 表示系统省略了命令。旧报告可能缺标识、退出码甚至整条记录。附录只列部分工具，不能靠行数统计调用次数。
+
+`Ran 7 tests` 只确认数量，还要查 `OK`、失败或跳过数。即使页面没有显示“已截断”，工具返回也可能缺开头。缺哪项就记哪项未知，带上 Task、Run、Turn 和调用标识请维护者[核对原始结果](../agent-navigation.md#这条测试命令通过了吗)。需要完整用例名时，参看[短日志复核示例](../status/README.md#七项测试为什么只有六个用例名)。改前、改后和独立复测分列。
 
 ## 验收或返工
 

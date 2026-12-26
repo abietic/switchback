@@ -106,14 +106,14 @@ describe("TasksPage", () => {
     await openCreateForm();
     expect(screen.getByText(createOptions.workspace_revision_id)).toBeVisible();
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "  Direct task  " } });
-    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "  Preserve commands  " } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "  Preserve commands\n  go test ./...  " } });
     fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "kimi-codex-anthropic-v1" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(taskCommandMocks.createTask).toHaveBeenCalledWith(fetch, {
       idempotencyKey: "web-task-fixed",
       title: "Direct task",
-      goal: "Preserve commands",
+      goal: "Preserve commands\n  go test ./...",
       agentProfileId: "kimi-codex-anthropic-v1",
       acceptanceMode: "manual",
       workspace: {

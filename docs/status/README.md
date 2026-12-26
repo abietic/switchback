@@ -4,6 +4,7 @@
 
 | 场景 | 已观察到的结果 | 范围与证据 |
 | --- | --- | --- |
+| 测试通过，工具输出缺第一条名称 | DeepSeek 正文完整，附录列了三项却漏了测试退出码。同轮工具结果能核到七个名称，ACP 只有六个 | [报告、回放和固定响应对照](#七项测试为什么只有六个用例名)，Ubuntu ARM64 |
 | 报告与补丁能否复用 | 真实 Kimi Code 完整交付。正式补丁可重放，报告里手写的 diff 无法应用 | [12 月 26 日交付核对](#报告与模型观测一致吗)，隔离 Ubuntu ARM64 |
 | 工具执行完，报告未送达 | 真实 DeepSeek 在旧版中断。修复后另下一单，模型可见文本、ACP 和报告正文一致 | [12 月 26 日流式报告对照](#工具完成后为什么没有报告)，隔离 Ubuntu ARM64 |
 | Worker 退出，任务仍在运行 | 关闭自动替换时，五种已确认的退出都转为等待用户，无重发 | [12 月 26 日主线复测](#worker-退出后还会卡住吗)，隔离 Ubuntu ARM64、模拟上游 |
@@ -54,6 +55,31 @@ Codex 复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpc
 - 唯一 Run 和 Turn 在约 51 秒后完成。三次模型响应的可见文本依次为 101、0、1,882 字节。合并后与 597 个 ACP 文本块、1,983 字节正文分别逐字节一致。最终答复出现一次，两个拒绝示例均正确。报告标注的是校验条件行，实际报错在各自下一行。
 - 下载报告 2,082 字节，补丁 0 字节。验收后 Task 为 `completed`。关闭会话后在 390 和 1,440 像素宽度回读，报告与两条工具输出的摘要均未变。另一台 Linux 上重放 `nl -ba scripts/repository_workspace.py` 的 8,000 字节与读取输出完全一致。
 - 原报告附录未列出两次工具调用。ACP 给出了搜索和读取类型、状态及退出码，没有命令行。用[修复后的生成逻辑](../../internal/artifacttrace/domain/turn_evidence.go)离线重放同一份轨迹，正文不变，附录列出两次操作及退出码 0。重放没有调用模型或修改原交付。
+
+### 七项测试为什么只有六个用例名
+
+12 月 26 日，在全新 Ubuntu 24.04 ARM64 上部署 [`ea9ab52`](https://github.com/abietic/switchback/commit/ea9ab5203d9c7528de3356c2a39f4ae6b39cba2d)，挂载同版公开快照。任务核对 `patch_digest`、`source_digest` 和[七项仓库测试](../../test/acceptance/repositorycoding/test_repository_workspace.py)。原多行 Goal 返回 `400`，数据库中没有 Task、Run、Turn 或模型观测。改为单行后直连 DeepSeek 一单。
+
+| 验收项 | 真实交付 | 修复后离线复核 |
+| --- | --- | --- |
+| 建单与验收 | 一个 Run、一个 Turn。验收后 `completed`，会话关闭后 390 和 1,440 像素下回读一致 | 独立空库、固定响应。原多行 Goal 返回 `202`，原文入库，交付、验收和关闭均通过 |
+| 正文 | 四次响应的可见文本依次为 0、0、0、915 字节。最终答复、ACP 文本和报告正文逐字节一致。下载 1,258 字节，补丁 0 字节 | 用同一份实单轨迹回放。旧格式逐字节恢复原件，新格式 1,233 字节，正文未变 |
+| 验证附录 | 搜索和读取均显示退出码 0。测试命令因标题重复显示，只有 `completed`。同一调用的原始退出码是 0 | 实单回放三条记录各带退出码 0。固定响应部署的两种屏宽都能按标识对应到三个工具。另一次断网模拟的失败命令显示退出码 3 |
+
+原测试输出末尾有 `Ran 7 tests in 0.697s` 和 `OK`。同一工具 ID 的 `function_call_output` 有七个具名结果，ACP 的 `formatted_output` 从第一项的 `ok` 开始。另一台 Linux 独立复测七项通过。
+
+在同版 Worker 内用断网模拟复现，Codex 0.144.1 的 app-server 输出比模型工具结果少开头 203 字节。增量拼接、app-server 汇总和 ACP 均为 1,187 字节。[页面没有再丢字](../guides/delivery.md#查某一版交付的测试结果)。在封闭网络中测试候选部署时，临时 Worker 镜像把 LiteLLM 的上游地址改为固定响应服务。固定响应和回放都没有调用真实模型。
+
+**复核短日志**　下次已获授权、确实需要逐项结果时，可以让 Worker 在 Switchback 快照根目录把下面一段作为一次 shell 调用执行。该例在工具容器内临时保存输出，读完即删。断网对照中读到了 1,390 字节、七个用例名。把测试换成退出码为 3 的命令，整段也返回 3。长日志仍可能截断，复测不能补写原记录。
+
+```sh
+log=$(mktemp) || exit 1
+trap 'rm -f -- "$log"' EXIT
+rc=0
+python3 -B -m unittest discover -s test/acceptance/repositorycoding -p test_repository_workspace.py -v >"$log" 2>&1 || rc=$?
+cat "$log" || exit 1
+exit "$rc"
+```
 
 ### Worker 退出后还会卡住吗
 

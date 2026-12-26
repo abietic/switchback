@@ -67,6 +67,8 @@ type runtimeSettlementEvidenceInput struct {
 	ArtifactCreatedAt             time.Time `json:"artifact_created_at,omitempty"`
 	SourceCheckpointID            string    `json:"source_checkpoint_id,omitempty"`
 	SourceCheckpointDigest        string    `json:"source_checkpoint_digest,omitempty"`
+
+	ReportFormat workerapp.ReportFormat `json:"report_format,omitempty"`
 }
 
 type runtimeSettlementDomainPlan struct {
@@ -859,6 +861,9 @@ func validateRuntimeTurnSettlementCheckpoint(
 			"Runtime Turn settlement checkpoint frozen input is incomplete",
 		)
 	}
+	if !checkpoint.EvidenceInput.ReportFormat.Valid() {
+		return fmt.Errorf("Runtime Turn settlement report format is unsupported")
+	}
 	if runtimeSettlementPhaseAtLeast(
 		phase,
 		workerapp.TurnSettlementEvidencePrepared,
@@ -1536,6 +1541,7 @@ func (runner *runtimeRunner) prepareRuntimeSettlementEvidence(
 			WorkerRecordedAt:              recordedAt,
 			ReportArtifactID:              reportArtifactID,
 			TargetReportKey:               targetKey,
+			ReportFormat:                  workerapp.ReportFormatV2,
 			PatchArtifactID:               patchArtifactID,
 			ArtifactCreatedAt:             recordedAt,
 			SourceCheckpointID:            "working-copy-start-" + turn.WorkerRunID,
@@ -1752,6 +1758,7 @@ func (runner *runtimeRunner) finalizeRuntimeSettlementEvidence(
 			WorkerRecordedAt:       input.WorkerRecordedAt,
 			RawACPJSONL:            rawTrace,
 			TargetReportKey:        input.TargetReportKey,
+			LegacyReport:           input.ReportFormat == workerapp.LegacyReportFormat,
 			ObservationSourceJSONL: observationSource,
 			Patch:                  patch,
 			NoFilesChanged:         input.NoFilesChanged,

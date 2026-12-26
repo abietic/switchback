@@ -12,6 +12,26 @@ import (
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
+func TestRuntimeSettlementCheckpointChecksFrozenReportFormat(t *testing.T) {
+	phase := workerapp.TurnSettlementAccepted
+	checkpoint := completeRuntimeSettlementCheckpointThrough(phase)
+	for _, format := range []workerapp.ReportFormat{workerapp.LegacyReportFormat, workerapp.ReportFormatV2, "unsupported"} {
+		checkpoint.EvidenceInput.ReportFormat = format
+		payload, err := json.Marshal(checkpoint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := decodeRuntimeTurnSettlementCheckpoint(phase, payload)
+		if format == "unsupported" {
+			if err == nil {
+				t.Fatal("unknown report format accepted")
+			}
+		} else if err != nil || got.EvidenceInput.ReportFormat != format {
+			t.Fatalf("report format %q lost at restart: %v", format, err)
+		}
+	}
+}
+
 func TestRuntimeTurnSettlementCoordinatorResumesFromEveryDurablePhase(t *testing.T) {
 	tests := []struct {
 		name       string

@@ -27,6 +27,100 @@ func TestNamedReportsAndTargetInheritance(t *testing.T) {
 	}
 }
 
+func reportChunk(t *testing.T, s string) rawTraceEvent {
+	t.Helper()
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reportUpdate(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":` + string(data) + `}}`)
+}
+
+func TestNamedReportMarkerSurvivesLateToolUpdates(t *testing.T) {
+	start := reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","status":"in_progress"}`)
+	finish := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"exit_code":0}}`)
+	const answer = ":::switchback-reports-v1\r\n" + `[{"key":"A","markdown":"# Analysis"},{"key":"B","markdown":"# Checks"}]`
+	for _, split := range []int{0, 16, len(reportSetMarker) + 1, len(answer) - 1, len(answer)} {
+		events := []rawTraceEvent{reportChunk(t, "Reading. "), start, reportChunk(t, answer[:split]), finish, reportChunk(t, answer[split:])}
+		got, err := buildReports(BuildTurnEvidenceInput{}, events)
+		if err != nil || len(got) != 2 || got[0].ReportKey != "A" || got[1].ReportKey != "B" ||
+			!strings.HasPrefix(string(got[0].Payload), "# Analysis\n") || !strings.HasPrefix(string(got[1].Payload), "# Checks\n") {
+			t.Fatalf("split %d: got %d named reports, err %v", split, len(got), err)
+		}
+		if _, err := buildReports(BuildTurnEvidenceInput{TargetReportKey: "A"}, events); err == nil {
+			t.Fatalf("split %d bypassed the targeted report check", split)
+		}
+	}
+	events := []rawTraceEvent{reportChunk(t, "Reading. "), start, reportChunk(t, answer[:16]), finish, reportChunk(t, answer[16:])}
+	legacy, err := buildReports(BuildTurnEvidenceInput{LegacyReport: true}, events)
+	if err != nil || len(legacy) != 1 || legacy[0].ReportKey != "" || !strings.HasPrefix(string(legacy[0].Payload), "Reading. "+answer) {
+		t.Fatalf("unversioned replay changed: %v", err)
+	}
+	events = append(events, reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"b"}`), reportChunk(t, "Plain final report"))
+	if got, err := buildReports(BuildTurnEvidenceInput{}, events); err != nil || len(got) != 1 || got[0].ReportKey != "" ||
+		!strings.Contains(string(got[0].Payload), "Plain final report") {
+		t.Fatalf("an earlier response replaced the last answer: %v", err)
+	}
+}
+
+func TestNamedReportExampleInsideCodeFenceIsPlainMarkdown(t *testing.T) {
+	start := reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","status":"in_progress"}`)
+	progress := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"in_progress"}`)
+	done := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}`)
+	for _, fence := range []string{"```", "~~~~"} {
+		prefix := "Example:\n" + fence + "text\n"
+		example := reportSetMarker + "\n" + `[{"key":"A","markdown":"# Example"}]` + "\n" + fence + "\n"
+		for _, events := range [][]rawTraceEvent{
+			{start, reportChunk(t, prefix), progress, reportChunk(t, example), done, reportChunk(t, "Plain answer")},
+			{start, reportChunk(t, prefix), done, reportChunk(t, example+"Plain answer")},
+		} {
+			got, err := buildReports(BuildTurnEvidenceInput{}, events)
+			if err != nil || len(got) != 1 || got[0].ReportKey != "" ||
+				!strings.HasPrefix(string(got[0].Payload), prefix+example+"Plain answer") {
+				t.Fatalf("example changed report for %q: %v, %v", fence, got, err)
+			}
+		}
+		// A later real report must still be decoded and its target enforced.
+		events := []rawTraceEvent{start, reportChunk(t, prefix), progress, reportChunk(t, example), done, reportChunk(t, reportSetMarker+"\n"+`[{"key":"B","markdown":"Real"}]`)}
+		if got, err := buildReports(BuildTurnEvidenceInput{}, events); err != nil || len(got) != 1 || got[0].ReportKey != "B" {
+			t.Fatalf("real report after example: %+v, %v", got, err)
+		}
+		if _, err := buildReports(BuildTurnEvidenceInput{TargetReportKey: "A"}, events); err == nil {
+			t.Fatal("accepted a different target after example")
+		}
+	}
+}
+
+func TestNamedReportsInsideAndAfterLists(t *testing.T) {
+	start := reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a"}`)
+	progress := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"in_progress"}`)
+	done := reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}`)
+	const answer = reportSetMarker + "\n" + `[{"key":"B","markdown":"Real"}]`
+	for _, tc := range []struct{ open, indent, close string }{
+		{"- ```text\n", "  ", "```"},
+		{"1. ~~~text\n", "   ", "~~~"},
+		{"- Example:\n\n    ```text\n", "    ", "```"},
+	} {
+		example := tc.indent + strings.ReplaceAll(answer, "\n", "\n"+tc.indent) + "\n" + tc.indent + tc.close + "\n"
+		events := []rawTraceEvent{start, reportChunk(t, tc.open), progress, reportChunk(t, example), done, reportChunk(t, "Plain answer")}
+		if got, err := buildReports(BuildTurnEvidenceInput{}, events); err != nil || len(got) != 1 ||
+			got[0].ReportKey != "" || !strings.HasPrefix(string(got[0].Payload), tc.open+example+"Plain answer") {
+			t.Errorf("example inside %q treated as real: %v", tc.open, err)
+		}
+		for _, prefix := range []string{tc.open + example, tc.open} {
+			// Neither a closing fence nor a stray opener can hide a real
+			// report set lacking a closing fence after its marker.
+			events = []rawTraceEvent{start, reportChunk(t, prefix), done, reportChunk(t, answer)}
+			if got, err := buildReports(BuildTurnEvidenceInput{}, events); err != nil || len(got) != 1 || got[0].ReportKey != "B" {
+				t.Errorf("real report after %q not decoded: %v", prefix, err)
+			}
+			if _, err := buildReports(BuildTurnEvidenceInput{TargetReportKey: "A"}, events); err == nil {
+				t.Errorf("accepted wrong key after %q", prefix)
+			}
+		}
+	}
+}
+
 func TestFinalNamedReportsFollowToolProgress(t *testing.T) {
 	event := func(kind, text string) rawTraceEvent {
 		frame, err := json.Marshal(map[string]any{"method": "session/update", "params": map[string]any{"update": map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}}}})
@@ -35,8 +129,8 @@ func TestFinalNamedReportsFollowToolProgress(t *testing.T) {
 		}
 		return rawTraceEvent{Type: "acp.raw_frame", Direction: "agent_to_client", Frame: string(frame)}
 	}
-	result, err := buildReports([]rawTraceEvent{event("agent_message_chunk", "Checking inputs. "), event("tool_call", ""),
-		event("agent_message_chunk", ":::switchback-reports-v1\n"), event("agent_message_chunk", `[{"key":"A","markdown":"# Analysis"}]`)}, true, "")
+	result, err := buildReports(BuildTurnEvidenceInput{NoFilesChanged: true}, []rawTraceEvent{event("agent_message_chunk", "Checking inputs. "), event("tool_call", ""),
+		event("agent_message_chunk", ":::switchback-reports-v1\n"), event("agent_message_chunk", `[{"key":"A","markdown":"# Analysis"}]`)})
 	if err != nil || len(result) != 1 || result[0].ReportKey != "A" || !strings.HasPrefix(string(result[0].Payload), "# Analysis\n") {
 		t.Fatalf("final named report %+v: %v", result, err)
 	}

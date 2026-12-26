@@ -1,6 +1,9 @@
 package contractsv1
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	TaskSpecSchemaVersion                  = "task.spec.v1"
@@ -98,6 +101,15 @@ func DecodeTaskSpec(data []byte) (TaskSpec, error) {
 	return decodeStrict(data, TaskSpec.Validate)
 }
 
+// ValidateTaskGoal allows paragraphs and code while preserving the exact
+// text (including line endings) bound to the creation intent.
+func ValidateTaskGoal(goal string) error {
+	if goal == "" || strings.TrimSpace(goal) != goal || strings.ContainsAny(strings.ReplaceAll(goal, "\r\n", "\n"), "\r\x00") {
+		return fmt.Errorf("goal must be nonempty, trimmed text with LF or CRLF line breaks")
+	}
+	return nil
+}
+
 func (spec TaskSpec) Validate() error {
 	if spec.SchemaVersion != TaskSpecSchemaVersion {
 		return fmt.Errorf("unsupported TaskSpec schema %q", spec.SchemaVersion)
@@ -105,9 +117,12 @@ func (spec TaskSpec) Validate() error {
 	if spec.Source != "assistant" && spec.Source != "delivery" && spec.Source != "api" {
 		return fmt.Errorf("unsupported TaskSpec source %q", spec.Source)
 	}
+	if err := ValidateTaskGoal(spec.Goal); err != nil {
+		return err
+	}
 	for name, value := range map[string]string{
 		"tenant_id": spec.TenantID, "user_id": spec.UserID, "project_id": spec.ProjectID,
-		"workspace_id": spec.WorkspaceID, "title": spec.Title, "goal": spec.Goal,
+		"workspace_id": spec.WorkspaceID, "title": spec.Title,
 		"resolution_id":             spec.WorkspaceResolutionRef.ResolutionID,
 		"workspace_revision_id":     spec.WorkspaceResolutionRef.WorkspaceRevisionID,
 		"assessment_id":             spec.ReadinessAssessmentRef.AssessmentID,

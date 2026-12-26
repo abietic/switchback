@@ -21,7 +21,8 @@ describe("WorkerTimeline", () => {
         {
           schema_version: "frontier.display_part.v1", part_id: "tool-1", part_type: "tool",
           part_revision: 2, ordinal: 1, lifecycle_status: "completed", critical: false,
-          payload: { title: "Run tests", duration_ms: 1200, output: "x".repeat(2048), output_truncated: true },
+          payload: { title: "Run tests", duration_ms: 1200, output: "x".repeat(2048), output_truncated: true,
+            exit_code: 0, tool_call_ref: "5d7963c4f471e142" },
           created_at: "2026-07-25T00:00:01Z", updated_at: "2026-07-25T00:00:02Z",
         },
       ],
@@ -38,7 +39,22 @@ describe("WorkerTimeline", () => {
     expect(details).not.toHaveAttribute("open");
     fireEvent.click(screen.getByText("Run tests"));
     expect(details).toHaveAttribute("open");
+    expect(screen.getByText("5d7963c4f471e142")).toBeVisible();
+    expect(screen.getByText("退出码").nextElementSibling).toHaveTextContent(/^0$/);
+    expect(screen.getByText("输出片段（已截断）")).toBeVisible();
     expect(screen.getByText("x".repeat(2048))).toBeInTheDocument();
+  });
+
+  it("keeps nonzero exits and never infers success from a completed tool", () => {
+    const group = turn(1);
+    group.parts = [3, "0", null, undefined].map((exit_code, ordinal) => ({
+      ...group.parts[0], part_id: "tool-" + ordinal, ordinal, part_type: "tool", lifecycle_status: "completed",
+      payload: { title: "Run command", exit_code },
+    }));
+    render(<WorkerTimeline workerSessionId="session-1" initialGroups={[group]}
+      initialHasMore={false} transient={[]} onArtifact={vi.fn()} />);
+    expect(screen.getByText("退出码").nextElementSibling).toHaveTextContent(/^3$/);
+    expect(screen.queryByText("调用标识")).toBeNull();
   });
 
   it("collapses completed named report output and links the exact frozen reports", () => {

@@ -26,6 +26,21 @@ func TestTurnSettlementCheckpointProofAcceptsLegacyAndCompleteObservationSource(
 	})
 }
 
+func TestTurnSettlementCheckpointValidatesReportFormat(t *testing.T) {
+	for _, format := range []string{"v2", "unknown"} {
+		root := observationSourceCheckpointMap(t)
+		root["evidence_input"].(map[string]any)["report_format"] = format
+		checkpoint, err := json.Marshal(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = workerapp.ValidateTurnSettlementCheckpointProof(workerapp.TurnSettlementEvidencePrepared, checkpoint)
+		if (format == "v2" && err != nil) || (format == "unknown" && !errors.Is(err, workerapp.ErrTurnSettlementCheckpointConflict)) {
+			t.Fatalf("report format %q: %v", format, err)
+		}
+	}
+}
+
 func TestTurnSettlementCheckpointProofRejectsInvalidObservationSource(t *testing.T) {
 	tests := map[string]func(map[string]any){
 		"partial triple": func(root map[string]any) {

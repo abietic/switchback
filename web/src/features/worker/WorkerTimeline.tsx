@@ -331,6 +331,9 @@ function ToolPart({ part }: { part: DisplayPart }) {
   const payload = part.payload;
   const args = objectValue(payload.arguments);
   const locations = arrayValue(payload.locations);
+  const ref = stringValue(payload.tool_call_ref);
+  const exitCode = Number.isSafeInteger(payload.exit_code) ? String(payload.exit_code) : "";
+  const output = stringValue(payload.output);
   return <article className="timeline-entry tool-entry">
     <span className="timeline-icon timeline-tool"><Terminal size={15} /></span>
     <details>
@@ -339,9 +342,16 @@ function ToolPart({ part }: { part: DisplayPart }) {
         <span>{numberValue(payload.duration_ms) ? `${numberValue(payload.duration_ms)} ms` : ""}<ChevronDown size={14} /></span>
       </summary>
       <div className="tool-details">
-        {Object.keys(args).length ? <dl>{Object.entries(args).map(([key, value]) =>
-          <div key={key}><dt>{key}</dt><dd>{String(value)}</dd></div>)}</dl> : null}
-        {stringValue(payload.output) ? <pre>{stringValue(payload.output)}</pre> : null}
+        {ref || exitCode || Object.keys(args).length ? <dl>
+          {ref ? <div><dt>调用标识</dt><dd>{ref}</dd></div> : null}
+          {exitCode ? <div><dt>退出码</dt><dd>{exitCode}</dd></div> : null}
+          {Object.entries(args).map(([key, value]) =>
+            <div key={key}><dt>{key}</dt><dd>{String(value)}</dd></div>)}
+        </dl> : null}
+        {output ? <>
+          <small>{payload.output_truncated ? "输出片段（已截断）" : "输出片段"}</small>
+          <pre>{output}</pre>
+        </> : null}
         {locations.length ? <ul>{locations.map((location, index) =>
           <li key={`${stringValue(location.path)}-${index}`}>{stringValue(location.path)}{location.line ? `:${location.line}` : ""}</li>)}</ul> : null}
       </div>

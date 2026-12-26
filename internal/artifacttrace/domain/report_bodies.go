@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -17,6 +18,39 @@ type reportBody struct {
 }
 
 const reportSetMarker = ":::switchback-reports-v1"
+
+// Examples can start on a list item or an indented continuation line.
+var reportFence = regexp.MustCompile(`^[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*(\x60{3,}|~{3,})(.*)$`)
+
+// Only a matching pair around the marker makes it an example. A stray
+// opening or closing fence in earlier progress must not bypass validation
+// of the final report keys.
+func inReportCodeFence(text string, boundary int) bool {
+	var open string
+	for line := range strings.Lines(text) {
+		before := boundary > 0
+		boundary -= len(line)
+		if !before && open == "" {
+			return false
+		}
+		match := reportFence.FindStringSubmatch(strings.TrimRight(line, "\r\n"))
+		if match == nil {
+			continue
+		}
+		fence, info := match[1], match[2]
+		if open == "" {
+			if fence[0] != '`' || !strings.Contains(info, "`") {
+				open = fence
+			}
+		} else if strings.HasPrefix(fence, open) && strings.TrimSpace(info) == "" {
+			if !before {
+				return true
+			}
+			open = ""
+		}
+	}
+	return false
+}
 
 func decodeReportBodies(text, targetKey string) ([]reportBody, error) {
 	if targetKey != "" && !contractsv1.ValidReportKey(targetKey) {

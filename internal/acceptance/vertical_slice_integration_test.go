@@ -81,7 +81,7 @@ func exerciseFakeAgentVerticalSlice(t *testing.T, restart bool) {
 		"schema_version": "gateway.direct_task_input.v1", "idempotency_key": "e2e-create-task",
 		"project_id": fixture.ProjectID, "workspace_id": fixture.WorkspaceID,
 		"workspace_revision_id": fixture.WorkspaceRevisionID, "title": "Repair counter",
-		"goal":                "Repair the counter and prove it with tests.",
+		"goal":                "Repair the counter.\nProve it with tests.",
 		"target":              map[string]any{"kind": "workspace", "ref": fixture.WorkspaceRevisionID},
 		"constraints":         []string{"Do not publish remote changes."},
 		"acceptance_criteria": []string{"All repository tests pass."},
@@ -100,6 +100,10 @@ func exerciseFakeAgentVerticalSlice(t *testing.T, restart bool) {
 	taskID := strings.TrimPrefix(created.ViewRef, "/api/v1/views/task_summary/")
 	if taskID == created.ViewRef || taskID == "" {
 		t.Fatalf("CreateTask view_ref=%q", created.ViewRef)
+	}
+	var goal string
+	if err := pool.QueryRow(ctx, `SELECT task_spec_snapshot->>'goal' FROM tasks WHERE task_id=$1`, taskID).Scan(&goal); err != nil || goal != createInput["goal"] {
+		t.Fatalf("stored goal = %q, want %q, err %v", goal, createInput["goal"], err)
 	}
 	var allocationRequestID string
 	if err := pool.QueryRow(ctx, `SELECT allocation_request_id FROM session_allocation_requests WHERE owner_id=$1`, taskID).Scan(&allocationRequestID); err != nil {

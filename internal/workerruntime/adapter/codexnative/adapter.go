@@ -32,6 +32,21 @@ type event struct {
 	Tokens   map[string]int64 `json:"tokens,omitempty"`
 	Error    string           `json:"error,omitempty"`
 }
+
+func (e event) toolUpdate() map[string]any {
+	update := map[string]any{
+		"sessionUpdate": "tool_call_update", "toolCallId": e.ID, "title": e.Tool,
+		"status": e.Status, "rawInput": map[string]string{"command": e.Command},
+	}
+	if e.Tool == "commandExecution" {
+		update["kind"] = "execute"
+		if e.ExitCode != nil {
+			update["rawOutput"] = map[string]int{"exit_code": *e.ExitCode}
+		}
+	}
+	return update
+}
+
 type channel struct {
 	net.Conn
 	lines *bufio.Scanner
@@ -194,7 +209,7 @@ func (a *Adapter) consume(ctx context.Context, c *channel, r application.AgentPr
 		case "message":
 			update = map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": e.Text}}
 		case "tool":
-			update = map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": e.ID, "title": e.Tool, "status": e.Status, "rawInput": map[string]string{"command": e.Command}}
+			update = e.toolUpdate()
 		case "usage", "started", "terminal":
 		default:
 			code = "native_protocol_error"

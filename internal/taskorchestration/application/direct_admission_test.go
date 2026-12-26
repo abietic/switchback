@@ -58,6 +58,31 @@ func TestDirectAdmissionCreatesReadyAssessmentAndBoundIntent(t *testing.T) {
 	}
 }
 
+func TestDirectAdmissionBindsExactGoalLines(t *testing.T) {
+	base := directAdmissionCommand()
+	base.Request.Goal = "Read the source.\nRun the tests."
+	result, err := newAdmissionService().Admit(base)
+	if err != nil || result.TaskSpec.Goal != base.Request.Goal {
+		t.Fatalf("multiline goal was lost: %q, err %v", result.TaskSpec.Goal, err)
+	}
+	if err := result.TaskSpec.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	other := base
+	other.Request.Goal = "Read the source. Run the tests."
+	if admitDigest(t, other) == result.Intent.TaskSpecDigest {
+		t.Fatal("flattening a goal must change the bound TaskSpec digest")
+	}
+	for _, invalid := range []string{"", " leading", "trailing ", "bare\rreturn", "null\x00byte"} {
+		other.Request.Goal = invalid
+		spec := result.TaskSpec
+		spec.Goal = invalid
+		if _, err := newAdmissionService().Admit(other); err == nil || spec.Validate() == nil {
+			t.Errorf("admitted invalid goal %q", invalid)
+		}
+	}
+}
+
 func TestDirectAdmissionDigestBindsActorWorkspaceAndContent(t *testing.T) {
 	base := directAdmissionCommand()
 	digest := admitDigest(t, base)

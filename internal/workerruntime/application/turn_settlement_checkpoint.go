@@ -38,6 +38,19 @@ type turnSettlementSourceProof struct {
 	ForcedStop bool      `json:"forced_stop"`
 }
 
+// ReportFormat is frozen before recording the digest of the observation
+// report. Unversioned checkpoints must still reproduce the original bytes.
+type ReportFormat string
+
+const (
+	LegacyReportFormat ReportFormat = ""
+	ReportFormatV2     ReportFormat = "v2"
+)
+
+func (format ReportFormat) Valid() bool {
+	return format == LegacyReportFormat || format == ReportFormatV2
+}
+
 type turnSettlementEvidenceInputProof struct {
 	TenantID                      string    `json:"tenant_id"`
 	UserID                        string    `json:"user_id"`
@@ -71,6 +84,8 @@ type turnSettlementEvidenceInputProof struct {
 	ArtifactCreatedAt             time.Time `json:"artifact_created_at"`
 	SourceCheckpointID            string    `json:"source_checkpoint_id"`
 	SourceCheckpointDigest        string    `json:"source_checkpoint_digest"`
+
+	ReportFormat ReportFormat `json:"report_format,omitempty"`
 }
 
 type turnSettlementDomainPlanProof struct {
@@ -233,6 +248,9 @@ func validateTurnSettlementFrozenProof(proof turnSettlementCheckpointProof) erro
 		proof.EvidenceInput == nil ||
 		proof.DomainPlan == nil {
 		return turnSettlementCheckpointProofError("frozen proof is incomplete")
+	}
+	if !proof.EvidenceInput.ReportFormat.Valid() {
+		return turnSettlementCheckpointProofError("unsupported report format")
 	}
 	for name, value := range map[string]string{
 		"source kind":                proof.Source.Kind,
