@@ -1,0 +1,326 @@
+#!/usr/bin/env -S python3 -IB
+"""Fail-closed host preflight for a dedicated subscription workbench."""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+SCHEMA = "switchback.subscription-workbench-observation.v1"
+IMAGE_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+MIGRATION_RE = re.compile(r"^(\d{6})_[A-Za-z0-9_.-]+\.sql$")
+VERSION_RE = re.compile(r"^[0-9]{6}$")
+IDENTITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+
+class Report:
+    def __init__(self, phase):
+        self.phase = phase
+        self.rows = []
+
+    def add(self, status, step, actual, expected, action):
+        self.rows.append((status, step, str(actual), str(expected), action))
+
+    def pass_(self, step, actual, expected):
+        self.add("PASS", step, actual, expected, "none")
+
+    def blocked(self, step, actual, expected, action):
+        self.add("BLOCKED", step, actual, expected, action)
+
+    def unknown(self, step, actual, expected, action):
+        self.add("UNKNOWN", step, actual, expected, action)
+
+    def skipped(self, step, reason):
+        self.add("SKIPPED", step, reason, "verified connection identity", "fix the first blocking step and rerun")
+
+    def print(self):
+        print(f"subscription workbench preflight: {self.phase}")
+        for status, step, actual, expected, action in self.rows:
+            print(f"{status:7} {step}: actual={actual}; expected={expected}; next={action}")
+        failed = any(row[0] in {"BLOCKED", "UNKNOWN"} for row in self.rows)
+        print("RESULT  BLOCKED" if failed else "RESULT  PASS")
+        return 2 if failed else 0
+
+
+def object_(value, label):
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be an object")
+    return value
+
+
+def load_json(path, label):
+    try:
+        return object_(json.loads(path.read_text(encoding="utf-8")), label)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        raise ValueError(f"cannot read valid {label}") from None
+
+
+def release_inputs(root, manifest_path):
+    try:
+        root = root.resolve(strict=True)
+        manifest_path = manifest_path.resolve(strict=True)
+    except OSError:
+        raise ValueError("release input is unavailable") from None
+    try:
+        migrations = root / "migrations"
+        if not migrations.is_dir() or migrations.is_symlink():
+            raise ValueError("release migrations directory is unavailable")
+        versions = []
+        for entry in migrations.iterdir():
+            match = MIGRATION_RE.fullmatch(entry.name)
+            if match and entry.is_file() and not entry.is_symlink():
+                versions.append(match.group(1))
+    except OSError:
+        raise ValueError("release migrations cannot be inspected") from None
+    if not versions:
+        raise ValueError("release has no migration version")
+    manifest = load_json(manifest_path, "trusted release manifest")
+    if manifest.get("schema") != "switchback.subscription-workbench-release.v1":
+        raise ValueError("trusted release manifest schema differs")
+    images = object_(manifest.get("images"), "release images")
+    for service in ("backend", "worker", "web"):
+        image = object_(images.get(service), f"release image {service}")
+        if not IMAGE_RE.fullmatch(str(image.get("id", ""))) or not image.get("revision"):
+            raise ValueError(f"release image {service} lacks a full ID or revision")
+    return max(versions), manifest
+
+
+def sample(command, scope, phase, target_path, manifest_path):
+    argv = command + ["--scope", scope, "--phase", phase, "--target", str(target_path), "--release", str(manifest_path)]
+    try:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, timeout=15, check=False)
+    except subprocess.TimeoutExpired:
+        raise ValueError("observation command timed out") from None
+    except OSError as error:
+        raise ValueError(f"cannot start observation command: {error.strerror}") from None
+    if result.returncode:
+        raise ValueError(f"observation command exited {result.returncode}")
+    if len(result.stdout) > 1_000_000:
+        raise ValueError("observation is too large")
+    try:
+        value = object_(json.loads(result.stdout), "observation")
+    except (json.JSONDecodeError, ValueError):
+        raise ValueError("observation command returned invalid JSON") from None
+    if value.get("schema") != SCHEMA or value.get("target_id") is None or value.get("phase") != phase or value.get("scope") != scope:
+        raise ValueError("observation schema, target, phase or scope differs")
+    return value
+
+
+def validate_target(target):
+    if target.get("schema") != "switchback.subscription-workbench-target.v1":
+        raise ValueError("target schema differs")
+    if not all(isinstance(target.get(name), str) and target[name] for name in
+               ("target_id", "engine_id", "docker_context")):
+        raise ValueError("target lacks explicit identity or context")
+    if not all(IDENTITY_RE.fullmatch(target[name]) for name in
+               ("target_id", "engine_id", "docker_context")):
+        raise ValueError("target identity or context has an unsafe format")
+    if target.get("engine_kind") not in {"linux", "colima"}:
+        raise ValueError("target Engine kind is unsupported")
+    if target["engine_kind"] == "colima" and not (
+            isinstance(target.get("colima_profile"), str) and
+            IDENTITY_RE.fullmatch(target["colima_profile"])):
+        raise ValueError("Colima target lacks an explicit profile")
+
+
+def check_connection(report, target, observation):
+    connection = object_(observation.get("connection"), "connection observation")
+    kind = target.get("engine_kind")
+    expected_context = target.get("docker_context")
+    if kind not in {"linux", "colima"} or not expected_context:
+        report.blocked("connection.selection", f"kind={kind}, context={expected_context}",
+                       "explicit linux or colima target and context", "fix the target file")
+        return False
+    if kind == "colima" and not target.get("colima_profile"):
+        report.blocked("connection.selection", "Colima profile missing", "explicit dedicated Colima profile", "fix the target file")
+        return False
+    state = connection.get("context_state")
+    actual_context = connection.get("context")
+    if state == "missing":
+        report.blocked("connection.context", "context missing", expected_context, "create or restore the selected context; do not use the default context")
+        return False
+    if actual_context != expected_context or state != "selected":
+        report.blocked("connection.context", "selected context differs or is not proven", expected_context, "correct the selected context endpoint; do not switch context in preflight")
+        return False
+    report.pass_("connection.context", actual_context, expected_context)
+    if kind == "colima":
+        profile, vm = connection.get("colima_profile"), connection.get("vm_state")
+        if profile != target.get("colima_profile"):
+            report.blocked("connection.colima", "selected Colima profile differs", target.get("colima_profile"), "select the dedicated Colima context")
+            return False
+        if vm != "Running":
+            report.blocked("connection.colima", "selected VM is not proven running", "VM Running", "start the selected Colima VM outside preflight, then rerun")
+            return False
+        report.pass_("connection.colima", f"profile={profile}, VM={vm}", "selected profile running")
+    if connection.get("command_status") == "timeout":
+        report.unknown("connection.engine", "Engine query timed out" + (", VM Running" if connection.get("vm_state") == "Running" else ""),
+                       "responsive Engine with exact identity", "wait for Engine initialization and rerun")
+        return False
+    if connection.get("command_status") != "ok":
+        report.unknown("connection.engine", "Engine query did not succeed", "responsive Engine", "repair the selected Engine and rerun")
+        return False
+    actual_id = connection.get("engine_id")
+    expected_id = target.get("engine_id")
+    if not actual_id:
+        report.unknown("connection.identity", "Engine ID unavailable", expected_id, "finish Engine initialization and rerun")
+        return False
+    if actual_id != expected_id:
+        report.blocked("connection.identity", "different Engine ID", expected_id, "select the qualified Engine; do not fall back to another connection")
+        return False
+    if connection.get("os") != "linux" or connection.get("ready") is not True:
+        report.blocked("connection.readiness", "Linux or initialization evidence differs", "initialized Linux Engine", "finish Engine initialization and rerun")
+        return False
+    admission = connection.get("dedicated_engine_admission")
+    if admission != "pass":
+        (report.unknown if admission is None else report.blocked)(
+            "connection.dedicated-admission", "unavailable" if admission is None else "not passed",
+            "pass (existing Linux storage, quota and capacity rules)",
+            "run or repair the existing dedicated Engine admission checks, then rerun")
+        return False
+    report.pass_("connection.identity", actual_id, expected_id)
+    report.pass_("connection.dedicated-admission", admission, "pass")
+    return True
+
+
+def check_occupancy(report, phase, target, observation):
+    occupancy = object_(observation.get("occupancy"), "occupancy observation")
+    history = occupancy.get("history")
+    report.pass_("occupancy.history", f"records={len(history)}" if isinstance(history, list) else "unavailable",
+                 "history shown separately from live use") if isinstance(history, list) else report.unknown(
+                     "occupancy.history", "unavailable", "complete target history", "restore the read-only history observation")
+    live = occupancy.get("live")
+    if not isinstance(live, list):
+        report.unknown("occupancy.live", "unavailable", "complete identity and live state for workers, holders, account volumes and reservations", "restore live Engine and ledger observations")
+        return
+    bad = []
+    normal = []
+    known_kinds = {"worker", "holder", "account-volume", "capacity", "backend", "web", "postgres"}
+    harmless_states = {"free", "released"}
+    for item in live:
+        if not isinstance(item, dict) or item.get("identity_complete") is not True:
+            bad.append("incomplete identity")
+            continue
+        kind, state = item.get("kind"), item.get("state")
+        owner = item.get("target_id")
+        if not isinstance(owner, str) or not owner:
+            bad.append("missing target ownership")
+            continue
+        if kind not in known_kinds or not isinstance(state, str) or not state:
+            bad.append("unknown resource kind or state")
+            continue
+        if owner != target.get("target_id") and state not in harmless_states and not (
+                state == "exited" and item.get("pid") == 0 and item.get("restart") == "no" and item.get("residual") is False):
+            bad.append(f"foreign {kind} is not idle")
+        elif phase == "before-create" and owner == target.get("target_id") and kind in {"backend", "web", "postgres"} and state == "running":
+            normal.append(kind)
+        elif state in harmless_states:
+            continue
+        elif state in {"running", "restarting", "reserved", "residual", "paused"}:
+            bad.append(f"{kind}:{state}")
+        elif state == "exited" and not (item.get("pid") == 0 and item.get("restart") == "no" and item.get("residual") is False):
+            bad.append(f"{kind}:unconfirmed-exit")
+        elif state != "exited":
+            bad.append(f"{kind}:unrecognized-state")
+    if phase == "before-create":
+        missing = {"backend", "web", "postgres"} - set(normal)
+        if missing:
+            bad.append("missing live target services " + ",".join(sorted(missing)))
+    if bad:
+        report.blocked("occupancy.live", ",".join(bad), "no conflicting live or residual worker/holder/volume/reservation use", "close or clean the exact owner outside preflight, confirm release, then rerun")
+    else:
+        detail = "free" if not normal else "normal stack=" + ",".join(sorted(normal))
+        report.pass_("occupancy.live", detail, "phase-appropriate target ownership and capacity")
+
+
+def check_release(report, phase, expected_migration, manifest, observation):
+    release = object_(observation.get("release"), "release observation")
+    for check in ("migration_check", "snapshot_check"):
+        actual = release.get(check)
+        if actual != "pass":
+            (report.unknown if actual is None else report.blocked)(
+                f"release.{check.replace('_', '-')}", "unavailable" if actual is None else "not passed", "pass",
+                f"run the existing {check.replace('_', ' ')} and fix its evidence, then rerun")
+        else:
+            report.pass_(f"release.{check.replace('_', '-')}", actual, "pass")
+    launcher = release.get("launcher_migration")
+    if launcher != expected_migration:
+        actual = launcher if isinstance(launcher, str) and VERSION_RE.fullmatch(launcher) else (
+            "unknown" if launcher is None else "invalid migration declaration")
+        report.blocked("release.launcher", actual, expected_migration, "update the stale launcher declaration to the target release migration")
+    else:
+        report.pass_("release.launcher", launcher, expected_migration)
+    actual_images = release.get("images")
+    if not isinstance(actual_images, dict):
+        report.unknown("release.images", "unavailable", "Backend, Worker and Web full image IDs and revisions", "restore image inspection evidence")
+    else:
+        for name in ("backend", "worker", "web"):
+            expected = manifest["images"][name]
+            actual = actual_images.get(name)
+            if not isinstance(actual, dict):
+                report.unknown(f"release.image.{name}", "unavailable", expected["id"], "inspect the exact service image and rerun")
+            elif actual.get("id") != expected["id"] or actual.get("revision") != expected["revision"]:
+                report.blocked(f"release.image.{name}", "image ID or revision differs",
+                               f"trusted full {name} image ID and revision", f"load and select the trusted {name} image")
+            else:
+                report.pass_(f"release.image.{name}", actual["id"], expected["id"])
+    if phase == "before-create":
+        database = observation.get("database")
+        if not isinstance(database, dict) or database.get("version") is None:
+            report.unknown("database.version", "unavailable", expected_migration, "restore the read-only migration-ledger observation")
+        elif database.get("version") != expected_migration:
+            report.blocked("database.version", "migration version differs", expected_migration, "complete the formal migration outside preflight and rerun")
+        else:
+            report.pass_("database.version", database["version"], expected_migration)
+        services = observation.get("services")
+        for name in ("backend", "worker", "web"):
+            state = services.get(name) if isinstance(services, dict) else None
+            if state != "ready":
+                (report.unknown if state is None else report.blocked)(f"service.{name}", "unavailable" if state is None else "not ready", "ready", f"restore {name} readiness, then rerun")
+            else:
+                report.pass_(f"service.{name}", state, "ready")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("before-start", "before-create"))
+    parser.add_argument("--target", type=Path, required=True)
+    parser.add_argument("--release-root", type=Path, required=True)
+    parser.add_argument("--release", type=Path, required=True)
+    parser.add_argument("--observer", nargs=argparse.REMAINDER, required=True, metavar="COMMAND")
+    args = parser.parse_args(argv)
+    report = Report(args.phase)
+    try:
+        try:
+            target_path = args.target.resolve(strict=True)
+        except OSError:
+            raise ValueError("target input is unavailable") from None
+        target = load_json(target_path, "target")
+        validate_target(target)
+        migration, manifest = release_inputs(args.release_root, args.release)
+        if manifest.get("target_id") != target.get("target_id"):
+            raise ValueError("release and target identity differ")
+        if not args.observer:
+            raise ValueError("observer command is empty")
+        connection_observation = sample(args.observer, "connection", args.phase, target_path, args.release)
+        if connection_observation.get("target_id") != target.get("target_id"):
+            raise ValueError("connection observation target differs")
+        connected = check_connection(report, target, connection_observation)
+        if not connected:
+            for step in ("occupancy.history", "occupancy.live", "release"):
+                report.skipped(step, "connection identity is not established")
+            return report.print()
+        observation = sample(args.observer, "evidence", args.phase, target_path, args.release)
+        if observation.get("target_id") != target.get("target_id"):
+            raise ValueError("evidence observation target differs")
+        check_occupancy(report, args.phase, target, observation)
+        check_release(report, args.phase, migration, manifest, observation)
+    except ValueError as error:
+        report.unknown("input.or.observation", str(error), "valid trusted inputs and fresh read-only observation", "repair the named evidence source and rerun")
+    return report.print()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
