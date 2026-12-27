@@ -1608,6 +1608,7 @@ LIMIT 1`, sessionID).Scan(
 	runtimeHealth := "Not started"
 	var networkProfile any
 	if activeRuntimeID != "" {
+		runtimeHealth = "Status unavailable"
 		var runtimeStatus, networkID, networkDigest, networkEnforcementStatus string
 		var networkRevision uint64
 		if m.Pool.QueryRow(ctx, `
@@ -1623,6 +1624,8 @@ WHERE runtime_instance_id=$1`, activeRuntimeID).Scan(
 				"enforcement_status": networkEnforcementStatus,
 			}
 		}
+	} else if runtimeGeneration > 0 {
+		runtimeHealth = "No active runtime"
 	}
 	data, err := marshalObject(map[string]any{
 		"worker_session_id": sessionID, "session_revision": sessionRevision, "workspace": workspaceID,

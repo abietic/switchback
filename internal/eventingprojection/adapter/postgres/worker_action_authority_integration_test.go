@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -35,6 +36,45 @@ func TestDeliveredBoundTaskProjectsTaskContinuationInsteadOfStandaloneFollowUp(t
 	if !hasAction(actions, "task.continue", "task-1", 3) {
 		t.Fatalf("delivered bound Task actions = %+v, want exact task.continue authority", actions)
 	}
+}
+
+func TestWorkerDetailDistinguishesRuntimeHistoryFromActiveHealth(t *testing.T) {
+	ctx := context.Background()
+	pool := postgrestest.Open(t)
+	now := time.Now().UTC()
+	seedDeliveredBoundTask(t, ctx, pool, now)
+	m := Materializer{Pool: pool, UserID: "user-local", Now: func() time.Time { return now }}
+	check := func(health string, generation int) {
+		t.Helper()
+		data, _, _, _, err := m.workerDetail(ctx, "tenant-local", "session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var detail struct {
+			Health     string `json:"runtime_health"`
+			Generation int    `json:"runtime_generation"`
+		}
+		if err := json.Unmarshal(data, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if detail.Health != health || detail.Generation != generation {
+			t.Errorf("runtime = %+v, want %q at generation %d", detail, health, generation)
+		}
+	}
+	check("Active", 1)
+	if _, err := pool.Exec(ctx, `UPDATE worker_sessions SET active_runtime_instance_id='missing'`); err != nil {
+		t.Fatal(err)
+	}
+	check("Status unavailable", 1)
+	if _, err := pool.Exec(ctx, `UPDATE tasks SET status='completed';
+UPDATE worker_sessions SET status='closed',terminal_at=now(),bound_task_id=NULL,active_runtime_instance_id=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	check("No active runtime", 1)
+	if _, err := pool.Exec(ctx, `UPDATE worker_sessions SET runtime_generation=0`); err != nil {
+		t.Fatal(err)
+	}
+	check("Not started", 0)
 }
 
 func TestLostWorkerProjectsOnlyInitiatorCancelUntilUnbound(t *testing.T) {

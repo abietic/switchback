@@ -17,8 +17,9 @@ function remember(name: string, attempt?: Attempt) {
   } catch { /* The mounted control still retains the request for a retry. */ }
 }
 
-export function SessionCloseControl({ session, revision, status, enabled, refresh }: {
+export function SessionCloseControl({ session, revision, status, enabled, refresh, onClosed }: {
   session: string; revision: number; status: string; enabled: boolean; refresh: () => Promise<void>;
+  onClosed: (session: string) => void;
 }) {
   const path = `/api/v1/worker-sessions/${encodeURIComponent(session)}/close`;
   const storage = `worker-close/${session}`;
@@ -27,7 +28,6 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
   const [confirm, setConfirm] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [closed, setClosed] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
   const [readFailed, setReadFailed] = useState(false);
   const submitting = useRef(false);
@@ -35,7 +35,7 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
   useEffect(() => {
     setAllowed(undefined);
     setReadFailed(false);
-    if (!eligibleState || !enabled || attempt || closed) return;
+    if (!eligibleState || !enabled || attempt) return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -48,7 +48,7 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
       }
     })();
     return () => controller.abort();
-  }, [path, session, revision, eligibleState, enabled, attempt, closed, refreshCount]);
+  }, [path, session, revision, eligibleState, enabled, attempt, refreshCount]);
 
   async function submit() {
     if (submitting.current || !enabled || (!attempt && (confirm !== revision || allowed !== revision))) return;
@@ -76,7 +76,7 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
       if (!res.ok || result?.worker_session_id !== session || result?.closed_revision !== request.revision + 1) throw new Error();
       remember(storage);
       setAttempt(undefined);
-      setClosed(true);
+      onClosed(session);
       void refresh().catch(() => {});
     } catch {
       setMessage("关闭结果待确认。重试将使用原请求。");
@@ -90,7 +90,7 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
     <span role="status">{message || (busy ? "正在关闭会话…" : "关闭请求待确认。")}</span>
     <button className="secondary-button" type="button" disabled={busy || !enabled} onClick={submit}>重试关闭</button>
   </div>;
-  if (closed || status === "closed") return <p role="status" className="session-close-control">会话已关闭</p>;
+  if (status === "closed") return <p role="status" className="session-close-control">会话已关闭</p>;
   if (readFailed) return <button className="secondary-button" type="button" onClick={() => setRefreshCount(n => n + 1)}>重新检查关闭权限</button>;
   if (!enabled || allowed !== revision) return message ? <p role="status">{message}</p> : null;
   return <div className="session-close-control">

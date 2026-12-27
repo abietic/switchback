@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SessionCloseControl } from "./SessionCloseControl";
 
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
-const props = { session: "session-1", revision: 8, status: "interactive", enabled: true, refresh: async () => {} };
+const props = { session: "session-1", revision: 8, status: "interactive", enabled: true, refresh: async () => {}, onClosed: () => {} };
 it.each(["lost response", "pending cleanup", "unknown conflict"])("retries %s with the original key after remount", async (failure) => {
   let sent = 0;
   const bodies: string[] = [];
@@ -16,15 +16,18 @@ it.each(["lost response", "pending cleanup", "unknown conflict"])("retries %s wi
     }
     return Response.json({ worker_session_id: props.session, closed_revision: 9 });
   }));
-  const view = render(<SessionCloseControl {...props} />);
+  const onClosed = vi.fn();
+  const view = render(<SessionCloseControl {...props} onClosed={onClosed} />);
   fireEvent.click(await screen.findByRole("button", { name: "关闭会话" }));
   expect(bodies).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "确认关闭" }));
   await screen.findByText("关闭结果待确认。重试将使用原请求。");
+  expect(onClosed).not.toHaveBeenCalled();
   view.unmount();
-  render(<SessionCloseControl {...props} status="closed" revision={10} />);
+  render(<SessionCloseControl {...props} onClosed={onClosed} status="closed" revision={10} />);
   fireEvent.click(await screen.findByRole("button", { name: "重试关闭" }));
   await screen.findByText("会话已关闭");
+  expect(onClosed).toHaveBeenCalledExactlyOnceWith(props.session);
   expect(bodies).toHaveLength(2);
   expect(bodies[0]).toBe(bodies[1]);
   expect(JSON.parse(bodies[0])).toEqual({ expected_session_revision: 8, idempotency_key: expect.stringMatching(/^web-/) });

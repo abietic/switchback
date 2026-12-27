@@ -22,6 +22,7 @@ type ComposerAction = Extract<WorkerCommandAction, "follow-up" | "queue" | "stee
 type ComposerAttempt = ComposerAuthorityAttempt & { authorityGeneration: number };
 
 export function WorkerCommandComposer({
+  sessionStatus,
   target,
   availableActions,
   pendingCount,
@@ -34,6 +35,7 @@ export function WorkerCommandComposer({
   onTaskContinue,
   onStale,
 }: {
+  sessionStatus?: string;
   target?: WorkerCommandTarget;
   availableActions: ActionRef[];
   pendingCount: number;
@@ -129,6 +131,12 @@ export function WorkerCommandComposer({
     });
   }, [attempt, currentAttemptGeneration]);
 
+  const notice = readOnlyNotice(sessionStatus);
+  if (notice) return <div className="command-composer">
+    {message && <textarea readOnly aria-label="会话草稿（只读）" value={message} />}
+    <div role="status" className="studio-readonly">{notice}</div>
+  </div>;
+
   return <div className="command-composer">
     <form onSubmit={(event) => {
       event.preventDefault();
@@ -200,6 +208,15 @@ function hasActionRef(
     reference.action === action &&
     reference.target_id === targetID &&
     reference.expected_revision === expectedRevision);
+}
+
+function readOnlyNotice(status?: string) {
+  switch (status) {
+    case "closed": return "会话已关闭，仅可查看对话。";
+    case "expired": return "会话已过期，仅可查看对话。";
+    case "lost": return "运行环境已中断，暂时无法发送消息。";
+    case "recovering": return "运行环境恢复中，暂时无法发送消息。";
+  }
 }
 
 function attemptStillAuthorized(
