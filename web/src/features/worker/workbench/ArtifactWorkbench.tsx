@@ -310,32 +310,34 @@ function ArtifactSurface({ artifact }: { artifact: ReadonlyArtifactDetailData })
   } else if (manifest.outcome !== "online" || !manifest.renderable) {
     content = <WorkbenchFallback artifact={artifact} />;
   } else if (artifact.type === "report") {
-    content = <div className="report-surface">
-      {manifest.diagnostics.map((diagnostic) =>
-        <WorkbenchMessage key={diagnostic.code} tone="warning" title="Runtime diagnostic" message={diagnostic.message} />)}
-      <ReportDocument key={artifact.artifact_id} content={artifact.content} />
-    </div>;
+    return <ReportDocument key={artifact.artifact_id} artifact={artifact} />;
   } else {
     content = <WorkbenchMessage tone="warning" title="Patch cannot be rendered" message="The verified Artifact is available to download, but its diff format could not be parsed." />;
   }
   return <><ArtifactProvenance artifact={artifact} />{content}</>;
 }
 
-function ReportDocument({ content }: { content: string }) {
+function ReportDocument({ artifact }: { artifact: ReadonlyArtifactDetailData }) {
+  const { content } = artifact;
   const body = useRef<HTMLDivElement>(null);
   const [headings, setHeadings] = useState<HTMLHeadingElement[]>([]);
   useEffect(() => setHeadings(Array.from(body.current?.querySelectorAll<HTMLHeadingElement>("h2, h3") ?? [])), [content]);
-  return <>
-    {headings.length ? <nav className="studio-report-outline" aria-label="报告目录">
-      {headings.map((heading, index) => <button type="button" key={index} onClick={() => {
-        heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
-        // Leave room for the section content below the focused heading.
-        heading.scrollIntoView({ block: "center", inline: "nearest" });
-      }}>{heading.textContent}</button>)}
-    </nav> : null}
+  return <div className="report-surface">
+    <div className="studio-report-tools">
+      <ArtifactProvenance artifact={artifact} />
+      {headings.length ? <nav className="studio-report-outline" aria-label="报告目录">
+        {headings.map((heading, index) => <button type="button" key={index} onClick={() => {
+          heading.tabIndex = -1;
+          heading.focus({ preventScroll: true });
+          // Leave room for the section content below the focused heading.
+          heading.scrollIntoView({ block: "center", inline: "nearest" });
+        }}>{heading.textContent}</button>)}
+      </nav> : null}
+    </div>
+    {artifact.review_manifest?.diagnostics.map((diagnostic) =>
+      <WorkbenchMessage key={diagnostic.code} tone="warning" title="Runtime diagnostic" message={diagnostic.message} />)}
     <div ref={body}><ReportMarkdown>{content}</ReportMarkdown></div>
-  </>;
+  </div>;
 }
 
 function ParsedPatchSurface({ review, tab, artifact, resolvedTheme, comparing, openDiff, rework }: PatchTools & {

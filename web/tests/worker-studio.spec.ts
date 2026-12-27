@@ -141,10 +141,12 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   await expect(appendix).toBeInViewport({ ratio: 1 });
   expect(await entry.evaluate(el => el.scrollWidth <= el.clientWidth && !el.closest("pre"))).toBe(true);
   const provenance = page.getByText("产物溯源", { exact: true });
+  // Keep the full outline row on screen, including the disclosure on its right.
+  await expect(provenance).toBeInViewport({ ratio: 1 });
   await provenance.click();
   const artifact = page.locator(".workbench-provenance");
-  await expect(artifact.getByText("run-studio-old", { exact: true })).toBeVisible();
-  await expect(artifact.getByText("turn-studio-old", { exact: true })).toBeVisible();
+  await expect(artifact.getByText("run-studio-old", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(artifact.getByText("turn-studio-old", { exact: true })).toBeInViewport({ ratio: 1 });
   await provenance.click();
   if (narrow) await page.getByRole("button", { name: "对话与过程", exact: true }).click();
   const timeline = page.getByLabel("Worker timeline");
