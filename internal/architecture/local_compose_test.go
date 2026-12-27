@@ -4,12 +4,29 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/abietic/switchback/internal/platform/config"
 )
+
+func TestLocalWebProxyPreservesOriginPort(t *testing.T) {
+	host := regexp.MustCompile(`(?mi)^\s*proxy_set_header\s+Host\s+([^;\s]+)\s*;`)
+	for _, name := range []string{"images/web/nginx.conf", "deploy/local/nginx.subscription-users.conf"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, api, found := strings.Cut(string(data), "location /api/ {")
+		api, _, _ = strings.Cut(api, "}")
+		directives := host.FindAllStringSubmatch(api, -1)
+		if !found || len(directives) != 1 || directives[0][1] != "$http_host" {
+			t.Errorf("%s: forward the original Host including the port for same-origin API requests", name)
+		}
+	}
+}
 
 func TestLocalComposeKeepsM1TopologyAndDockerOwnership(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "local", "compose.yaml"))

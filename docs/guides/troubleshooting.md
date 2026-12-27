@@ -70,7 +70,7 @@ docker ps -a --no-trunc --format '{{.ID}} {{.Status}}' \
   --filter "label=com.switchback.runtime-generation=${GENERATION:?set the generation number}"
 ```
 
-只有唯一匹配时，才把第一列填入 `WORKER_CONTAINER`。没有结果或匹配多项时，保留时间与时区，请维护者核对 Engine 和实例记录。
+三个过滤条件都要保留。临时容器也可能带相同的 Session 和代次，先退出的未必是 Worker。只有唯一匹配时，才把第一列填入 `WORKER_CONTAINER`。没有结果或匹配多项时，保留时间与时区，请维护者核对原 Engine 和该代 `runtime_instances.container_id`。
 
 ```sh
 docker inspect --type container --format '{{.State.Status}} {{.State.FinishedAt}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' \

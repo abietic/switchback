@@ -304,23 +304,21 @@ function ArtifactSurface({ artifact }: { artifact: ReadonlyArtifactDetailData })
   if (!manifest) {
     return <WorkbenchMessage tone="danger" title="Artifact unavailable" message="Authoritative review metadata is missing." />;
   }
-  if (manifest.outcome === "empty") {
-    return artifact.type === "patch"
-      ? <div className="empty-patch"><CheckCircle2 size={24} /><strong>No code changes.</strong><p>The Worker published a verified zero-byte patch.</p></div>
-      : <WorkbenchFallback artifact={artifact} />;
-  }
-  if (manifest.outcome !== "online" || !manifest.renderable) {
-    return <WorkbenchFallback artifact={artifact} />;
-  }
-  if (artifact.type === "report") {
-    return <div className="report-surface">
-      <ArtifactProvenance artifact={artifact} />
+  let content;
+  if (manifest.outcome === "empty" && artifact.type === "patch") {
+    content = <div className="empty-patch"><CheckCircle2 size={24} /><strong>No code changes.</strong><p>The Worker published a verified zero-byte patch.</p></div>;
+  } else if (manifest.outcome !== "online" || !manifest.renderable) {
+    content = <WorkbenchFallback artifact={artifact} />;
+  } else if (artifact.type === "report") {
+    content = <div className="report-surface">
       {manifest.diagnostics.map((diagnostic) =>
         <WorkbenchMessage key={diagnostic.code} tone="warning" title="Runtime diagnostic" message={diagnostic.message} />)}
       <ReportDocument key={artifact.artifact_id} content={artifact.content} />
     </div>;
+  } else {
+    content = <WorkbenchMessage tone="warning" title="Patch cannot be rendered" message="The verified Artifact is available to download, but its diff format could not be parsed." />;
   }
-  return <WorkbenchMessage tone="warning" title="Patch cannot be rendered" message="The verified Artifact is available to download, but its diff format could not be parsed." />;
+  return <><ArtifactProvenance artifact={artifact} />{content}</>;
 }
 
 function ReportDocument({ content }: { content: string }) {
@@ -454,7 +452,7 @@ function WorkbenchFallback({ artifact }: { artifact: ReadonlyArtifactDetailData 
     checksum_failed: ["Checksum verification failed", "Rendering and download are disabled because the stored bytes do not match the ArtifactRef."],
   };
   const [title, message] = messages[outcome] ?? ["Artifact cannot be rendered", "Review metadata and diagnostics for details."];
-  return <><ArtifactProvenance artifact={artifact} /><WorkbenchMessage tone={outcome === "checksum_failed" ? "danger" : "warning"} title={title} message={message} /></>;
+  return <WorkbenchMessage tone={outcome === "checksum_failed" ? "danger" : "warning"} title={title} message={message} />;
 }
 
 function WorkbenchMessage({ tone = "neutral", title, message }: { tone?: "neutral" | "warning" | "danger"; title: string; message: string }) {
