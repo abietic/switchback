@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { ProjectionDelta, WorkerDetailData } from "../src/api/contracts";
 import { demoArtifacts } from "../src/demo/data";
 import { installFrontierEventHarness, mockFrontier, productionWorkerSnapshot } from "./frontierMock";
@@ -256,7 +256,8 @@ test("continues a delivered Task with the exact execution tuple", async ({ page 
 
 test("accepts a delivered Task with exact projected revision authority", async ({ page }) => {
   await mockFrontier(page);
-  await installFrontierEventHarness(page);
+  const events = await installFrontierEventHarness(page);
+  const snapshot = productionWorkerSnapshot("session-local-01");
   const requests: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/tasks/task-switchback-counter/accept", async (route) => {
     requests.push(route.request().postDataJSON());
@@ -268,8 +269,20 @@ test("accepts a delivered Task with exact projected revision authority", async (
   });
   await page.goto("/workers/session-local-01");
 
+  const badge = page.locator(".studio-task-header .status-badge");
+  await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
   await page.getByRole("button", { name: "Accept" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
+  await expect(badge).toHaveText("Delivered");
+  const revision = snapshot.data.session_revision + 1;
+  await events.emitLatest("projection_delta", workerDelta(snapshot, {
+    task_status: "completed", task_status_label: "Accepted", task_revision: 9, session_revision: revision,
+  }, [{ action: "worker.follow_up", target_id: snapshot.view_id, expected_revision: revision }]));
+  // Collapsed diagnostics also contain the word "Accepted".
+  await expect(badge).toHaveText("Accepted");
+  await expect(badge).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
+  await expect(page.getByText("交付已验收 · 归档只读", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({
     schema_version: "gateway.task_command.v1",
@@ -338,10 +351,29 @@ test("preserves a stale Task draft and requires an explicit resend", async ({ pa
 });
 
 test("closes an eligible Session even when its detail retains the completed Task and Run IDs", async ({ page }) => {
+  await verifySessionClose(page, "desktop");
+});
+
+test.describe("mobile Worker session", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  test("updates Runtime in place and keeps the draft read-only across panes", async ({ page }) => {
+    await verifySessionClose(page, "phone");
+  });
+  test("keeps the phone read-only when Draining arrives before the close response", async ({ page }) => {
+    await verifySessionClose(page, "phone", "event-first");
+  });
+});
+
+async function verifySessionClose(page: Page, layout: "desktop" | "phone", order: "receipt-first" | "event-first" = "receipt-first") {
+  const phone = layout === "phone";
+  const activate = (button: Locator) => phone ? button.tap() : button.click();
+  const tapPane = (name: string) => page.getByRole("button", { name, exact: true }).tap();
   await mockFrontier(page);
   const events = await installFrontierEventHarness(page);
   const session = "session-local-03";
-  const snapshot = productionWorkerSnapshot(session);
+  const detailPath = `/api/v1/views/worker_detail/${session}`;
+  let snapshot = productionWorkerSnapshot(session);
+  await page.route(`**${detailPath}`, (route) => route.fulfill({ json: snapshot }));
   const { data } = snapshot;
   expect(data.bound_task_id).toBeTruthy();
   expect(data.active_worker_run_id).toBeTruthy();
@@ -362,27 +394,61 @@ test("closes an eligible Session even when its detail retains the completed Task
   });
   await page.goto(`/workers/${session}`);
   await expect(page.getByLabel("Execution status")).toContainText("TaskAccepted");
-  const composer = page.getByRole("textbox", { name: "Continue with this worker" });
+  if (phone) await tapPane("对话与过程");
+  const originalDocument = await page.evaluate(() => performance.timeOrigin);
+  const composer = page.getByRole("textbox", { name: "Continue with this worker", includeHidden: true });
+  const runtime = (health: string) => page.getByText(`${health} · Generation ${data.runtime_generation}`, { exact: true });
+  const draft = page.getByRole("textbox", { name: "会话草稿（只读）", includeHidden: true });
+  async function expectReadOnly() {
+    await expect(draft).toHaveValue("Keep this draft for copying");
+    await expect(draft).toHaveJSProperty("readOnly", true);
+    await expect(draft).toBeEnabled();
+    await expect(composer).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Send", includeHidden: true })).toHaveCount(0);
+  }
+
+  async function publish(health: "Draining" | "No active runtime") {
+    const sources = await events.inspectSources();
+    const delta = workerDelta(snapshot, {
+      status: "closed", status_tone: "danger",
+      session_revision: snapshot.data.session_revision + 1, runtime_health: health,
+    });
+    snapshot = {
+      ...snapshot, ...delta.payload,
+      view_cursor: delta.view_cursor, projection_version: delta.result_projection_version,
+    };
+    await events.emitLatest("projection_delta", delta);
+    await expect(runtime(health)).toBeInViewport({ ratio: 1 });
+    await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
+    await expectReadOnly();
+    await expect(close).toHaveCount(0);
+    // A fallback GET could recover the same state while replacing the stream.
+    expect(await events.inspectSources()).toEqual(sources);
+  }
+
   await composer.fill("Keep this draft for copying");
+  if (phone) await tapPane("交付产物");
   const diagnostics = page.getByText("运行诊断", { exact: true });
-  await diagnostics.click();
+  await activate(diagnostics);
   const close = page.getByRole("button", { name: "关闭会话" });
   await expect(close).toBeVisible();
   expect(eligibilityRead).toBe(true);
   await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
   const initial = await events.inspectSources();
-  await close.click();
+  await activate(close);
   expect(requests).toHaveLength(0);
-  await page.getByRole("button", { name: "确认关闭" }).click();
-  const detailPath = `/api/v1/views/worker_detail/${session}`;
+  await activate(page.getByRole("button", { name: "确认关闭" }));
   const refresh = page.waitForResponse((res) =>
     res.request().method() === "GET" && new URL(res.url()).pathname === detailPath);
   try {
     await expect(page.getByText("正在关闭会话…")).toBeVisible();
-    await diagnostics.click();
-    await expect(page.locator('section[aria-label="Diagnostics"]')).toHaveCount(0);
-    await diagnostics.click();
-    await expect(page.getByText("正在关闭会话…")).toBeVisible();
+    if (order === "event-first") await publish("Draining");
+    if (!phone) {
+      await diagnostics.click();
+      await expect(page.locator('section[aria-label="Diagnostics"]')).toHaveCount(0);
+      await diagnostics.click();
+      await expect(page.getByText("正在关闭会话…")).toBeVisible();
+    }
     await expect(page.getByRole("button", { name: "重试关闭" })).toHaveCount(0);
   } finally {
     release();
@@ -390,60 +456,63 @@ test("closes an eligible Session even when its detail retains the completed Task
   await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "重试关闭" })).toHaveCount(0);
   await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
-  // The detail endpoint still returns the pre-close snapshot after refresh.
-  const stale = await refresh;
-  expect(stale.ok()).toBe(true);
-  expect((await stale.json()).data.session_revision).toBe(data.session_revision);
-  await expect(page.getByText(`Awaiting refresh · Generation ${data.runtime_generation}`, { exact: true })).toBeVisible();
-  await expect(page.getByText("会话已关闭，仅可查看对话。")).toBeVisible();
-  await expect(composer).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Send" })).toHaveCount(0);
-  const draft = page.getByRole("textbox", { name: "会话草稿（只读）" });
-  await expect(draft).toHaveValue("Keep this draft for copying");
-  await expect(draft).not.toBeEditable();
-  await diagnostics.click();
-  await diagnostics.click();
-  await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
+  const refreshed = await refresh;
+  expect(refreshed.ok()).toBe(true);
+  expect((await refreshed.json()).data.session_revision).toBe(snapshot.data.session_revision);
+  await expect(runtime(order === "event-first" ? "Draining" : "Awaiting refresh")).toBeInViewport({ ratio: 1 });
+  await expectReadOnly();
+  const notice = page.getByText("会话已关闭，仅可查看对话。");
+  if (!phone) {
+    await expect(notice).toBeVisible();
+    await diagnostics.click();
+    await diagnostics.click();
+    await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
+  }
 
-  // A stale refresh must reconnect at the last trusted cursor. The old stream cannot drive the test.
+  // Reconnect at the latest trusted cursor, even when the first event beat the POST response.
   await expect.poll(async () => (await events.inspectSources()).slice(initial.length - 1)
     .map((source) => source.readyState)).toEqual([2, 1]);
   const stream = new URL((await events.inspectSources()).at(-1)!.url, page.url());
   expect(stream.pathname).toBe(detailPath + "/events");
   expect(stream.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${snapshot.view_cursor}`);
-  for (const [index, health] of ["Draining", "No active runtime"].entries()) {
-    const delta: ProjectionDelta<WorkerDetailData> = {
-      schema_version: "frontier.projection_delta.v1",
-      delta_id: `worker-close-${index}`,
-      view_type: "worker_detail",
-      view_id: session,
-      view_epoch: snapshot.view_epoch,
-      view_cursor: snapshot.view_cursor + index + 1,
-      base_projection_version: snapshot.projection_version + index,
-      result_projection_version: snapshot.projection_version + index + 1,
-      event_type: "view.entity_upserted.v1",
-      critical: true,
-      source_refs: [{ type: "worker_session", id: session }],
-      payload: {
-        data: {
-          ...data, status: "closed", status_tone: "danger",
-          session_revision: data.session_revision + index + 1, runtime_health: health,
-        },
-        available_actions: [],
-        related_refs: snapshot.related_refs,
-      },
-    };
-    await events.emitLatest("projection_delta", delta);
-    await expect(page.getByText(`${health} · Generation ${data.runtime_generation}`, { exact: true })).toBeVisible();
-    await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
-    await expect(draft).toHaveValue("Keep this draft for copying");
-    await expect(draft).not.toBeEditable();
-    await expect(composer).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Send" })).toHaveCount(0);
-    await expect(close).toHaveCount(0);
-  }
+  if (order === "receipt-first") await publish("Draining");
+  await publish("No active runtime");
+  await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
+  // Keep diagnostics open through both events before switching back to the conversation.
+  if (phone) await tapPane("对话与过程");
+  await expect(notice).toBeVisible();
+  await expect(draft).toBeInViewport({ ratio: 1 });
+  await expectReadOnly();
+  if (phone) await tapPane("交付产物");
+  await expect(runtime("No active runtime")).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
   expect(requests).toEqual([{ expected_session_revision: data.session_revision, idempotency_key: expect.any(String) }]);
-});
+}
+
+function workerDelta(
+  snapshot: ReturnType<typeof productionWorkerSnapshot>,
+  changes: Partial<WorkerDetailData>,
+  actions: typeof snapshot.available_actions = [],
+): ProjectionDelta<WorkerDetailData> {
+  return {
+    schema_version: "frontier.projection_delta.v1",
+    delta_id: `worker-update-${snapshot.view_cursor}`,
+    view_type: "worker_detail",
+    view_id: snapshot.view_id,
+    view_epoch: snapshot.view_epoch,
+    view_cursor: snapshot.view_cursor + 1,
+    base_projection_version: snapshot.projection_version,
+    result_projection_version: snapshot.projection_version + 1,
+    event_type: "view.entity_upserted.v1",
+    critical: true,
+    source_refs: [{ type: "worker_session", id: snapshot.view_id }],
+    payload: {
+      data: { ...snapshot.data, ...changes },
+      available_actions: actions,
+      related_refs: snapshot.related_refs,
+    },
+  };
+}
 
 test("keeps a terminal Task Session interactive and retries safely", async ({ page }) => {
   await mockFrontier(page);
