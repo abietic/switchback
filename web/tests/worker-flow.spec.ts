@@ -256,7 +256,8 @@ test("continues a delivered Task with the exact execution tuple", async ({ page 
 
 test("accepts a delivered Task with exact projected revision authority", async ({ page }) => {
   await mockFrontier(page);
-  await installFrontierEventHarness(page);
+  const events = await installFrontierEventHarness(page);
+  const snapshot = productionWorkerSnapshot("session-local-01");
   const requests: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/tasks/task-switchback-counter/accept", async (route) => {
     requests.push(route.request().postDataJSON());
@@ -268,8 +269,20 @@ test("accepts a delivered Task with exact projected revision authority", async (
   });
   await page.goto("/workers/session-local-01");
 
+  const badge = page.locator(".studio-task-header .status-badge");
+  await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
   await page.getByRole("button", { name: "Accept" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
+  await expect(badge).toHaveText("Delivered");
+  const revision = snapshot.data.session_revision + 1;
+  await events.emitLatest("projection_delta", workerDelta(snapshot, {
+    task_status: "completed", task_status_label: "Accepted", task_revision: 9, session_revision: revision,
+  }, [{ action: "worker.follow_up", target_id: snapshot.view_id, expected_revision: revision }]));
+  // Collapsed diagnostics also contain the word "Accepted".
+  await expect(badge).toHaveText("Accepted");
+  await expect(badge).toBeVisible();
+  await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
+  await expect(page.getByText("交付已验收 · 归档只读", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({
     schema_version: "gateway.task_command.v1",
@@ -395,7 +408,11 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   }
 
   async function publish(health: "Draining" | "No active runtime") {
-    const delta = closeDelta(snapshot, health);
+    const sources = await events.inspectSources();
+    const delta = workerDelta(snapshot, {
+      status: "closed", status_tone: "danger",
+      session_revision: snapshot.data.session_revision + 1, runtime_health: health,
+    });
     snapshot = {
       ...snapshot, ...delta.payload,
       view_cursor: delta.view_cursor, projection_version: delta.result_projection_version,
@@ -405,6 +422,8 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
     await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
     await expectReadOnly();
     await expect(close).toHaveCount(0);
+    // A fallback GET could recover the same state while replacing the stream.
+    expect(await events.inspectSources()).toEqual(sources);
   }
 
   await composer.fill("Keep this draft for copying");
@@ -470,10 +489,14 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   expect(requests).toEqual([{ expected_session_revision: data.session_revision, idempotency_key: expect.any(String) }]);
 }
 
-function closeDelta(snapshot: ReturnType<typeof productionWorkerSnapshot>, health: string): ProjectionDelta<WorkerDetailData> {
+function workerDelta(
+  snapshot: ReturnType<typeof productionWorkerSnapshot>,
+  changes: Partial<WorkerDetailData>,
+  actions: typeof snapshot.available_actions = [],
+): ProjectionDelta<WorkerDetailData> {
   return {
     schema_version: "frontier.projection_delta.v1",
-    delta_id: `worker-close-${snapshot.view_cursor}`,
+    delta_id: `worker-update-${snapshot.view_cursor}`,
     view_type: "worker_detail",
     view_id: snapshot.view_id,
     view_epoch: snapshot.view_epoch,
@@ -484,11 +507,8 @@ function closeDelta(snapshot: ReturnType<typeof productionWorkerSnapshot>, healt
     critical: true,
     source_refs: [{ type: "worker_session", id: snapshot.view_id }],
     payload: {
-      data: {
-        ...snapshot.data, status: "closed", status_tone: "danger",
-        session_revision: snapshot.data.session_revision + 1, runtime_health: health,
-      },
-      available_actions: [],
+      data: { ...snapshot.data, ...changes },
+      available_actions: actions,
       related_refs: snapshot.related_refs,
     },
   };
