@@ -424,7 +424,8 @@ index 1111111..2222222 100644
 
   it.each([
     { outcome: "empty", content: "", message: "No code changes." },
-    { outcome: "online", content: "not a diff", message: "Patch cannot be rendered" },
+    // The server accepts the file headers, but the browser needs a hunk to render.
+    { outcome: "online", content: "--- a/f\n+++ b/f\n", message: "Patch cannot be rendered" },
   ] as const)("keeps provenance for a verified $outcome patch without a file tree", async ({ outcome, content, message }) => {
     const patch = { ...artifact, type: "patch" as const, label: "Patch review", size_bytes: content.length };
     const url = "/api/v1/artifacts/artifact-1/content";
@@ -519,6 +520,7 @@ index 1111111..2222222 100644
       });
       renderWorkbench({ artifacts: [patch], onRequestedArtifactHandled: vi.fn() });
       expect(await screen.findByText(title)).toBeInTheDocument();
+      expect(screen.getByText("产物溯源")).toBeInTheDocument();
       expect(screen.queryByLabelText("Changed files")).not.toBeInTheDocument();
       if (download) {
         expect(screen.getByRole("link", { name: "Download artifact" })).toBeInTheDocument();

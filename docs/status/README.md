@@ -106,9 +106,9 @@ Codex 复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpc
 
 **旧原件回放。** 开围栏接在进度句末尾，旧页面把末尾围栏当成新代码块的开头。断网 Chromium 回放[修复后的页面](../../web/src/components/SafeMarkdown.tsx)，两种宽度下目录都能定位附录，窄屏溢出从 131 像素降至 0。原件字节和格式结论不变。
 
-**新版交付复查。** `9b848c9` 的零字节 Diff 能下载，但工作台缺少「产物溯源」。用修复后的 Web 只读打开同一已关闭会话，两种宽度都能核对 Run、Turn 和摘要，两个下载原件不变。
+**新版交付复查。** `9b848c9` 的零字节 Diff 能下载，但工作台缺少「产物溯源」。回放用的 Web 构建文件与 [#64](https://github.com/abietic/switchback/pull/64) 的[候选提交 `2e764b8`](https://github.com/abietic/switchback/commit/2e764b8f307d121f83a5a7a60bf107524cfec76a) 逐字节一致。只读打开同一已关闭会话，两种宽度都能核对 Run、Turn 和摘要，两个下载原件不变。
 
-**关闭会话。** 原生浏览器关闭成功，自动化转发缺少 `Sec-Fetch-Site` 时曾返回 403。用两个 Web 镜像连接独立的 Go 同源校验端点，[代理保留端口](../operations/worker-session-close.md#能查关闭资格提交却返回-403)后同源请求从 403 变为 200，其他端口和其他站点仍返回 403。这两项复查都没有新建任务。
+**关闭会话。** 原生浏览器关闭成功，自动化转发缺少 `Sec-Fetch-Site` 时曾返回 403。分别用 `9b848c9` 和 `2e764b8` 的 Web 镜像连接独立的 Go 同源校验端点。[代理保留端口](../operations/worker-session-close.md#能查关闭资格提交却返回-403)后同源请求从 403 变为 200，其他端口和其他站点仍返回 403。这两项复查都没有新建任务。
 
 ### 日志在哪一步变短
 

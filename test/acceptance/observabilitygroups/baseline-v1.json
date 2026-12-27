@@ -76,6 +76,10 @@
       "sha256": "565e9c2e4d1f7a81c65694cb06e82113daab60fb538f91cf8c9c2515e13ad0b3"
     },
     {
+      "id": "internal/architecture/TestLocalWebProxyPreservesOriginPort",
+      "sha256": "56aae84bcdf3f7a61a2ef8b57e9ae43eaff81f78fb352abbb71527d8b22664d7"
+    },
+    {
       "id": "internal/architecture/TestM2RealProviderAcceptancePreservesExistingPublishedSummary",
       "sha256": "06e3d87785e1f5c6d0cd6047dbc3758fae57cce6220fe7e91569f751170d8952"
     },
@@ -2229,6 +2233,7 @@
         "internal/architecture/TestLocalObservabilityBootstrapPreservesPassword",
         "internal/architecture/TestLocalObservabilityContracts",
         "internal/architecture/TestLocalObservabilityExploreEnvelopeContract",
+        "internal/architecture/TestLocalWebProxyPreservesOriginPort",
         "internal/architecture/TestM2RealProviderAcceptancePreservesExistingPublishedSummary",
         "internal/architecture/TestM2RealProviderAssistantRunsFailClosedWithoutAutomaticRetry",
         "internal/architecture/TestM2RealProviderCredentialScanAcceptsCleanEvidence",
@@ -2476,6 +2481,7 @@
         "internal/architecture/TestLocalObservabilityBootstrapPreservesPassword",
         "internal/architecture/TestLocalObservabilityContracts",
         "internal/architecture/TestLocalObservabilityExploreEnvelopeContract",
+        "internal/architecture/TestLocalWebProxyPreservesOriginPort",
         "internal/architecture/TestM2RealProviderAcceptancePreservesExistingPublishedSummary",
         "internal/architecture/TestM2RealProviderAssistantRunsFailClosedWithoutAutomaticRetry",
         "internal/architecture/TestM2RealProviderCredentialScanAcceptsCleanEvidence",
