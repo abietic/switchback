@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 if __package__:
@@ -38,7 +39,7 @@ def verify_preview(item, target, config):
     require(preview["mode"] in ("build", "test"), "unknown preview")
     unpack(preview["files"], target, preview.get("executables", []))
     result = verify(target, config.verifier, preview["mode"], config.required,
-                    expected=config.verifier_sha256)
+                    expected=config.verifier_sha256, guards=getattr(config, "guards", None))
     # Do not forward verifier-only fields, service logs or local paths.
     return {k: result[k] for k in ("source", "mode", "status", "checks", "feedback", "seconds")
             if k in result}
@@ -52,6 +53,9 @@ def drive(exchange, config):
     pin = dict(task=config.task, commit=config.commit, source=config.digest,
                verifier=config.verifier_sha256, required=sorted(config.required),
                max_checks=config.max_checks, one_rework=config.one_rework)
+    guards = getattr(config, "guards", None)
+    if guards:
+        pin["guards"] = guards.binding()
     binding = output / "binding.json"
     if binding.exists():
         require(json.loads(binding.read_bytes()) == pin, "wrong evidence directory or policy")
@@ -83,6 +87,14 @@ def drive(exchange, config):
                 log = target.with_suffix(".json")
                 if log.exists():
                     saved = json.loads(log.read_bytes())
+                    if guards:
+                        guards.check_pins()
+                        require(config.verifier.resolve() == config.verifier and
+                                sha(config.verifier.read_bytes()) == config.verifier_sha256, "verifier changed")
+                        with tempfile.TemporaryDirectory() as temp:
+                            copy = Path(temp) / "preview"
+                            unpack(p["files"], copy, p.get("executables", []))
+                            require(tree(copy) == saved["result"]["source"], "preview source changed")
                     require(saved["run"] == item["run"] and saved["worker"] == item["worker"]
                             and saved["session"] == item["session"] and saved["job"] == p["job"]
                             and saved["result"]["mode"] == p["mode"]
@@ -113,7 +125,8 @@ def drive(exchange, config):
         patch.write_bytes(base64.b64decode(item["patch"], validate=True))
         root = delivery.replay(config.repo, patch, dest / "replay")
         report = review(delivery, root, config.verifier, config.required, dest,
-                        allow_rework=not prior and config.one_rework, expected=config.verifier_sha256)
+                        allow_rework=not prior and config.one_rework, expected=config.verifier_sha256,
+                        guards=guards)
         print("decision", report["decision"], flush=True)
         if report["decision"] != "rework":
             return report["decision"]

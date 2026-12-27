@@ -165,6 +165,51 @@ scripts/run-worker-review-gate --task "$TASK_ID" --repo "$SNAPSHOT_REPO" \
 
 默认只记录不通过。明确授权一次返工时追加 `--one-rework`。失败时先写持久记录，再按 Task、revision、原 Run 和 Artifact 绑定提交一次返工。响应丢失时按原记录对账。第二次失败记录 `not_accepted`。通过后记录 `ready_for_acceptance`，仍需按同一补丁完成最终确认。它不会伪造 Argus 回执、自动合并或发布。收尾时保存评审与版本映射，移除本轮创建的资源。
 
+### 让自查和返工执行相同的文件与故障检查
+
+需要限制文件或验证故障处理时，换一个项目标识登记，同时传入 `--rules "$REVIEW_RULES"` 和 `--fault-verifier "$FAULT_VERIFIER"`。规则和两个 Python 入口都放在候选仓库及项目记录目录之外。规则文件或故障程序不可读时，命令返回 2，提示会指出文件用途，省略宿主路径。登记会保存规则内容和两个入口的摘要。保留原项目标识可重放旧策略。未加这两个参数的项目沿用原流程。
+
+下面的规则允许调整 `lib` 下的 Python 文件，保护已有测试，并要求改动附带至少一个新测试文件。故障检查模拟上游暂时不可用。
+
+```json
+{
+  "schema": "switchback.review-rules.v1",
+  "editable": ["lib/*.py"],
+  "protected": ["lib/test_*.py"],
+  "require_new": ["lib/test_*.py"],
+  "diagnostics": {
+    "build": {"syntax": "语法错误，请检查报告中的行号"},
+    "offline": {"masked": "上游不可用时仍报告成功，请检查错误处理"}
+  },
+  "faults": ["offline"]
+}
+```
+
+- 路径从快照根目录算起，`*` 只匹配同一层。新增、删除、重命名和内容变更均受 `editable` 限制。已有文件命中 `protected` 时必须原样保留。禁止变更可执行位或新增可执行文件。越界时 `file_scope` 失败，两个评测程序都不会运行。
+- 可选的 `require_new` 检查有改动的 `test` 和每份正式交付。新增文件至少匹配一条规则。没改动的基线可直接校准故障，`build` 允许先编译再补测试。是否执行了新增用例由普通评测程序核对。
+- 普通评测程序沿用现有结果结构。已登记诊断的失败项要给出 `diagnostics`，例如 `{"build":"syntax"}`。可用 `locations` 给出候选中存在的相对路径和正整数行号，例如 `{"build":{"path":"lib/main.py","line":8}}`。仅回传基线中的简单路径，新文件只显示行号。不要把凭据、日志或内部地址写进模板。
+- 完整的普通检查通过后，控制器才在 `test` 或 `accept` 模式用同一份源码运行故障程序。程序收到 `--source` 和 `--mode`，和普通程序一样返回 `source`、`mode`、`status` 与 `checks`。故障项单独列在规则的 `faults`，不要重复放入 `--required`。下例是故障已注入、被测程序错误地报成功、依赖恢复后业务正常的结果片段。
+
+```json
+{
+  "checks": {"offline": false},
+  "diagnostics": {"offline": "masked"},
+  "faults": {
+    "offline": {
+      "healthy": true,
+      "injected": true,
+      "during": false,
+      "restored": true,
+      "recovered": true
+    }
+  }
+}
+```
+
+故障程序负责隔离测试数据，注入后核对故障确实生效，在清理路径中恢复依赖并回读，再验证业务。五项布尔值须齐全且与检查结论一致。无法确认注入或恢复、摘要变化、结果缺项、未知诊断码或超时时，控制器退出 2，不消耗返工次数。业务失败返回 1，反馈只含检查名、失败阶段、核准说明和受限定位。Worker 看不到评测程序的自由文本。首次正式失败且已启用 `--one-rework` 时，同一份反馈随原补丁标识发送一次。预检和自查结果不能代替交付回放。
+
+使用 [登记与回放测试](../../test/acceptance/repositorycoding/review_gate/test_guards.py) 核对文件变更、诊断、故障恢复和返工，或运行 `make python-check`。这些测试使用临时仓库和模拟依赖。每个真实项目仍要独立校准故障条件。
+
 ## 用固定上游检查两种真实仓库
 
 在空闲、启用了 XFS project quota 的独立 Linux Engine 上执行。以下入口经过 Web 同源 API 创建和接受 Task，调用正式 Codex ACP、冻结补丁，在新容器重放并复测。模型响应由测试程序提供。Worker 镜像应使用正式 Codex ACP 1.1.2 和对应 Go 工具链。部署可用 `images/worker/Dockerfile.toolchain` 在受信任 Worker 基础镜像上替换 Go。两个输入镜像使用同架构的固定镜像身份。

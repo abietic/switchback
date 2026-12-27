@@ -13,6 +13,13 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        print("Project check stopped:", error, file=sys.stderr)
-        sys.exit(2)
+    except FileExistsError:
+        reason = "destination already exists"
+    except OSError:
+        reason = "operator file or directory is unavailable"
+    except subprocess.SubprocessError:
+        reason = "operator command failed or timed out"
+    except (ValueError, KeyError, TypeError) as error:
+        reason = str(error)
+    print("Project check stopped:", reason, file=sys.stderr)
+    sys.exit(2)
