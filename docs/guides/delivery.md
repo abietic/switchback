@@ -36,9 +36,11 @@ Title 用一行。Goal 可以分段，命令各占一行。需要逐项核验测
 
 ### 查某一版交付的测试结果
 
-点报告目录里的 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go)，核对标题下的命令、退出码和行尾的调用标识。旧页面若[只露出标题](../status/README.md#空-diff-和关闭会话)，在报告内继续下滚。`completed` 表示工具执行完毕，进程仍可能返回非零退出码。只有工具结果带整数 `exit_code` 时，附录才列出退出码。
+在 `Report` 目录点 [Verification Appendix](../../internal/artifacttrace/domain/turn_evidence.go)。手机横屏展开「产物溯源」后，向上滑动报告露出目录。目录放不下时，横向滑到末尾。若跳转后溯源会挡住标题，[页面会自动收起溯源](../../web/src/features/worker/workbench/ArtifactWorkbench.tsx)。
 
-1. 在 Worker 详情的「会话轮次」选中目标轮次。找不到旧轮次时点 `Load older activity`。窄屏先点「任务与轮次」，选完会回到「交付产物」。展开该版「产物溯源」，记下 Run 和 Turn。
+核对首条记录的命令、退出码和行尾的调用标识。旧页面若[只露出标题](../status/README.md#空-diff-和关闭会话)，在报告内继续下滚。`completed` 表示工具执行完毕，进程仍可能返回非零退出码。只有工具结果带整数 `exit_code` 时，附录才列出退出码。
+
+1. 在 Worker 详情的「会话轮次」选中目标轮次。找不到旧轮次时点 `Load older activity`。窄屏先点「任务与轮次」，选完会回到「交付产物」。在该版「产物溯源」里记下 Run 和 Turn。
 2. 在「对话与过程」展开「执行详情」。轮次按 Run 分组，同一 Run 下可能有多个 Turn。只看两项都与产物一致的记录。
 3. 连续多步时先展开「N 个执行步骤」。点开[工具标题](../../web/src/features/worker/WorkerTimeline.tsx)，对照「调用标识」和「退出码」，再读「输出片段」。多个工具都叫 `Run command` 时，用标识区分。
 
@@ -92,7 +94,7 @@ flowchart TD
     D -->|否| R["返工后核对新 Run"]
 ```
 
-- **验收**　看到 `Acceptance submitted.` 后，在「已结束」或「全部」中按原 ID 核对 `completed`。验收不会自动合入补丁或[关闭会话](../operations/worker-session-close.md)。需要释放槽位时再单独关闭。
+- **验收**　若正在专注阅读，先滚回页头点「退出阅读」。手机上切到「交付产物」。在当前版本下方点「验收」。`Acceptance submitted.` 表示已提交，到「已结束」或「全部」按原 ID 核对 `completed`。验收不会自动合入补丁或[关闭会话](../operations/worker-session-close.md)。
 - **要求返工**　会话仍有效时填写要求，例如“请对照 `source_digest` 更正前缀说明，并给出拒绝示例”。可用「定向返工」选产物，或用「据此返工」引用一条评审意见。核对目标后提交。下一版重新检查。
 - **提交结果不明**　`Retry Task decision` 只重试原决定。遇到 `stale_target` 时先「刷新交付」，对新版本重新判断。
 

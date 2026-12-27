@@ -59,7 +59,9 @@ SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base" \
 )
 ```
 
-`--policy missing` 会跳过本机已有的[固定摘要镜像](../../deploy/local/compose.yaml)。遇到 `TLS handshake timeout` 时保留快照和缓存，网络恢复后在同一 Engine 重跑上面的整段。若 `docker compose pull --help` 没有 `--policy`，可去掉 `--policy missing`，已缓存的镜像也可能再次请求仓库。两种方式都要检查整段退出码为 `0`。启动时 [Makefile](../../Makefile) 会重新构建并固定实际 Worker 镜像 ID。
+`--policy missing` 会跳过本机已有的[固定摘要镜像](../../deploy/local/compose.yaml)。遇到 `TLS handshake timeout` 时保留快照和缓存，网络恢复后在同一 Engine 重跑上面的整段。若 `docker compose pull --help` 没有 `--policy`，可去掉 `--policy missing`，已缓存的镜像也可能再次请求仓库。两种方式都要检查整段退出码为 `0`。
+
+启动时 [Makefile](../../Makefile) 会重新构建。复测用启动日志中 [`Pinned local Worker image`](../../deploy/local/pin-worker-image.sh) 后的完整 ID。即使平台清单与配置摘要相同，构建证明变化也可能让这个 ID 与预构建时不同。
 
 下面用于 Kimi Code 和 DeepSeek 直连。订阅部署走[专用流程](codex-subscription.md#正式-task-部署)。已有任务的部署保留原快照。另用空闲 Engine、独立数据库和数据根，先完成[密钥检查](../guides/local-stack.md#检查实际文件)，核对[端口与镜像](../guides/local-stack.md#启动默认栈)。
 

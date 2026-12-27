@@ -23,7 +23,7 @@ async function installStudio(page: Page, kind: "report" | "patch" | "empty-patch
       ? `# ${title}\n\n## 执行摘要\n\n第 ${version} 版正文。\n\n## 证据与结论\n\n` +
         "报告提供可复核的窗口、场景和统计口径。\n\n".repeat(7) +
         (version === 1 ? "核对中。```markdown\n已完成\n```\n\nNo files changed.\n\n" : "") +
-        "## Verification Appendix\n- ACP read (completed, exit code 0) · `" +
+        "## Verification Appendix\n- Command withheld (completed, exit code 0) · `" +
         (version === 1 ? "5d7963c4f471e142" : "3e23e8160039594a") + "`\n"
       : files.map((path, index) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n` +
         (lines && index === 2 ? "@@ -12 +12 @@\n-check()\n+return nil\n" : "")).join("");
@@ -175,25 +175,33 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   await expect(timeline.getByText("当前样本已更新")).toHaveCount(0);
 }
 
-test("keeps the appendix clear of expanded provenance on short screens", async ({ page }) => {
-  await page.setViewportSize({ width: 568, height: 320 });
-  await installStudio(page);
-  const workbench = page.getByLabel("Artifact workbench");
-  await workbench.getByText("产物溯源", { exact: true }).click();
-  await expect(workbench.locator(".workbench-provenance")).toBeVisible();
-  const outline = workbench.getByRole("navigation", { name: "报告目录" });
-  await outline.getByRole("button", { name: "Verification Appendix" }).click();
-  const heading = workbench.getByRole("heading", { name: "Verification Appendix" });
-  const entry = workbench.getByRole("listitem").filter({ hasText: "3e23e8160039594a" });
-  await expect(heading).toBeFocused();
-  await expect(heading).toBeInViewport({ ratio: 1 });
-  await expect(entry).toBeInViewport({ ratio: 1 });
-  // Intersection alone does not detect an overlapping sticky toolbar.
-  const bar = (await outline.boundingBox())!;
-  expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height);
-  const accept = page.getByRole("button", { name: "Accept", exact: true });
-  await accept.scrollIntoViewIfNeeded();
-  await expect(accept).toBeInViewport({ ratio: 1 });
+test.describe("landscape report", () => {
+  test.use({ isMobile: true, hasTouch: true });
+
+  for (const [width, height] of [[568, 320], [740, 360], [844, 390]]) {
+    test(`keeps the appendix clear of expanded provenance at ${width}×${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await installStudio(page);
+      const workbench = page.getByLabel("Artifact workbench");
+      await workbench.getByText("产物溯源", { exact: true }).tap();
+      await expect(workbench.locator(".workbench-provenance")).toBeVisible();
+      const outline = workbench.getByRole("navigation", { name: "报告目录" });
+      await outline.getByRole("button", { name: "Verification Appendix" }).tap();
+
+      const heading = workbench.getByRole("heading", { name: "Verification Appendix" });
+      const entry = workbench.getByRole("listitem").filter({ hasText: "3e23e8160039594a" });
+      await expect(heading).toBeFocused();
+      await expect(heading).toBeInViewport({ ratio: 1 });
+      await expect(entry).toContainText("Command withheld (completed, exit code 0)");
+      await expect(entry).toBeInViewport({ ratio: 1 });
+      // Intersection alone does not detect an overlapping sticky toolbar.
+      const bar = (await outline.boundingBox())!;
+      expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+      const accept = page.getByRole("button", { name: "Accept", exact: true });
+      await accept.scrollIntoViewIfNeeded();
+      await expect(accept).toBeInViewport({ ratio: 1 });
+    });
+  }
 });
 
 test("keeps the deliverable dominant at 1440 and locks historical decisions", async ({ page }, info) => {
