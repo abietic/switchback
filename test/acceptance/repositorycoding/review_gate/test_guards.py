@@ -2,6 +2,7 @@
 import base64
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -115,6 +116,51 @@ class GuardTests(unittest.TestCase):
         obj["guard"]["rules"]["protected"] = []
         profile.write_text(json.dumps(obj))
         self.cli("check", "example", code=2)
+
+    def test_unreadable_operator_inputs_never_disclose_paths(self):
+        # Exercise the CLI as a non-root reader, including when the test runner is root.
+        cli = CLI
+        opts = {}
+        if os.geteuid() == 0:
+            import pwd
+            account = pwd.getpwnam("nobody")
+            opts = dict(user=account.pw_uid, group=account.pw_gid, extra_groups=[])
+            cli = self.home / "scripts/review-projects"
+            cli.parent.mkdir()
+            shutil.copyfile(CLI, cli)
+            target = self.home / "test/acceptance/repositorycoding/review_gate"
+            shutil.copytree(Path(__file__).parent, target, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copyfile(ROOT / "scripts/repository_workspace.py", cli.parent / "repository_workspace.py")
+            for path in [self.home, *self.home.rglob("*")]:
+                os.chown(path, account.pw_uid, account.pw_gid)
+
+        def run(*args):
+            return subprocess.run([sys.executable, "-IB", cli, "--catalog", self.cat, *args],
+                                  cwd=self.home, capture_output=True, **opts)
+
+        def unreadable(path, label, *args):
+            original = path.read_bytes()
+            mode = path.stat().st_mode & 0o777
+            path.chmod(0)
+            try:
+                failed = run(*args)
+                self.assertEqual(failed.returncode, 2)
+                self.assertEqual(failed.stdout, b"")
+                self.assertEqual(failed.stderr, f"Project check stopped: {label} is unreadable\n".encode())
+                self.assertEqual(path.stat().st_mode & 0o777, 0)
+            finally:
+                path.chmod(mode)
+            self.assertEqual(path.read_bytes(), original)
+
+        unreadable(self.rules, "review rules", *self.args)
+        unreadable(self.probe, "fault verifier", *self.args)
+        self.assertFalse(self.folder.exists())
+        success = run(*self.args)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        unreadable(self.probe, "fault verifier", "verify", "example")
+        restored = run("verify", "example")
+        self.assertEqual((restored.returncode, restored.stdout, restored.stderr), (0, success.stdout, b""))
+        self.assertFalse(self.probe.with_suffix(".log").exists())
 
     def test_bad_policies_leave_no_profile(self):
         for args in (self.args[:-2], self.args[:-4] + self.args[-2:], self.args[:-1] + [self.verify],

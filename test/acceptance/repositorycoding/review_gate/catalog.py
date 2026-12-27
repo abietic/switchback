@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from .guards import Guards, register_rules
-from .policy import require, sha, tree, unique_keys, verify
+from .policy import require, sha, tree, verify
 
 
 def project_path(catalog, name):
@@ -81,7 +81,7 @@ class Profile:
 def load(directory):
     path = directory / "profile.json"
     require(not path.is_symlink(), "unsafe profile")
-    profile = Profile(**json.loads(path.read_bytes(), object_pairs_hook=unique_keys))
+    profile = Profile(**json.loads(path.read_bytes()))
     profile.validate(directory)
     return profile
 

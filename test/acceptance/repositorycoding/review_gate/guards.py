@@ -59,6 +59,13 @@ def validate_rules(rules, required):
                     "unsafe diagnostic template")
 
 
+def read_input(path, label):
+    try:
+        return path.read_bytes()
+    except OSError:
+        raise ValueError(f"{label} is unreadable") from None
+
+
 def register_rules(path, fault_verifier, repo, directory, required):
     if path is None and fault_verifier is None:
         return None
@@ -67,11 +74,11 @@ def register_rules(path, fault_verifier, repo, directory, required):
         require(not p.is_symlink() and p.is_file() and not p.resolve().is_relative_to(repo)
                 and not p.resolve().is_relative_to(directory), "unsafe operator input")
     require(path.stat().st_size <= 65536, "rules too large")
-    rules = json.loads(path.read_bytes(), object_pairs_hook=unique_keys)
+    rules = json.loads(read_input(path, "review rules"), object_pairs_hook=unique_keys)
     validate_rules(rules, required)
     return dict(rules=rules, rules_sha256=fingerprint(rules),
                 fault_verifier=str(fault_verifier.resolve()),
-                fault_sha256=sha(fault_verifier.read_bytes()))
+                fault_sha256=sha(read_input(fault_verifier, "fault verifier")))
 
 
 def inventory(folder):
@@ -156,15 +163,20 @@ class Guards:
         entry = Path(self.spec["fault_verifier"])
         require(not entry.is_relative_to(repo) and not entry.is_relative_to(directory),
                 "unsafe fault verifier")
-        self.check_pins()
+        # Profile.validate checks the source tree during registration and load.
+        self.check_program()
 
     def check_pins(self):
-        entry = Path(self.spec["fault_verifier"])
+        self.check_program()
         require(self.base.resolve() == self.base and self.base.is_dir() and tree(self.base) == self.digest,
                 "guarded baseline changed")
+
+    def check_program(self):
+        entry = Path(self.spec["fault_verifier"])
         require(fingerprint(self.spec["rules"]) == self.spec["rules_sha256"] and
                 entry.resolve() == entry and entry.is_file() and
-                sha(entry.read_bytes()) == self.spec["fault_sha256"], "guarded inputs changed")
+                sha(read_input(entry, "fault verifier")) == self.spec["fault_sha256"],
+                "guarded inputs changed")
 
     def binding(self):
         return {k: self.spec[k] for k in ("rules_sha256", "fault_sha256")}
