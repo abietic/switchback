@@ -369,9 +369,14 @@ test("closes an eligible Session even when its detail retains the completed Task
   const close = page.getByRole("button", { name: "关闭会话" });
   await expect(close).toBeVisible();
   expect(eligibilityRead).toBe(true);
+  await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
+  const initial = await events.inspectSources();
   await close.click();
   expect(requests).toHaveLength(0);
   await page.getByRole("button", { name: "确认关闭" }).click();
+  const detailPath = `/api/v1/views/worker_detail/${session}`;
+  const refresh = page.waitForResponse((res) =>
+    res.request().method() === "GET" && new URL(res.url()).pathname === detailPath);
   try {
     await expect(page.getByText("正在关闭会话…")).toBeVisible();
     await diagnostics.click();
@@ -386,6 +391,9 @@ test("closes an eligible Session even when its detail retains the completed Task
   await expect(page.getByRole("button", { name: "重试关闭" })).toHaveCount(0);
   await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
   // The detail endpoint still returns the pre-close snapshot after refresh.
+  const stale = await refresh;
+  expect(stale.ok()).toBe(true);
+  expect((await stale.json()).data.session_revision).toBe(data.session_revision);
   await expect(page.getByText(`Awaiting refresh · Generation ${data.runtime_generation}`, { exact: true })).toBeVisible();
   await expect(page.getByText("会话已关闭，仅可查看对话。")).toBeVisible();
   await expect(composer).toHaveCount(0);
@@ -397,8 +405,12 @@ test("closes an eligible Session even when its detail retains the completed Task
   await diagnostics.click();
   await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
 
-  // The close receipt makes the page read-only. Later projections own Runtime health.
-  await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
+  // A stale refresh must reconnect at the last trusted cursor. The old stream cannot drive the test.
+  await expect.poll(async () => (await events.inspectSources()).slice(initial.length - 1)
+    .map((source) => source.readyState)).toEqual([2, 1]);
+  const stream = new URL((await events.inspectSources()).at(-1)!.url, page.url());
+  expect(stream.pathname).toBe(detailPath + "/events");
+  expect(stream.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${snapshot.view_cursor}`);
   for (const [index, health] of ["Draining", "No active runtime"].entries()) {
     const delta: ProjectionDelta<WorkerDetailData> = {
       schema_version: "frontier.projection_delta.v1",

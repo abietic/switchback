@@ -152,6 +152,8 @@ Codex 复用[按消息合并纯文本](../../internal/workerruntime/adapter/acpc
 
 **目录右侧的残字。** 目录停在顶部时，「产物溯源」随正文滚走，空出的位置露出半行用例名。用关闭后的只读回执离线回放，320、390、768 和 1,440 像素下均能复现。让两者[保持在同一行](../../web/src/features/worker/workbench/ArtifactWorkbench.tsx)后，四种宽度的入口都可见，附录首条仍完整。
 
+**横屏遮挡。** 两者一起固定后，在 844×390 和 740×360 展开溯源再跳转，面板盖住了标题和首条记录。短屏改为让页头、操作区随报告一起滚动。跳转时若溯源仍会挡住标题，就收起它。用同一份关闭回执离线复测 14 组尺寸，收起和展开后各点一次，28 次均能读全标题和首条。展开后跳转有 8 次自动收起，其余 6 次保持展开。
+
 ### 日志在哪一步变短
 
 同一条命令有两份输出可查。模型拿到 `function_call_output`。工作台展示 ACP 的 `rawOutput.formatted_output`，还会[脱敏和限长](../../internal/eventingprojection/application/acp_display.go)。这两份都可能缺字。

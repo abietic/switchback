@@ -16,7 +16,7 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 报告很长或只有进度 | 报告与补丁[分别选版](../../../docs/guides/delivery.md#核对这一版)，核对各自摘要。按 Goal 检查正文，按[生成规则](../../../docs/agent-navigation.md#这条测试命令通过了吗)对照同一 Turn 的答复查遗漏或重复。只有文字片段、没有报告产物时记未交付 |
 | 页面能看到结束标记 | 用[同版下载原文](../../../docs/guides/delivery.md#用短日志核对每个用例)检查首尾，只排除系统后缀。工具前的进度可能紧接答复，勿只看工具后的文字。[进度、严格末行、必填内容、额外断言](../../../docs/status/README.md#七项齐全末行合格吗)分开判定。测试输出不能证明补丁是否留存 |
 | 工具显示 `completed` | 在同一 Run 和 Turn 用[调用标识](../../../docs/guides/delivery.md#查某一版交付的测试结果)配对，查[原始命令和整数退出码](../../../docs/agent-navigation.md#这条测试命令通过了吗)。正文、附录分别核对，正文的数字可在标题下一行，缺失时不能用附录或日志里的 `OK` 补 |
-| 点击目录能看到附录标题 | 先别滚动，核对首条记录、退出码和调用标识能否同时看全。多行命令通常显示 `Command withheld`。分别记录窄屏和桌面结果 |
+| 点击目录能看到附录标题 | 先别滚动，核对首条记录、退出码和调用标识能否同时看全。多行命令通常显示 `Command withheld`。分别记录桌面和窄屏结果。横屏再展开「产物溯源」点一次，检查[有无遮挡](../../../docs/status/README.md#空-diff-和关闭会话) |
 | 需要[逐项结果](../../../docs/guides/delivery.md#用短日志核对每个用例) | 按调用核对完整用例名、顺序、结果、总数和跳过项。[模型输入、ACP 回执、页面片段](../../../docs/status/README.md#日志在哪一步变短)分开看。缺项记未知，别从正文或独立复测倒填 |
 | 验收后仍有 Task 和 Run ID | 按 Session revision 查[关闭资格](../../../docs/operations/worker-session-close.md#验收后为什么还有-task-和-run-id)。对照关闭回执和[清理后的版本](../../../docs/operations/worker-session-close.md#确认回收)，查会话、槽位和 Runtime。用[完整容器 ID](../../../docs/guides/troubleshooting.md#执行中断)区分命令和容器退出码 |
 | 已收到关闭回执 | 先留在原页，记录 Runtime 诊断的变化、观察时长、草稿能否编辑和发送入口是否消失。另列重载结果。只查过重载页，原页就记未测 |

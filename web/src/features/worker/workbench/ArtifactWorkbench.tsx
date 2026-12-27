@@ -319,19 +319,32 @@ function ArtifactSurface({ artifact }: { artifact: ReadonlyArtifactDetailData })
 
 function ReportDocument({ artifact }: { artifact: ReadonlyArtifactDetailData }) {
   const { content } = artifact;
+  const tools = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const [headings, setHeadings] = useState<HTMLHeadingElement[]>([]);
   useEffect(() => setHeadings(Array.from(body.current?.querySelectorAll<HTMLHeadingElement>("h2, h3") ?? [])), [content]);
+
+  function focusSection(heading: HTMLHeadingElement) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    // Centering leaves room for the first result below the heading.
+    const center = () => heading.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    center();
+    const toolbar = tools.current;
+    const provenance = toolbar?.querySelector<HTMLDetailsElement>("details[open]");
+    if (toolbar && provenance && toolbar.getBoundingClientRect().bottom > heading.getBoundingClientRect().top) {
+      provenance.open = false;
+      center();
+    }
+  }
+
   return <div className="report-surface">
-    <div className="studio-report-tools">
+    <div className="studio-report-tools" ref={tools}>
       <ArtifactProvenance artifact={artifact} />
       {headings.length ? <nav className="studio-report-outline" aria-label="报告目录">
-        {headings.map((heading, index) => <button type="button" key={index} onClick={() => {
-          heading.tabIndex = -1;
-          heading.focus({ preventScroll: true });
-          // Leave room for the section content below the focused heading.
-          heading.scrollIntoView({ block: "center", inline: "nearest" });
-        }}>{heading.textContent}</button>)}
+        {headings.map((heading, index) => <button type="button" key={index} onClick={() => focusSection(heading)}>
+          {heading.textContent}
+        </button>)}
       </nav> : null}
     </div>
     {artifact.review_manifest?.diagnostics.map((diagnostic) =>
