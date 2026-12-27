@@ -74,7 +74,7 @@ class RepositoryWorkspaceTests(unittest.TestCase):
 
     def assert_snapshot_preflight(self, text, root, baseline):
         first_block = text.split("```sh\n", 1)[1].split("\n```", 1)[0]
-        lines = re.findall(r"^[ \t]*scripts/review-projects (.+)$", first_block, re.M)
+        lines = re.findall(r"^[ \t]*python3 -IB scripts/review-projects (.+)$", first_block, re.M)
         self.assertEqual(len(lines), 1)
         command = shlex.split(lines[0])
         self.assertEqual(command, ["preflight", "--snapshot", "$RUN_DIR/base", "--commit", "$base",

@@ -22,14 +22,18 @@
     python3 scripts/repository_workspace.py prepare --repo "$TARGET_REPO" --commit "$base" --output "$RUN_DIR/base"
   ) &&
   printf '%s\n' "$receipt" > "$RUN_DIR/prepare.json" &&
-  cat "$RUN_DIR/prepare.json" &&
   digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["source_sha256"])' < "$RUN_DIR/prepare.json") &&
-  scripts/review-projects preflight --snapshot "$RUN_DIR/base" \
-    --commit "$base" --source-sha256 "$digest" --copy-label backend-mount
+  checked=$(
+    python3 -IB scripts/review-projects preflight --snapshot "$RUN_DIR/base" \
+      --commit "$base" --source-sha256 "$digest" --copy-label backend-mount
+  ) &&
+  printf '%s\n' "$receipt" "$checked"
 )
 ```
 
-核对两份 JSON 的 `commit` 和 `source_sha256` 一致。导出或预检失败时先停下。遇到 `File exists` 时保留原件，用新的 `RUN_DIR` 重做。若 Engine 在另一台机器，传输 `base` 时保留目录和文件权限。另从可信通道取得导出端的 `prepare.json`，在接收端[预检待挂载的快照](#预检待挂载的快照)。
+退出码为 0 时，核对两份 JSON 的 `commit` 和 `source_sha256` 一致。失败时即使留下了 `base` 或 `prepare.json` 也要停下，保留原件，用新的 `RUN_DIR` 重做。若 Engine 在另一台机器，传输 `base` 时保留目录和文件权限。另从可信通道取得导出端的 `prepare.json`，在接收端[预检待挂载的快照](#预检待挂载的快照)。
+
+本地栈由 Backend 把工作副本交给 Worker。另用容器只读挂载 `base/source` 做离线测试时，还要检查容器用户能否进入目录。Linux 下用 `umask 077` 导出的目录权限是 `0700`，预检通过也可能对其他 UID 不可读。可用导出者的非 root UID 运行测试，保留快照原权限。
 
 **检查部署配置。** 需要启动时，再按[本地配置说明](../guides/local-stack.md#先检查配置)准备 Compose 和 `deploy/local/.env`。此时可以先用空密钥文件。沿用上一步的 `RUN_DIR`，无需再次导出。
 
