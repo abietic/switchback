@@ -119,6 +119,7 @@ export function WorkerDetailPage({
   // A confirmed close is final even if the next detail snapshot is still stale.
   const [closedSession, setClosedSession] = useState<string>();
   const sessionStatus = closedSession === worker.worker_session_id ? "closed" : worker.status;
+  const runtimeHealth = sessionStatus !== worker.status ? "Awaiting refresh" : runtimeHealthLabel(worker);
   const scope = `${worker.worker_session_id}:${viewEpoch ?? "initial"}`;
   const [focusedRound, setFocusedRound] = useState<{
     scope: string;
@@ -127,9 +128,6 @@ export function WorkerDetailPage({
   }>();
   const focus = focusedRound?.scope === scope ? focusedRound : undefined;
   const round = focus?.round;
-  // Older snapshots used "Not started" both after cleanup and when the runtime lookup failed.
-  const runtimeHealth = worker.runtime_generation > 0 && worker.runtime_health === "Not started"
-    ? "Status unavailable" : worker.runtime_health;
   const focusedRunId = round?.worker_run_id;
   const [viewedArtifact, setViewedArtifact] = useState<{ scope: string; artifact?: ArtifactSummary }>();
   const viewed = viewedArtifact?.scope === scope ? viewedArtifact.artifact : undefined;
@@ -539,6 +537,12 @@ function ReviewActions({
       >Retry Task decision</button>
     </div> : null}
   </div>;
+}
+
+function runtimeHealthLabel(worker: WorkerDetailData): string {
+  // Older snapshots used "Not started" both after cleanup and when the runtime lookup failed.
+  if (worker.runtime_generation > 0 && worker.runtime_health === "Not started") return "Status unavailable";
+  return worker.runtime_health;
 }
 
 function ExecutionStatus({ worker }: { worker: WorkerDetailData }) {
