@@ -46,8 +46,12 @@ class Profile:
         repo, entry = Path(self.repo), Path(self.verifier)
         require(repo.is_dir() and repo.resolve() == repo, "wrong repository")
         require(entry.is_file() and entry.resolve() == entry and not entry.is_relative_to(repo)
-                and not entry.is_relative_to(directory)
-                and sha(entry.read_bytes()) == self.verifier_sha256, "unexpected verifier")
+                and not entry.is_relative_to(directory), "unexpected verifier")
+        try:
+            verifier_digest = sha(entry.read_bytes())
+        except OSError:
+            raise ValueError("review verifier is unreadable") from None
+        require(verifier_digest == self.verifier_sha256, "unexpected verifier")
         require(not directory.is_relative_to(repo), "catalog inside source repository")
         require(type(self.max_checks) is int and 1 <= self.max_checks <= 100, "invalid check budget")
         require(isinstance(self.required, list) and self.required and
@@ -63,9 +67,18 @@ class Profile:
         manifest = base / "manifest.json"
         source = base / "source"
         require(base.resolve() == base and source.resolve() == source and source.is_dir()
-                and not manifest.is_symlink() and json.loads(manifest.read_bytes()) == {
-                    "schema": "switchback.repository-snapshot.v1", "commit": self.commit,
-                    "source_sha256": self.digest} and tree(source) == self.digest, "snapshot mismatch")
+                and not manifest.is_symlink(), "snapshot mismatch")
+        try:
+            recorded = json.loads(manifest.read_bytes())
+        except (OSError, ValueError, TypeError):
+            raise ValueError("snapshot mismatch: registered snapshot manifest is unreadable") from None
+        require(recorded == {"schema": "switchback.repository-snapshot.v1",
+                             "commit": self.commit, "source_sha256": self.digest},
+                "snapshot mismatch")
+        try:
+            tree(source, expected=self.digest, copy_label="registered snapshot", exact_modes=True)
+        except ValueError as error:
+            raise ValueError(f"snapshot mismatch: {error}") from None
 
     def summary(self, directory):
         return dict(project=self.project, commit=self.commit, source_sha256=self.digest,
@@ -81,7 +94,11 @@ class Profile:
 def load(directory):
     path = directory / "profile.json"
     require(not path.is_symlink(), "unsafe profile")
-    profile = Profile(**json.loads(path.read_bytes()))
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise ValueError("project configuration is unreadable") from None
+    profile = Profile(**json.loads(data))
     profile.validate(directory)
     return profile
 
@@ -127,9 +144,40 @@ def check(directory, profile, mode):
     return result
 
 
+def preflight(args):
+    """Read-only verification of the bundle that will actually be mounted."""
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", args.copy_label),
+            "invalid copy label")
+    require(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.commit),
+            "invalid commit")
+    require(re.fullmatch(r"[0-9a-f]{64}", args.source_sha256),
+            "invalid source digest")
+    try:
+        bundle = args.snapshot.resolve(strict=True)
+    except OSError:
+        raise ValueError("snapshot copy is unavailable") from None
+    require(not args.snapshot.is_symlink() and bundle.is_dir(), "snapshot must be a real directory")
+    manifest, source = bundle / "manifest.json", bundle / "source"
+    require(not manifest.is_symlink() and manifest.is_file(), "snapshot manifest is invalid")
+    require(not source.is_symlink() and source.is_dir(), "snapshot source is invalid")
+    expected = {"schema": "switchback.repository-snapshot.v1", "commit": args.commit,
+                "source_sha256": args.source_sha256}
+    try:
+        recorded = json.loads(manifest.read_bytes())
+    except (OSError, ValueError, TypeError):
+        raise ValueError(f"{args.copy_label}: manifest is unreadable") from None
+    require(recorded == expected, f"{args.copy_label}: manifest differs from trusted identity")
+    try:
+        tree(source, expected=args.source_sha256, copy_label=args.copy_label, exact_modes=True)
+    except OSError:
+        raise ValueError(f"{args.copy_label}: source copy is unreadable") from None
+    return dict(schema="switchback.repository-preflight.v1", scope="supplied snapshot copy",
+                copy=args.copy_label, commit=args.commit, source_sha256=args.source_sha256)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--catalog", type=Path, required=True)
+    parser.add_argument("--catalog", type=Path)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")
     for action in ["register", "verify", "check", "run"]:
@@ -150,7 +198,16 @@ def main():
             cmd.add_argument("--transport", type=Path, required=True)
             cmd.add_argument("--one-rework", action="store_true")
             cmd.add_argument("--deadline", type=int, default=4500)
+    cmd = commands.add_parser("preflight")
+    cmd.add_argument("--snapshot", type=Path, required=True)
+    cmd.add_argument("--commit", required=True)
+    cmd.add_argument("--source-sha256", required=True)
+    cmd.add_argument("--copy-label", default="mount-copy")
     args = parser.parse_args()
+    if args.command == "preflight":
+        print(json.dumps(preflight(args)))
+        return 0
+    require(args.catalog is not None, "--catalog is required")
     if args.command == "list":
         require(not args.catalog.is_symlink() and args.catalog.is_dir(), "invalid catalog")
         for f in sorted(args.catalog.glob("*/profile.json")):

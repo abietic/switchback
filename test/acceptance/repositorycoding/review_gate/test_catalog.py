@@ -3,6 +3,8 @@ import base64
 import json
 import os
 from pathlib import Path
+import pwd
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -67,6 +69,35 @@ class CatalogTests(unittest.TestCase):
         return self.cli("register", name, "--repo", repo or self.repo, "--commit", commit or self.commit,
                         "--verifier", self.checker, "--required", required, code=code)
 
+    def non_privileged_verify_runner(self):
+        """Prepare once, then run verify without changing any fixture input."""
+        command = [CLI, "--catalog", self.cat, "verify", "alpha"]
+        if os.geteuid() == 0:
+            account = pwd.getpwnam("nobody")
+            for path in [self.root, self.cat, self.project, self.project / "base",
+                         self.project / "base/source", self.repo]:
+                path.chmod(0o755)
+            for path in [self.project / "profile.json", self.project / "base/manifest.json",
+                         self.checker, self.repo / "sample"]:
+                path.chmod(0o644)
+            for path in self.root.rglob("*"):
+                if not path.is_symlink():
+                    os.chown(path, account.pw_uid, account.pw_gid)
+            os.chown(self.root, account.pw_uid, account.pw_gid)
+            package = Path(__file__).resolve().parent.parent
+            launcher = (
+                "import os,subprocess,sys;"
+                f"sys.path.insert(0,{str(package)!r});"
+                "from review_gate.catalog import main;"
+                f"os.setgroups([]);os.setgid({account.pw_gid});os.setuid({account.pw_uid});"
+                "\ntry:\n raise SystemExit(main())"
+                "\nexcept (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as e:"
+                "\n print('Project check stopped:',e,file=sys.stderr);raise SystemExit(2)"
+            )
+            command = [sys.executable, "-IB", "-c", launcher, "--catalog", str(self.cat),
+                       "verify", "alpha"]
+        return lambda: subprocess.run(command, cwd=self.root, capture_output=True)
+
     def test_two_projects_have_distinct_pins_and_checks(self):
         beta, head = self.make_repo("beta", "fail")
         (self.repo / "sample").write_text("uncommitted")
@@ -91,6 +122,148 @@ class CatalogTests(unittest.TestCase):
         self.checker.write_text(VERIFIER)
         (self.project / "base/source/sample").write_text("tampered")
         self.assertIn("snapshot mismatch", self.cli("verify", "alpha", code=2))
+
+    def test_non_privileged_verify_redacts_unreadable_snapshot_path_and_recovers(self):
+        self.register()
+        note = self.project / "base/source/note.txt"
+        note.write_text("synthetic only\n")
+        note.chmod(0o644)
+        manifest = self.project / "base/manifest.json"
+        record = json.loads(manifest.read_bytes())
+        record["source_sha256"] = tree(self.project / "base/source", exact_modes=True)
+        manifest.write_text(json.dumps(record))
+        profile = self.project / "profile.json"
+        saved = json.loads(profile.read_bytes())
+        saved["digest"] = record["source_sha256"]
+        profile.write_text(json.dumps(saved))
+
+        verify = self.non_privileged_verify_runner()
+        baseline = verify()
+        self.assertEqual(baseline.returncode, 0, baseline.stderr.decode())
+        content = note.read_bytes()
+        note.chmod(0o000)
+        rejected = verify()
+        self.assertEqual(rejected.returncode, 2)
+        error = rejected.stderr.decode()
+        self.assertIn('registered snapshot: cannot read file "note.txt"', error)
+        self.assertNotIn(str(self.root), error)
+        self.assertNotIn("PermissionError", error)
+        self.assertNotIn("Traceback", error)
+        self.assertEqual(note.stat().st_mode & 0o777, 0o000)
+        note.chmod(0o644)
+        self.assertEqual(note.read_bytes(), content)
+        recovered = verify()
+        self.assertEqual(recovered.returncode, 0, recovered.stderr.decode())
+        self.assertEqual(recovered.stdout, baseline.stdout)
+
+    def test_non_privileged_verify_redacts_unreadable_profile_and_verifier(self):
+        self.register()
+        verify = self.non_privileged_verify_runner()
+        baseline = verify()
+        self.assertEqual(baseline.returncode, 0, baseline.stderr.decode())
+        self.assertEqual(baseline.stderr, b"")
+        self.assertIn(b'"bundle"', baseline.stdout)
+
+        for path, message in ((self.project / "profile.json",
+                               "project configuration is unreadable"),
+                              (self.checker, "review verifier is unreadable")):
+            content = path.read_bytes()
+            path.chmod(0o000)
+            rejected = verify()
+            self.assertEqual(rejected.returncode, 2)
+            self.assertEqual(rejected.stdout, b"")
+            error = rejected.stderr.decode()
+            self.assertIn(message, error)
+            self.assertNotIn(str(self.root), error)
+            self.assertNotIn("PermissionError", error)
+            self.assertNotIn("Traceback", error)
+            self.assertNotIn("[Errno", error)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o000)
+            path.chmod(0o644)
+            self.assertEqual(path.read_bytes(), content)
+            recovered = verify()
+            self.assertEqual(recovered.returncode, 0, recovered.stderr.decode())
+            self.assertEqual(recovered.stderr, b"")
+            self.assertEqual(recovered.stdout, baseline.stdout)
+
+    def test_preflight_checks_the_copy_with_trusted_identity_and_exact_modes(self):
+        item = json.loads(self.register())
+        original = Path(item["bundle"])
+        bundle = self.root / "received"
+        source = bundle / "source"
+        source.mkdir(parents=True)
+        regular, script = source / "plain\nfile", source / "run.sh"
+        regular.write_text("same\n")
+        script.write_text("#!/bin/sh\nexit 0\n")
+        regular.chmod(0o644)
+        script.chmod(0o755)
+        digest = tree(source, exact_modes=True)
+        (bundle / "manifest.json").write_text(json.dumps({
+            "schema": "switchback.repository-snapshot.v1", "commit": self.commit,
+            "source_sha256": digest}))
+
+        def preflight(target=bundle, commit=self.commit, expected=digest, code=0):
+            result = subprocess.run(
+                [CLI, "preflight", "--snapshot", target, "--commit", commit,
+                 "--source-sha256", expected, "--copy-label", "received-copy"],
+                cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, code, result.stderr + result.stdout)
+            return result.stdout if code == 0 else result.stderr + result.stdout
+
+        receipt = json.loads(preflight())
+        self.assertEqual(receipt["scope"], "supplied snapshot copy")
+        self.assertEqual(receipt["copy"], "received-copy")
+
+        def state():
+            return ((bundle / "manifest.json").read_bytes(), regular.read_bytes(),
+                    regular.stat().st_mode & 0o777, script.read_bytes(),
+                    script.stat().st_mode & 0o777)
+
+        for path, changed, displayed in ((regular, 0o600, "600"), (script, 0o700, "700"),
+                                         (script, 0o644, "644")):
+            original_mode = path.stat().st_mode & 0o777
+            path.chmod(changed)
+            before = state()
+            failure = preflight(code=2)
+            self.assertIn(f"has mode {displayed}", failure)
+            self.assertIn(json.dumps(path.name), failure)
+            self.assertIn("preserving original permissions", failure)
+            self.assertEqual(state(), before)
+            path.chmod(original_mode)
+            self.assertEqual(json.loads(preflight())["source_sha256"], digest)
+
+        original_bytes = regular.read_bytes()
+        regular.write_text("changed")
+        before = state()
+        failure = preflight(code=2)
+        self.assertIn("source digest mismatch", failure)
+        self.assertNotIn(str(bundle), failure)
+        self.assertEqual(state(), before)
+        regular.write_bytes(original_bytes)
+
+        replaced = json.loads((bundle / "manifest.json").read_bytes())
+        replaced["source_sha256"] = "0" * 64
+        (bundle / "manifest.json").write_text(json.dumps(replaced))
+        self.assertIn("manifest differs from trusted identity", preflight(code=2))
+        replaced["source_sha256"] = digest
+        (bundle / "manifest.json").write_text(json.dumps(replaced))
+        self.assertIn("manifest differs from trusted identity",
+                      preflight(commit="f" * len(self.commit), code=2))
+        replaced["schema"] = "switchback.repository-snapshot.v2"
+        (bundle / "manifest.json").write_text(json.dumps(replaced))
+        self.assertIn("manifest differs from trusted identity", preflight(code=2))
+        replaced["schema"] = "switchback.repository-snapshot.v1"
+        (bundle / "manifest.json").write_text(json.dumps(replaced))
+
+        link = source / "link"
+        link.symlink_to(regular.name)
+        self.assertIn("symlink in source", preflight(code=2))
+        link.unlink()
+
+        # The registered original remains valid while the independently supplied copy fails.
+        shutil.copy2(regular, source / "extra")
+        self.assertIn("source digest mismatch", preflight(code=2))
+        self.assertEqual(json.loads(self.cli("verify", "alpha"))["bundle"], str(original))
 
     def test_configuration_fails_closed_and_does_not_leave_a_registration(self):
         self.register("../escape", code=2)

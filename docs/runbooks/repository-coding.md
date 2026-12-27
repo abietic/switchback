@@ -129,6 +129,22 @@ make local-repository-up &&
 
 `verify` 校验本地登记与快照，`check` 在临时副本上调用评测端。基线用例有意失败时，核对退出码为 1 及具体失败项。配置或环境错误为 2。用新标识登记新提交或新检查策略，不能覆盖旧回执。不要让候选修改评测程序或传输程序。入口摘要只覆盖指定文件，其依赖、工具链、私有目录和数据也要由维护者控制。
 
+`verify "$PROJECT"` 的检查范围只是登记端的 `profile.json`、登记快照和评测入口；成功输出保持为该登记项的 JSON 摘要。它不能证明另一台机器上将要挂载的副本完好。传输后、启动 Backend 前，在接收端用登记端通过可信通道给出的完整 commit 和 `source_sha256` 检查实际待挂载目录：
+
+```sh
+scripts/review-projects preflight --snapshot "$RECEIVED_BUNDLE" \
+  --commit "$TRUSTED_COMMIT" --source-sha256 "$TRUSTED_SOURCE_SHA256" \
+  --copy-label backend-mount
+```
+
+命令只读 `manifest.json` 和 `source/`，不需要原仓库、登记目录或评测程序，也不启动服务或评测。副本自己的清单必须与两个可信参数逐字段一致，不能自行授权副本。成功返回 `switchback.repository-preflight.v1` JSON，`scope` 为 `supplied snapshot copy`；失败返回非零。权限传输损坏会给出 JSON 转义的相对路径、实际权限和保留权限重新传输的建议，例如：
+
+```text
+Project check stopped: backend-mount: file "scripts/run.sh" has mode 700; retransmit while preserving original permissions
+```
+
+内容、路径或多项变化无法由树摘要唯一归因时只报告 `source digest mismatch`。预检不会打印源码或宿主绝对路径，不会改权限、清单或摘要。修复传输方式并重新复制后原命令应通过；不要在接收端用 `chmod` 或重写清单制造通过。
+
 ### 绑定部署并发起评审
 
 按登记结果的 `bundle` 给独立栈配置只读输入，核对创建选项里的完整版本。向 Worker 说明 `sb-check build`、`sb-check test`、`sb-check status`。自查默认限 12 次，按登记上限分配，需返工时预留次数。自查限制为 2,048 个普通文件、合计 16,000,000 字节。选择源代码子集时须事先核对完整性和测试范围。
