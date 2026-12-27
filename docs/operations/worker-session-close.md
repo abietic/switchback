@@ -43,9 +43,11 @@ switchback-backend close-worker-session \
 
 ## 确认回收
 
-先读回同一 Session 的 `closed` 和已用槽位。点「对话与过程」，确认不能编辑或发送。只看发送按钮变灰不够，空输入框本来就会禁用发送。
+收到关闭回执后，先留在原页。页头的 `Accepted` 是交付状态。点「对话与过程」，确认未发送的草稿只能复制，编辑和发送入口都已消失。空输入框本来就会禁用发送，仅凭按钮变灰无法确认只读。
 
-「运行诊断」显示 `Awaiting refresh` 时，详情仍是关闭前的快照。收到成功回执后也可能[暂时看到 `Draining`](../status/README.md#空-diff-和关闭会话)。复制需要保留的草稿，再刷新同一会话核对最新 revision。`No active runtime` 表示当前没有关联的活动 Runtime，Generation 仍保留。旧快照可能显示 `Status unavailable`。核实容器是否删除要看清理回执。
+在「运行诊断」观察同一代 Runtime。看到 `Awaiting refresh` 时，页面已有关闭回执，但详情还是旧版本。也可能暂时显示 `Draining`。[一次原页实测](../status/README.md#空-diff-和关闭会话)中，自动请求仍返回旧版本，随后 SSE 送达清理后的版本，页面更新为 `No active runtime`。这表示没有关联的活动 Runtime，Generation 仍保留。旧快照可能显示 `Status unavailable`。
+
+另查同一 Session 的 `closed`、已用槽位和清理回执。若页面仍未更新，先记录原页状态和观察时长，复制需要保留的草稿，再刷新核对最新 revision。分开记录原页和刷新结果。
 
 事务会记录关闭回执、释放一个连续性槽位、取消 Session 过期定时器并投影关闭状态。有 Runtime 时，同一事务还会封存控制通道并登记清理作业。命令随后在所属引擎清理并核查容器和密钥卷。清理完成后记录最终 Session revision。输出中的 `closed_revision` 指关闭事务提交的 revision。引擎中断后可用原参数重跑，继续已有清理作业。返回成功表示该命令已确认资源释放。使用这一版本的 Worker Backend 消费其清理作业。
 
