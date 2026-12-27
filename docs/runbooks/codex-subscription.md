@@ -52,9 +52,9 @@ python3 -B test/acceptance/repositorycoding/native_environment.py --worker-image
 
 观测器是维护方审核的宿主侧只读程序。CLI 每阶段先以 `--scope connection` 调用它，只允许读取显式 context、Colima VM 和 Engine 身份及专用 Engine 准入证据。精确身份通过后，CLI 才以 `--scope evidence` 再调用一次，读取完整资源身份、实时状态与发布证据；建单前第二次调用还读取迁移 ledger 和三项服务 readiness。两次调用都会追加 `--phase`、`--target`、`--release`，观测器向 stdout 写对应 scope 的 `switchback.subscription-workbench-observation.v1` JSON。连接 scope 不得预查容器、容量或业务库；观测器不得切换 context、预留容量、启停或清理容器、迁移数据库、建单或读取账号凭据。
 
-`--observer` 必须放在主 CLI 参数末尾，其后的内容原样作为参数数组执行，不经过 shell。可以只给可执行文件，也可以像下面这样附带 `--read-only`：
+`--observer` 必须放在主 CLI 参数末尾，其后的内容原样作为参数数组执行，不经过 shell。可以只给可执行文件，也可以像下面这样附带 `--read-only`。请在同一个 Bash 会话中运行两段命令，第二段会复用第一段定义的 `OBSERVER` 数组。
 
-```sh
+```bash
 OBSERVER=(/opt/switchback-ops/bin/observe-subscription-workbench --read-only)
 ./scripts/subscription-workbench-preflight before-start \
   --target "$TARGET.json" --release-root "$RELEASE_ROOT" --release "$RELEASE.json" \
@@ -63,7 +63,7 @@ OBSERVER=(/opt/switchback-ops/bin/observe-subscription-workbench --read-only)
 
 工作台正式启动并稳定后，用同一目标、发布信息和观测器重新采样。只有本阶段所有必要项都是 `PASS` 才返回 0；`BLOCKED` 和证据不足的 `UNKNOWN` 都返回 2。
 
-```sh
+```bash
 ./scripts/subscription-workbench-preflight before-create \
   --target "$TARGET.json" --release-root "$RELEASE_ROOT" --release "$RELEASE.json" \
   --observer "${OBSERVER[@]}"
