@@ -375,27 +375,43 @@ test("closes an eligible Session even when its detail retains the completed Task
   expect(data.session_revision).not.toBe(data.task_revision);
   let eligibilityRead = false;
   const requests: unknown[] = [];
-  await page.route(`**/api/v1/worker-sessions/${session}/close`, (route) => {
+  let release!: () => void;
+  const response = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`**/api/v1/worker-sessions/${session}/close`, async (route) => {
     if (route.request().method() === "GET") {
       eligibilityRead = true;
       return route.fulfill({ json: { worker_session_id: session, session_revision: data.session_revision, can_close: true } });
     }
     expect(route.request().method()).toBe("POST");
     requests.push(route.request().postDataJSON());
+    await response;
     return route.fulfill({ json: { worker_session_id: session, closed_revision: data.session_revision + 1 } });
   });
   await page.goto(`/workers/${session}`);
   await expect(page.getByLabel("Execution status")).toContainText("TaskAccepted");
   const composer = page.getByRole("textbox", { name: "Continue with this worker" });
   await composer.fill("Keep this draft for copying");
-  await page.getByText("运行诊断", { exact: true }).click();
+  const diagnostics = page.getByText("运行诊断", { exact: true });
+  await diagnostics.click();
   const close = page.getByRole("button", { name: "关闭会话" });
   await expect(close).toBeVisible();
   expect(eligibilityRead).toBe(true);
   await close.click();
   expect(requests).toHaveLength(0);
   await page.getByRole("button", { name: "确认关闭" }).click();
+  try {
+    await expect(page.getByText("正在关闭会话…")).toBeVisible();
+    await diagnostics.click();
+    await expect(page.locator('section[aria-label="Diagnostics"]')).toHaveCount(0);
+    await diagnostics.click();
+    await expect(page.getByText("正在关闭会话…")).toBeVisible();
+    await expect(page.getByRole("button", { name: "重试关闭" })).toHaveCount(0);
+  } finally {
+    release();
+  }
   await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试关闭" })).toHaveCount(0);
+  await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
   // The detail endpoint still returns the pre-close snapshot after refresh.
   await expect(page.getByText(`Awaiting refresh · Generation ${data.runtime_generation}`, { exact: true })).toBeVisible();
   await expect(page.getByText("会话已关闭，仅可查看对话。")).toBeVisible();
@@ -404,7 +420,6 @@ test("closes an eligible Session even when its detail retains the completed Task
   const draft = page.getByRole("textbox", { name: "会话草稿（只读）" });
   await expect(draft).toHaveValue("Keep this draft for copying");
   await expect(draft).not.toBeEditable();
-  const diagnostics = page.getByText("运行诊断", { exact: true });
   await diagnostics.click();
   await diagnostics.click();
   await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();

@@ -119,7 +119,10 @@ export function WorkerDetailPage({
   // A confirmed close is final even if the next detail snapshot is still stale.
   const [closedSession, setClosedSession] = useState<string>();
   const sessionStatus = closedSession === worker.worker_session_id ? "closed" : worker.status;
-  const runtimeHealth = sessionStatus !== worker.status ? "Awaiting refresh" : runtimeHealthLabel(worker);
+  const statusLabel = worker.task_status_label ?? humanStatus(canonicalTaskStatus(worker.task_status) ?? sessionStatus);
+  const awaitingRefresh = sessionStatus !== worker.status;
+  const sessionTone = awaitingRefresh ? "danger" : worker.status_tone;
+  const runtimeHealth = awaitingRefresh ? "Awaiting refresh" : runtimeHealthLabel(worker);
   const scope = `${worker.worker_session_id}:${viewEpoch ?? "initial"}`;
   const [focusedRound, setFocusedRound] = useState<{
     scope: string;
@@ -233,7 +236,7 @@ export function WorkerDetailPage({
         <header className="studio-task-header">
           <StudioTaskTitle key={scope + worker.bound_task_id} worker={worker} />
           <div className="studio-header-actions">
-            <StatusBadge label={worker.task_status_label ?? (worker.task_status ? humanStatus(canonicalTaskStatus(worker.task_status) ?? worker.task_status) : humanStatus(worker.status))} tone={worker.task_status === "completed" ? "success" : worker.status_tone} />
+            <StatusBadge label={statusLabel} tone={worker.task_status === "completed" ? "success" : sessionTone} />
             <details className="studio-diagnostics" onToggle={(event) => setDiagnosticsOpen(event.currentTarget.open)}>
               <summary><Activity size={15} /> 运行诊断</summary>
               <div className="studio-diagnostics-drawer">
@@ -244,9 +247,10 @@ export function WorkerDetailPage({
                   <div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div>
                   <div><dt>Runtime</dt><dd>{runtimeHealth} · Generation {worker.runtime_generation}</dd></div>
                 </dl>
-                {diagnosticsOpen && <SessionCloseControl key={worker.worker_session_id} session={worker.worker_session_id}
+                {/* Keep the original close request and its receipt together across drawer toggles. */}
+                <SessionCloseControl key={worker.worker_session_id} session={worker.worker_session_id}
                   revision={worker.session_revision} status={sessionStatus} onClosed={setClosedSession}
-                  enabled={mutationsEnabled && (!historical || worker.status === "lost")} refresh={onStale} />}
+                  enabled={diagnosticsOpen && mutationsEnabled && (!historical || sessionStatus === "lost")} refresh={onStale} />
                 {diagnosticsOpen ? <WorkerDiagnostics sessionId={worker.worker_session_id}
                   runId={round?.worker_run_id ?? worker.active_worker_run_id}
                   turnId={round?.agent_turn_id ?? (worker.active_worker_run_id ? worker.active_agent_turn_id : undefined)} /> : null}
@@ -261,7 +265,7 @@ export function WorkerDetailPage({
             {conversationCollapsed && !reading ? <button className="secondary-button studio-show-conversation" type="button" onClick={() => setConversationCollapsed(false)}><MessageSquare size={15} /> 对话</button> : null}
           </div>
         </header>
-        <RuntimeRecoveryStatus worker={worker} />
+        <RuntimeRecoveryStatus worker={worker} sessionStatus={sessionStatus} />
         <div className="studio-stage-scroll">
           <ArtifactWorkbench
             key={`${scope}:${focusedRunId ?? "all"}`}
@@ -568,14 +572,14 @@ function canCancelLostTask(worker: WorkerDetailData, actions: ActionRef[]) {
       action.target_id === worker.bound_task_id && action.expected_revision === worker.task_revision);
 }
 
-function RuntimeRecoveryStatus({ worker }: { worker: WorkerDetailData }) {
-  if (worker.status === "lost" && worker.task_status === "cancelled") {
+function RuntimeRecoveryStatus({ worker, sessionStatus }: { worker: WorkerDetailData; sessionStatus: string }) {
+  if (sessionStatus === "lost" && worker.task_status === "cancelled") {
     return <section role="status" className="recovery-status">
       <strong>任务已取消</strong>
       <p>运行环境清理完成后，可在「运行诊断」中关闭会话，释放槽位。</p>
     </section>;
   }
-  if (worker.status === "lost" && worker.task_status === "waiting_user" && worker.run_status === "failed") {
+  if (sessionStatus === "lost" && worker.task_status === "waiting_user" && worker.run_status === "failed") {
     return <section role="alert" aria-label="Worker 运行中断" className="recovery-status runtime_recovery_failed">
       <strong>Worker 运行中断，任务等待处理</strong>
       <p>本次执行已停止，不会自动重试。请先核对工具输出和已有改动，取消任务不会撤销已执行的操作。</p>

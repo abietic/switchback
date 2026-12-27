@@ -10,14 +10,14 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 看到的证据 | 还要核对什么 |
 | --- | --- |
 | 实跑提交在新克隆里找不到 | 先查浅克隆，再找[公开 PR 的候选提交](../../../docs/status/README.md#复核公开候选)。分别核对实跑版、PR 最后提交和合并版。源码相同、补丁字节相同、重新实跑要分开写 |
-| 快照准备成功 | 用原清单的完整提交核对表单的[「完整版本」](../../../docs/runbooks/repository-coding.md#启动和停止快照栈)和该次请求。配置能解析、进程挂载正确、Task 确实使用它，各查一份证据 |
+| 快照准备成功 | 跨机传输后，用导出端的提交和摘要[预检接收副本](../../../docs/runbooks/repository-coding.md#预检待挂载的快照)。配置检查通过后，分别核对实际挂载源、表单[「完整版本」](../../../docs/runbooks/repository-coding.md#启动和停止快照栈)、请求与 Task 记录 |
 | 请求返回 `202`，列表没更新 | 用原请求的 `view_ref` 查同一 Task。由受理到执行还要看会话分配和 Run，结果未知时勿另建 |
 | Task 停在 `running` | 没有就绪记录时查[Worker 启动](../../../docs/guides/troubleshooting.md#检查-worker-镜像)。有工具结果后停滞，按[同一代容器](../../../docs/guides/troubleshooting.md#执行中断)对齐退出时间与页面采样。重启前后分列。模型观测条数不能代替账单 |
 | 报告很长或只有进度 | 报告与补丁[分别选版](../../../docs/guides/delivery.md#核对这一版)，核对各自摘要。按 Goal 检查正文，按[生成规则](../../../docs/agent-navigation.md#这条测试命令通过了吗)对照同一 Turn 的答复查遗漏或重复。只有文字片段、没有报告产物时记未交付 |
-| 页面能看到结束标记 | 用[同版下载原文](../../../docs/guides/delivery.md#用短日志核对每个用例)检查首尾，只排除系统后缀。保留进度、围栏和多余行。[严格末行、必填内容、额外断言](../../../docs/status/README.md#七项齐全末行合格吗)分开判定。测试输出不能证明补丁是否留存 |
+| 页面能看到结束标记 | 用[同版下载原文](../../../docs/guides/delivery.md#用短日志核对每个用例)检查首尾，只排除系统后缀。工具前的进度可能紧接答复，勿只看工具后的文字。[进度、严格末行、必填内容、额外断言](../../../docs/status/README.md#七项齐全末行合格吗)分开判定。测试输出不能证明补丁是否留存 |
 | 工具显示 `completed` | 在同一 Run 和 Turn 用[调用标识](../../../docs/guides/delivery.md#查某一版交付的测试结果)配对，从[原始结果](../../../docs/agent-navigation.md#这条测试命令通过了吗)核对命令和整数 `exit_code`。分别查 Worker、正文和附录。正文的退出码可在标题下一行，缺失时不能拿附录或日志里的 `OK` 补 |
 | 需要[逐项结果](../../../docs/guides/delivery.md#用短日志核对每个用例) | 按调用核对完整用例名、顺序、结果、总数和跳过项。[模型输入、ACP 回执、页面片段](../../../docs/status/README.md#日志在哪一步变短)分开看。缺项记未知，别从正文或独立复测倒填 |
-| 验收后仍有 Task 和 Run ID | 按 Session revision 查[关闭资格](../../../docs/operations/worker-session-close.md#验收后为什么还有-task-和-run-id)。区分关闭回执和[清理后的版本](../../../docs/operations/worker-session-close.md#确认回收)，读回会话、槽位和对话只读状态。用[完整容器 ID](../../../docs/guides/troubleshooting.md#执行中断)对齐退出时间，分开记录命令和容器退出码 |
+| 验收后仍有 Task 和 Run ID | 按 Session revision 查[关闭资格](../../../docs/operations/worker-session-close.md#验收后为什么还有-task-和-run-id)。对照关闭回执和[清理后的版本](../../../docs/operations/worker-session-close.md#确认回收)，读回会话、槽位和 Runtime。刷新后确认对话不能编辑或发送。用[完整容器 ID](../../../docs/guides/troubleshooting.md#执行中断)对齐时间，分开记录命令和容器退出码 |
 | 文件、快照或补丁存在 | 按 Task 和交付 revision [分别核对报告与补丁](../../../docs/guides/delivery.md#核对这一版)的 Run、Turn、Artifact 和摘要。空补丁摘要相同，不能证明同版。区分报告里的 diff、旧文件、[正式下载与重放](../../../docs/runbooks/repository-coding.md#重放交付的补丁)、独立测试。验收后读回原 Task 的 `completed` |
 | Worker 回到 `waiting_user` | 先查原因。`runtime_lost` 按[默认部署](../../../docs/architecture/m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)分别核对当前 Run 的失败、容器清理、原单处置和会话关闭。其他恢复提示对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |
 | Trace 有记录 | 按 Run、Turn 与观测 ID 分开核对本地写入、投影、远端读回及页面。可见文本等长也要[比对顺序](../../../docs/status/README.md#报告与模型观测一致吗)。合成事件、假上游与真实模型调用分别报告 |

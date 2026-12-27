@@ -109,6 +109,44 @@ describe("WorkerDetail", () => {
     expect(screen.getByText(`${label} · Generation ${generation}`)).toBeInTheDocument();
   });
 
+  it.each(["lost", "interactive", "idle"])("honors a close receipt over a stale %s snapshot", async (status) => {
+    const detail = worker({
+      status, runtime_generation: 1, artifacts: [],
+      ...(status === "lost" ? { task_status: "cancelled" } : {
+        task_status: undefined, task_revision: undefined, bound_task_id: undefined,
+      }),
+    });
+    const identity = { worker_session_id: detail.worker_session_id };
+    const receipt = deferred<Response>();
+    const refresh = vi.fn().mockRejectedValue(new Error("detail unavailable"));
+    const close = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (!String(url).endsWith("/close")) return new Response(null, { status: 404 });
+      if (init?.method === "POST") return receipt.promise;
+      return Response.json({ ...identity, session_revision: detail.session_revision, can_close: true });
+    });
+    try {
+      renderWorker({ worker: detail, onStale: refresh });
+      if (status === "lost") expect(screen.getByText(/运行环境清理完成后/)).toBeVisible();
+      const diagnostics = screen.getByText("运行诊断");
+      fireEvent.click(diagnostics);
+      fireEvent.click(await screen.findByRole("button", { name: "关闭会话" }));
+      fireEvent.click(screen.getByRole("button", { name: "确认关闭" }));
+      fireEvent.click(diagnostics);
+      await waitFor(() => expect(screen.queryByLabelText("Diagnostics")).toBeNull());
+      receipt.resolve(Response.json({ ...identity, closed_revision: detail.session_revision + 1 }));
+      await screen.findByText("会话已关闭，仅可查看对话。");
+      fireEvent.click(diagnostics);
+      expect(await screen.findByText("会话已关闭")).toBeVisible();
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(screen.getByText("Awaiting refresh · Generation 1")).toBeVisible();
+      expect(screen.queryByText(/运行环境清理完成后/)).toBeNull();
+      if (status === "lost") expect(screen.getByLabelText("Cancelled")).toBeVisible();
+      else expect(screen.getByLabelText("Closed")).toHaveClass("status-danger");
+    } finally {
+      close.mockRestore();
+    }
+  });
+
   it("renders the persisted runtime network profile without destination claims", () => {
     renderWorker({ worker: worker({
       network_profile: {
