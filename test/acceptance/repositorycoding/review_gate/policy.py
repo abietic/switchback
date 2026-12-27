@@ -18,18 +18,53 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def tree(root):
+def tree(root, *, expected=None, copy_label="source copy", exact_modes=False):
     root = Path(root)
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*"), key=lambda p: os.fsencode(p.relative_to(root))):
-        require(not path.is_symlink(), "symlink in source")
-        if path.is_dir():
-            continue
-        require(path.is_file() and path.stat().st_nlink == 1, "non-regular file")
+    records = []
+    try:
+        paths = sorted(root.rglob("*"), key=lambda p: os.fsencode(p.relative_to(root)))
+    except OSError:
+        raise ValueError(f"{copy_label}: cannot traverse source tree") from None
+    for path in paths:
         name = os.fsencode(path.relative_to(root))
-        mode = b"755" if path.stat().st_mode & 0o111 else b"644"
-        digest.update(name + b"\0" + mode + b"\0" + sha(path.read_bytes()).encode() + b"\n")
-    return digest.hexdigest()
+        relative = json.dumps(os.fsdecode(name), ensure_ascii=True)
+        try:
+            require(not path.is_symlink(), "symlink in source")
+            if path.is_dir():
+                continue
+            info = path.stat()
+            require(path.is_file() and info.st_nlink == 1, "non-regular file")
+        except OSError:
+            raise ValueError(f"{copy_label}: cannot inspect file {relative}") from None
+        permissions = info.st_mode & 0o777
+        mode = (f"{permissions:o}" if exact_modes else
+                ("755" if permissions & 0o111 else "644")).encode()
+        try:
+            content = sha(path.read_bytes()).encode()
+        except OSError:
+            raise ValueError(f"{copy_label}: cannot read file {relative}") from None
+        records.append((name, mode, content))
+        digest.update(name + b"\0" + mode + b"\0" + content + b"\n")
+    actual = digest.hexdigest()
+    if expected is not None and actual != expected:
+        # A trusted tree digest has no per-file manifest. Diagnose a single mode-only
+        # transfer change only when substituting a Git mode proves the exact digest.
+        for index, (name, mode, content) in enumerate(records):
+            for wanted in (b"644", b"755"):
+                if wanted == mode:
+                    continue
+                trial = hashlib.sha256()
+                for current, record in enumerate(records):
+                    n, m, c = record
+                    trial.update(n + b"\0" + (wanted if current == index else m) +
+                                 b"\0" + c + b"\n")
+                if trial.hexdigest() == expected:
+                    relative = json.dumps(os.fsdecode(name), ensure_ascii=True)
+                    raise ValueError(f"{copy_label}: file {relative} has mode {mode.decode()}; "
+                                     "retransmit while preserving original permissions")
+        raise ValueError(f"{copy_label}: source digest mismatch")
+    return actual
 
 
 @dataclass(frozen=True)
