@@ -8,6 +8,10 @@
 
 在工作台打开 Worker 详情，展开「运行诊断」，选择「关闭会话」并确认。页面按当前 Session 和 revision 查询所有者的关闭资格。单用户部署使用配置中的身份，订阅部署使用 HTTPS 认证用户。两种模式共用关闭服务。网络中断或清理暂未完成时，「重试关闭」沿用原请求。同一浏览器标签页刷新后也可重试。成功后可从原链接继续阅读冻结报告和各自的 Argus 回执。
 
+### 能查关闭资格，提交却返回 403
+
+先读回同一会话的状态和 revision。若浏览器能关闭、经代理或自动化转发才失败，核对到达 Backend 的 `Origin`、`Host` 和 `Sec-Fetch-Site`。缺少 `Sec-Fetch-Site` 时，[关闭接口](../../internal/gateway/http/session_close.go)会用 `Origin` 校验来源。例如浏览器从 `http://127.0.0.1:4173` 打开工作台，[反向代理](../../images/web/nginx.conf)转发的 `Host` 也要保留 `:4173`。不要通过删除来源头或关闭校验来重试。
+
 ### 验收后为什么还有 Task 和 Run ID
 
 [Worker 详情](../../internal/eventingprojection/adapter/postgres/materializer.go)会保留最近一次 Run，也可能从中回填 Task，供回看交付。即使 `bound_task_id` 和 `active_worker_run_id` 都有值，会话也可能已经空闲。

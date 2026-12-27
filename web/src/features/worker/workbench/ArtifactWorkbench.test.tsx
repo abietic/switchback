@@ -422,15 +422,27 @@ index 1111111..2222222 100644
     expect(screen.getByText("server-owned.ts")).toBeInTheDocument();
   });
 
-  it("renders a verified zero-byte patch without an empty tree", async () => {
-    const patch = { ...artifact, type: "patch" as const, label: "Patch review", size_bytes: 0 };
+  it.each([
+    { outcome: "empty", content: "", message: "No code changes." },
+    // The server accepts the file headers, but the browser needs a hunk to render.
+    { outcome: "online", content: "--- a/f\n+++ b/f\n", message: "Patch cannot be rendered" },
+  ] as const)("keeps provenance for a verified $outcome patch without a file tree", async ({ outcome, content, message }) => {
+    const patch = { ...artifact, type: "patch" as const, label: "Patch review", size_bytes: content.length };
+    const url = "/api/v1/artifacts/artifact-1/content";
     mockArtifact({
-      ...patch, availability: "empty", content: "",
-      download_url: "/api/v1/artifacts/artifact-1/content",
-      review_manifest: manifest("empty", false, true, "text/x-diff"),
+      ...patch, availability: outcome, content, download_url: url,
+      review_manifest: { ...manifest(outcome, outcome === "online", true, "text/x-diff"), content_size_bytes: patch.size_bytes },
     });
     renderWorkbench({ artifacts: [patch], onRequestedArtifactHandled: vi.fn() });
-    expect(await screen.findByText("No code changes.")).toBeInTheDocument();
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    const provenance = screen.getByText("产物溯源");
+    fireEvent.click(provenance);
+    const details = within(provenance.closest("details")!);
+    for (const value of [patch.worker_run_id, patch.agent_turn_id, patch.checksum]) {
+      expect(details.getByText(value)).toBeVisible();
+    }
+    expect(screen.getByRole("link", { name: "Download artifact" })).toHaveAttribute("href", url);
     expect(screen.queryByLabelText("Changed files")).not.toBeInTheDocument();
   });
 
@@ -508,6 +520,7 @@ index 1111111..2222222 100644
       });
       renderWorkbench({ artifacts: [patch], onRequestedArtifactHandled: vi.fn() });
       expect(await screen.findByText(title)).toBeInTheDocument();
+      expect(screen.getByText("产物溯源")).toBeInTheDocument();
       expect(screen.queryByLabelText("Changed files")).not.toBeInTheDocument();
       if (download) {
         expect(screen.getByRole("link", { name: "Download artifact" })).toBeInTheDocument();

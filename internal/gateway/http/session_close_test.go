@@ -28,7 +28,7 @@ func TestSessionCloseRoute(t *testing.T) {
 	mux := http.NewServeMux()
 	opts.register(mux, actor)
 	submit := func(method, body, media, origin string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, "http://localhost/api/v1/worker-sessions/session/close", strings.NewReader(body))
+		r := httptest.NewRequest(method, "http://localhost:4173/api/v1/worker-sessions/session/close", strings.NewReader(body))
 		r.Header.Set("Content-Type", media)
 		if origin != "" {
 			r.Header.Set("Origin", origin)
@@ -45,6 +45,8 @@ func TestSessionCloseRoute(t *testing.T) {
 		status              int
 	}{
 		{postBody, "text/plain", "", 415}, {postBody, "application/json", "https://another.invalid", 403},
+		{postBody, "application/json", "http://localhost:4174", 403},
+		{postBody, "application/json", "http://localhost", 403},
 		{`{"actor":"other","expected_session_revision":8,"idempotency_key":"once"}`, "application/json", "", 400},
 		{`{"expected_session_revision":8}`, "application/json", "", 400},
 	} {
@@ -55,7 +57,7 @@ func TestSessionCloseRoute(t *testing.T) {
 	if len(received) != 0 {
 		t.Fatal("invalid request reached close service")
 	}
-	reply := submit("POST", postBody, "application/json", "http://localhost")
+	reply := submit("POST", postBody, "application/json", "http://localhost:4173")
 	want := workerapp.CloseSessionCommand{TenantID: "tenant", ActorID: "owner", WorkspaceID: "workspace", SessionID: "session", ExpectedRevision: 8, IdempotencyKey: "once"}
 	if reply.Code != 200 || len(received) != 1 || received[0] != want || !strings.Contains(reply.Body.String(), `"closed_revision":9`) {
 		t.Fatalf("reply=%v command=%v", reply, received)
