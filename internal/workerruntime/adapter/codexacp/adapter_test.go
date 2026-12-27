@@ -31,7 +31,33 @@ func TestFacadeRejectsNilTraceWithCompatibleMessage(t *testing.T) {
 }
 func TestFacadeFixedCommandUsesTrustedPolicy(t *testing.T) {
 	cmd := fixedCommand()
-	expectedEnv := []string{"APP_SERVER_LOGS=/run/switchback-runtime/app-server-logs", `CODEX_CONFIG={"model":"switchback-codex","approval_policy":"never","sandbox_mode":"danger-full-access","web_search":"disabled"}`, "CODEX_HOME=/var/lib/switchback/agent-state/codex", "CODEX_PATH=/opt/switchback/node_modules/.bin/codex", "CODEX_SQLITE_HOME=/run/switchback-runtime/codex-sqlite", "HOME=/var/lib/switchback/agent-state", "INITIAL_AGENT_MODE=agent-full-access", "NO_BROWSER=1", "PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin"}
+	var config map[string]string
+	if len(cmd.Env) < 2 || !strings.HasPrefix(cmd.Env[1], "CODEX_CONFIG=") ||
+		json.Unmarshal([]byte(strings.TrimPrefix(cmd.Env[1], "CODEX_CONFIG=")), &config) != nil {
+		t.Fatal("missing or invalid CODEX_CONFIG")
+	}
+	wantConfig := map[string]string{
+		"model":           "switchback-codex",
+		"approval_policy": "never",
+		"sandbox_mode":    "danger-full-access",
+		"web_search":      "disabled",
+		"developer_instructions": "Switchback shows tool calls separately. In a single Markdown report it includes all visible assistant text. " +
+			"If the user requests only the final report or no progress updates, skip tool preambles and progress messages and write the report once after the tools finish.",
+	}
+	if !reflect.DeepEqual(config, wantConfig) {
+		t.Fatalf("unexpected fixed Codex policy: %v", config)
+	}
+	expectedEnv := []string{
+		"APP_SERVER_LOGS=/run/switchback-runtime/app-server-logs",
+		cmd.Env[1],
+		"CODEX_HOME=/var/lib/switchback/agent-state/codex",
+		"CODEX_PATH=/opt/switchback/node_modules/.bin/codex",
+		"CODEX_SQLITE_HOME=/run/switchback-runtime/codex-sqlite",
+		"HOME=/var/lib/switchback/agent-state",
+		"INITIAL_AGENT_MODE=agent-full-access",
+		"NO_BROWSER=1",
+		"PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin",
+	}
 	expectedArgs := []string{"/usr/local/bin/node", "--require", "/opt/switchback/codex-acp-lifecycle.cjs", "/opt/switchback/node_modules/.bin/codex-acp"}
 	if cmd.Path != expectedArgs[0] || !reflect.DeepEqual(cmd.Args, expectedArgs) || !reflect.DeepEqual(cmd.Env, expectedEnv) {
 		t.Fatalf("fixed command: %+v", cmd)

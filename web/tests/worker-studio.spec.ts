@@ -141,10 +141,12 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   await expect(appendix).toBeInViewport({ ratio: 1 });
   expect(await entry.evaluate(el => el.scrollWidth <= el.clientWidth && !el.closest("pre"))).toBe(true);
   const provenance = page.getByText("产物溯源", { exact: true });
+  // Keep the full outline row on screen, including the disclosure on its right.
+  await expect(provenance).toBeInViewport({ ratio: 1 });
   await provenance.click();
   const artifact = page.locator(".workbench-provenance");
-  await expect(artifact.getByText("run-studio-old", { exact: true })).toBeVisible();
-  await expect(artifact.getByText("turn-studio-old", { exact: true })).toBeVisible();
+  await expect(artifact.getByText("run-studio-old", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(artifact.getByText("turn-studio-old", { exact: true })).toBeInViewport({ ratio: 1 });
   await provenance.click();
   if (narrow) await page.getByRole("button", { name: "对话与过程", exact: true }).click();
   const timeline = page.getByLabel("Worker timeline");
@@ -172,6 +174,27 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   expect(await preview.evaluate(el => el.scrollTop)).toBe(0);
   await expect(timeline.getByText("当前样本已更新")).toHaveCount(0);
 }
+
+test("keeps the appendix clear of expanded provenance on short screens", async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await installStudio(page);
+  const workbench = page.getByLabel("Artifact workbench");
+  await workbench.getByText("产物溯源", { exact: true }).click();
+  await expect(workbench.locator(".workbench-provenance")).toBeVisible();
+  const outline = workbench.getByRole("navigation", { name: "报告目录" });
+  await outline.getByRole("button", { name: "Verification Appendix" }).click();
+  const heading = workbench.getByRole("heading", { name: "Verification Appendix" });
+  const entry = workbench.getByRole("listitem").filter({ hasText: "3e23e8160039594a" });
+  await expect(heading).toBeFocused();
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  await expect(entry).toBeInViewport({ ratio: 1 });
+  // Intersection alone does not detect an overlapping sticky toolbar.
+  const bar = (await outline.boundingBox())!;
+  expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+  const accept = page.getByRole("button", { name: "Accept", exact: true });
+  await accept.scrollIntoViewIfNeeded();
+  await expect(accept).toBeInViewport({ ratio: 1 });
+});
 
 test("keeps the deliverable dominant at 1440 and locks historical decisions", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });

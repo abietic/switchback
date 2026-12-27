@@ -1,35 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { ProjectionDelta, WorkerDetailData } from "../src/api/contracts";
 import { demoArtifacts } from "../src/demo/data";
-import { mockFrontier, productionWorkerSnapshot } from "./frontierMock";
-
-async function keepEventStreamLive(page: Page) {
-  await page.addInitScript(() => {
-    class StableEventSource extends EventTarget {
-      static readonly CONNECTING = 0;
-      static readonly OPEN = 1;
-      static readonly CLOSED = 2;
-
-      readonly url: string;
-      readonly withCredentials = false;
-      readyState = StableEventSource.OPEN;
-      onopen: ((event: Event) => void) | null = null;
-      onerror: ((event: Event) => void) | null = null;
-      onmessage: ((event: MessageEvent) => void) | null = null;
-
-      constructor(url: string | URL) {
-        super();
-        this.url = String(url);
-        setTimeout(() => this.onopen?.(new Event("open")), 0);
-      }
-
-      close() {
-        this.readyState = StableEventSource.CLOSED;
-      }
-    }
-
-    window.EventSource = StableEventSource as unknown as typeof EventSource;
-  });
-}
+import { installFrontierEventHarness, mockFrontier, productionWorkerSnapshot } from "./frontierMock";
 
 test("reviews a Worker patch from the Task index", async ({ page }) => {
   await mockFrontier(page);
@@ -49,7 +21,7 @@ test("reviews a Worker patch from the Task index", async ({ page }) => {
 
 async function openRecoveryFromTask(page: Page, phase: "exhausted" | "recovered") {
   await mockFrontier(page);
-  await keepEventStreamLive(page);
+  await installFrontierEventHarness(page);
   const session = "session-local-01";
   const snapshot = productionWorkerSnapshot(session);
   const recovered = phase === "recovered";
@@ -253,7 +225,7 @@ test("blocks checksum-failed Artifact content actions in the real focused route"
 
 test("continues a delivered Task with the exact execution tuple", async ({ page }) => {
   await mockFrontier(page);
-  await keepEventStreamLive(page);
+  await installFrontierEventHarness(page);
   const requests: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/tasks/task-switchback-counter/continue", async (route) => {
     requests.push(route.request().postDataJSON());
@@ -284,7 +256,7 @@ test("continues a delivered Task with the exact execution tuple", async ({ page 
 
 test("accepts a delivered Task with exact projected revision authority", async ({ page }) => {
   await mockFrontier(page);
-  await keepEventStreamLive(page);
+  await installFrontierEventHarness(page);
   const requests: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/tasks/task-switchback-counter/accept", async (route) => {
     requests.push(route.request().postDataJSON());
@@ -309,7 +281,7 @@ test("accepts a delivered Task with exact projected revision authority", async (
 
 test("requests Task rework with exact revision and explicit feedback", async ({ page }) => {
   await mockFrontier(page);
-  await keepEventStreamLive(page);
+  await installFrontierEventHarness(page);
   const requests: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/tasks/task-switchback-counter/rework", async (route) => {
     requests.push(route.request().postDataJSON());
@@ -335,7 +307,7 @@ test("requests Task rework with exact revision and explicit feedback", async ({ 
 
 test("preserves a stale Task draft and requires an explicit resend", async ({ page }) => {
   await mockFrontier(page);
-  await keepEventStreamLive(page);
+  await installFrontierEventHarness(page);
   const requests: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/tasks/task-switchback-counter/continue", async (route) => {
     requests.push(route.request().postDataJSON());
@@ -367,9 +339,10 @@ test("preserves a stale Task draft and requires an explicit resend", async ({ pa
 
 test("closes an eligible Session even when its detail retains the completed Task and Run IDs", async ({ page }) => {
   await mockFrontier(page);
-  await keepEventStreamLive(page);
+  const events = await installFrontierEventHarness(page);
   const session = "session-local-03";
-  const { data } = productionWorkerSnapshot(session);
+  const snapshot = productionWorkerSnapshot(session);
+  const { data } = snapshot;
   expect(data.bound_task_id).toBeTruthy();
   expect(data.active_worker_run_id).toBeTruthy();
   expect(data.session_revision).not.toBe(data.task_revision);
@@ -396,9 +369,14 @@ test("closes an eligible Session even when its detail retains the completed Task
   const close = page.getByRole("button", { name: "关闭会话" });
   await expect(close).toBeVisible();
   expect(eligibilityRead).toBe(true);
+  await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
+  const initial = await events.inspectSources();
   await close.click();
   expect(requests).toHaveLength(0);
   await page.getByRole("button", { name: "确认关闭" }).click();
+  const detailPath = `/api/v1/views/worker_detail/${session}`;
+  const refresh = page.waitForResponse((res) =>
+    res.request().method() === "GET" && new URL(res.url()).pathname === detailPath);
   try {
     await expect(page.getByText("正在关闭会话…")).toBeVisible();
     await diagnostics.click();
@@ -413,6 +391,9 @@ test("closes an eligible Session even when its detail retains the completed Task
   await expect(page.getByRole("button", { name: "重试关闭" })).toHaveCount(0);
   await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
   // The detail endpoint still returns the pre-close snapshot after refresh.
+  const stale = await refresh;
+  expect(stale.ok()).toBe(true);
+  expect((await stale.json()).data.session_revision).toBe(data.session_revision);
   await expect(page.getByText(`Awaiting refresh · Generation ${data.runtime_generation}`, { exact: true })).toBeVisible();
   await expect(page.getByText("会话已关闭，仅可查看对话。")).toBeVisible();
   await expect(composer).toHaveCount(0);
@@ -423,13 +404,50 @@ test("closes an eligible Session even when its detail retains the completed Task
   await diagnostics.click();
   await diagnostics.click();
   await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
-  await expect(close).toHaveCount(0);
+
+  // A stale refresh must reconnect at the last trusted cursor. The old stream cannot drive the test.
+  await expect.poll(async () => (await events.inspectSources()).slice(initial.length - 1)
+    .map((source) => source.readyState)).toEqual([2, 1]);
+  const stream = new URL((await events.inspectSources()).at(-1)!.url, page.url());
+  expect(stream.pathname).toBe(detailPath + "/events");
+  expect(stream.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${snapshot.view_cursor}`);
+  for (const [index, health] of ["Draining", "No active runtime"].entries()) {
+    const delta: ProjectionDelta<WorkerDetailData> = {
+      schema_version: "frontier.projection_delta.v1",
+      delta_id: `worker-close-${index}`,
+      view_type: "worker_detail",
+      view_id: session,
+      view_epoch: snapshot.view_epoch,
+      view_cursor: snapshot.view_cursor + index + 1,
+      base_projection_version: snapshot.projection_version + index,
+      result_projection_version: snapshot.projection_version + index + 1,
+      event_type: "view.entity_upserted.v1",
+      critical: true,
+      source_refs: [{ type: "worker_session", id: session }],
+      payload: {
+        data: {
+          ...data, status: "closed", status_tone: "danger",
+          session_revision: data.session_revision + index + 1, runtime_health: health,
+        },
+        available_actions: [],
+        related_refs: snapshot.related_refs,
+      },
+    };
+    await events.emitLatest("projection_delta", delta);
+    await expect(page.getByText(`${health} · Generation ${data.runtime_generation}`, { exact: true })).toBeVisible();
+    await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
+    await expect(draft).toHaveValue("Keep this draft for copying");
+    await expect(draft).not.toBeEditable();
+    await expect(composer).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Send" })).toHaveCount(0);
+    await expect(close).toHaveCount(0);
+  }
   expect(requests).toEqual([{ expected_session_revision: data.session_revision, idempotency_key: expect.any(String) }]);
 });
 
 test("keeps a terminal Task Session interactive and retries safely", async ({ page }) => {
   await mockFrontier(page);
-  await keepEventStreamLive(page);
+  await installFrontierEventHarness(page);
   const requests: Array<Record<string, unknown>> = [];
   let attempt = 0;
   await page.route("**/api/v1/worker-sessions/session-local-03/follow-up", async (route) => {

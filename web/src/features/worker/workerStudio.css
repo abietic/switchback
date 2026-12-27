@@ -141,7 +141,18 @@
 }
 .studio-stage .artifact-comparison-grid .report-markdown { padding: 20px; font-size: 14px; }
 .studio-stage .artifact-comparison-grid .report-markdown h1 { font-size: 21px; }
-.studio-report-outline { position: sticky; top: 0; display: flex; gap: 6px; padding: 6px 12px; overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--surface); }
+.studio-report-tools:has(.studio-report-outline) {
+  position: sticky; top: 0; display: flow-root;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.studio-report-tools .workbench-provenance { max-height: 30dvh; overflow: auto; }
+@media (max-height: 560px) {
+  /* Let the header and review actions scroll with the report on short screens. */
+  .studio-stage:has(.studio-report-outline) { overflow-y: auto; overscroll-behavior: contain; }
+  .studio-stage:has(.studio-report-outline) > * { flex-shrink: 0; }
+  .studio-stage-scroll:has(.studio-report-outline) { flex-basis: auto; overflow: visible; }
+}
+.studio-report-outline { display: flex; gap: 6px; padding: 6px 12px; overflow-x: auto; }
 .studio-report-outline button { flex: none; max-width: 210px; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px; color: var(--muted-foreground); font-size: 12px; }
 .studio-report-outline button:hover { background: var(--tint); color: var(--primary); }
 .studio-provenance { padding: 8px 16px; color: var(--muted-foreground); font-size: 12px; }

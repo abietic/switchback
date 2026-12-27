@@ -4,41 +4,47 @@
 
 ## 准备只读快照
 
-在 Switchback 仓库根目录设置下面两个变量，按用途**只选一段**。两段都会新建 `$RUN_DIR/base`，已有目录不会被覆盖。执行后立即用 `echo "$?"` 查看整段退出码。
+在 Switchback 根目录设置下面两个变量。导出和预检只需 Git 和 Python 3.10+，无需密钥或 Docker。每段执行后立即用 `echo "$?"` 查看退出码，非零时先停下。
 
 | 变量 | 如何取值 |
 | --- | --- |
 | `TARGET_REPO` | 目标 Git 仓库的本地路径。以当前仓库为例，运行 `TARGET_REPO="$PWD"`，先确认其 `HEAD` 是交付基线 |
 | `RUN_DIR` | 运行 `RUN_DIR=$(mktemp -d "$HOME/.switchback-run.XXXXXX")`，用 `echo "$RUN_DIR"` 记下本轮目录。保留它供启动和重放使用 |
 
-**只导出源码**　有 Git 和 Python 3.10+ 就能运行，无需配置密钥或 Docker。退出码为 `0` 后，核对输出里的 `commit` 和 `source_sha256` 与 `$RUN_DIR/base/manifest.json` 一致。
+**导出并预检。** `prepare` 从 Git 对象导出文件，忽略未提交的改动。保留 Git 可执行位，遇到符号链接或子模块时拒绝导出。把本次导出回执保存在快照目录外，预检用回执里的摘要核对实际待挂载的源码。
 
 ```sh
 (
   : "${TARGET_REPO:?set the target repository}" "${RUN_DIR:?set the run directory}"
+  set -C
   base=$(git -C "$TARGET_REPO" rev-parse --verify 'HEAD^{commit}') &&
-  python3 scripts/repository_workspace.py prepare --repo "$TARGET_REPO" --commit "$base" --output "$RUN_DIR/base"
+  receipt=$(
+    python3 scripts/repository_workspace.py prepare --repo "$TARGET_REPO" --commit "$base" --output "$RUN_DIR/base"
+  ) &&
+  printf '%s\n' "$receipt" > "$RUN_DIR/prepare.json" &&
+  digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["source_sha256"])' < "$RUN_DIR/prepare.json") &&
+  checked=$(
+    python3 -IB scripts/review-projects preflight --snapshot "$RUN_DIR/base" \
+      --commit "$base" --source-sha256 "$digest" --copy-label backend-mount
+  ) &&
+  printf '%s\n' "$receipt" "$checked"
 )
 ```
 
-**导出并检查部署配置**　另需按[本地配置说明](../guides/local-stack.md#先检查配置)准备 Compose 和 `deploy/local/.env`。此时可以先用空密钥文件。
+退出码为 0 时，核对两份 JSON 的 `commit` 和 `source_sha256` 一致。失败时即使留下了 `base` 或 `prepare.json` 也要停下，保留原件，用新的 `RUN_DIR` 重做。若 Engine 在另一台机器，传输 `base` 时保留目录和文件权限。另从可信通道取得导出端的 `prepare.json`，在接收端[预检待挂载的快照](#预检待挂载的快照)。
+
+本地栈由 Backend 把工作副本交给 Worker。另用容器只读挂载 `base/source` 做离线测试时，还要检查容器用户能否进入目录。Linux 下用 `umask 077` 导出的目录权限是 `0700`，预检通过也可能对其他 UID 不可读。可用导出者的非 root UID 运行测试，保留快照原权限。
+
+**检查部署配置。** 需要启动时，再按[本地配置说明](../guides/local-stack.md#先检查配置)准备 Compose 和 `deploy/local/.env`。此时可以先用空密钥文件。沿用上一步的 `RUN_DIR`，无需再次导出。
 
 ```sh
-(
-  : "${TARGET_REPO:?set the target repository}" "${RUN_DIR:?set the run directory}"
-  base=$(git -C "$TARGET_REPO" rev-parse --verify 'HEAD^{commit}') &&
-  python3 scripts/repository_workspace.py prepare --repo "$TARGET_REPO" --commit "$base" --output "$RUN_DIR/base" &&
-  SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base" \
-    docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml -f deploy/local/compose.repository.yaml config --quiet
-)
+SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base" \
+  docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml -f deploy/local/compose.repository.yaml config --quiet
 ```
 
-`prepare` 从 Git 对象导出文件，忽略工作区未提交的改动。保留 Git 可执行位，遇到符号链接或子模块时拒绝导出。若 Engine 在另一台机器，传输 `base` 时保留目录和文件权限。在接收机上用导出端的提交号和摘要[预检待挂载的快照](#预检待挂载的快照)，再指定实际挂载源。
+若只有 Compose 检查失败，修正配置后单独重试这一步。启动前确认 `$RUN_DIR/base/manifest.json` 的提交和摘要仍与导出回执一致。配置通过不能证明实际挂载的是本次提交。
 
-Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。核验 Switchback 自身时可直接用[多行 Goal 和短日志示例](../guides/delivery.md#用短日志核对每个用例)。要求最终答复写明实际改动、验证结果和未完成项，补丁由平台冻结，无需在报告里手写 diff。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。
-
-- 导出失败会跳过 Compose。遇到 `File exists` 时保留原件，换新的 `RUN_DIR`。
-- 导出成功但 Compose 失败时，沿用原 `RUN_DIR`。核对 `$RUN_DIR/base/manifest.json` 的 `commit` 和 `source_sha256` 与本次回执一致，再修正配置，单独重试最后两行（路径赋值和 `docker compose`）。配置通过无法证明挂载的是本次提交。
+**写 Goal。** 核验 Switchback 自身时可直接用[多行 Goal 和短日志示例](../guides/delivery.md#用短日志核对每个用例)。编码任务要指定文件、测试命令和预期结果，要求答复写明实际改动、验证结果和未完成项。补丁由平台冻结，无需在报告里手写 diff。Worker 收到的源码没有 `.git`，不要要求提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch`。
 
 ## 启动和停止快照栈
 

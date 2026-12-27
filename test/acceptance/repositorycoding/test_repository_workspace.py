@@ -72,6 +72,32 @@ class RepositoryWorkspaceTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((output / "source/tracked.txt").read_text(), "after\n")
 
+    def assert_snapshot_preflight(self, text, root, baseline):
+        first_block = text.split("```sh\n", 1)[1].split("\n```", 1)[0]
+        lines = re.findall(r"^[ \t]*python3 -IB scripts/review-projects (.+)$", first_block, re.M)
+        self.assertEqual(len(lines), 1)
+        command = shlex.split(lines[0])
+        self.assertEqual(command, ["preflight", "--snapshot", "$RUN_DIR/base", "--commit", "$base",
+                                   "--source-sha256", "$digest", "--copy-label", "backend-mount"])
+
+        def check(digest):
+            values = {"$RUN_DIR/base": str(root / "base"), "$base": self.commit, "$digest": digest}
+            return subprocess.run([sys.executable, "-IB", str(ROOT / "scripts/review-projects"),
+                                   *(values.get(word, word) for word in command)],
+                                  cwd=root, text=True, capture_output=True)
+
+        verified = check(baseline["source_sha256"])
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        receipt = json.loads(verified.stdout)
+        self.assertEqual(receipt["schema"], "switchback.repository-preflight.v1")
+        self.assertEqual(receipt["copy"], "backend-mount")
+        self.assertEqual(receipt["commit"], baseline["commit"])
+        self.assertEqual(receipt["source_sha256"], baseline["source_sha256"])
+        rejected = check("0" * 64)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(rejected.stdout, "")
+        self.assertIn("manifest differs from trusted identity", rejected.stderr)
+
     def test_published_examples_use_the_correct_tree_and_artifact_digests(self):
         # Use the documented flags but never evaluate shell text or accept paths from Markdown.
         for guide in ("guides/first-run.md", "runbooks/repository-coding.md"):
@@ -80,13 +106,9 @@ class RepositoryWorkspaceTests(unittest.TestCase):
                 commands = [shlex.split(line) for line in re.findall(
                     r"^[ \t]*python3 (?:-B )?scripts/repository_workspace\.py (.+)$", text, re.M)]
                 if guide.startswith("runbooks/"):
-                    # Both paths export the same snapshot. Only a successful export may reach Compose.
-                    self.assertEqual([cmd[0] for cmd in commands], ["prepare", "prepare", "replay"])
-                    self.assertEqual(commands[1], [*commands[0], "&&"])
                     # Retrying just the config command must not turn an unset RUN_DIR into /base.
                     self.assertRegex(text, r'(?m)^[ \t]*SWITCHBACK_REPOSITORY_BUNDLE="\$\{RUN_DIR:\?[^}\n]*\}/base"'
                                            r'[ \t]+docker compose\b')
-                    del commands[1]
                 self.assertEqual([cmd[0] for cmd in commands], ["prepare", "replay"])
                 root = self.root / guide.split("/")[0]
                 root.mkdir()
@@ -115,6 +137,7 @@ class RepositoryWorkspaceTests(unittest.TestCase):
                 self.assertEqual(duplicate.stdout, "")
                 self.assertEqual(json.loads((root / "base/manifest.json").read_text()), baseline)
                 if guide.startswith("runbooks/"):
+                    self.assert_snapshot_preflight(text, root, baseline)
                     values["$source_digest"] = "0" * 64
                     rejected = invoke(commands[1])
                     self.assertNotEqual(rejected.returncode, 0)
