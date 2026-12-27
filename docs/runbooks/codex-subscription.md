@@ -46,6 +46,42 @@ python3 -B test/acceptance/repositorycoding/native_environment.py --worker-image
 
 在固定 tenant、actor 的独立 Linux Docker Engine 上启用 `codex-native-subscription-v1`。Backend 用服务端身份选择账号卷，Worker 内的非特权工具只接触 WorkingCopy。每个 runtime generation 都有独立的控制 socket。账号进程与 Worker 共用网络命名空间，OpenAI 请求经 Docker 网桥、Linux Engine 和宿主已有的网络出口发送。Docker Socket 仅挂给 Backend。两个真实任务均已通过这条出口读取账号状态并完成模型调用。
 
+#### 启动前与建单前预检
+
+维护者先明确选择目标和发布包，不让预检读取默认 Docker context。`TARGET.json` 固定 `target_id`、`engine_id`、`docker_context` 与 `engine_kind`（`linux` 或 `colima`）；Colima 目标还要固定 `colima_profile`。`RELEASE.json` 使用 `switchback.subscription-workbench-release.v1`，包含相同 `target_id`，并为 `backend`、`worker`、`web` 分别记录可信的完整 `sha256:` 镜像 ID 和 `revision`。CLI 从 `RELEASE_ROOT/migrations/` 的六位迁移文件名推导目标版本，不接受手填迁移通过标志。
+
+观测器是维护方审核的宿主侧只读程序。CLI 每阶段先以 `--scope connection` 调用它，只允许读取显式 context、Colima VM 和 Engine 身份及专用 Engine 准入证据。精确身份通过后，CLI 才以 `--scope evidence` 再调用一次，读取完整资源身份、实时状态与发布证据；建单前第二次调用还读取迁移 ledger 和三项服务 readiness。两次调用都会追加 `--phase`、`--target`、`--release`，观测器向 stdout 写对应 scope 的 `switchback.subscription-workbench-observation.v1` JSON。连接 scope 不得预查容器、容量或业务库；观测器不得切换 context、预留容量、启停或清理容器、迁移数据库、建单或读取账号凭据。
+
+`--observer` 必须放在主 CLI 参数末尾，其后的内容原样作为参数数组执行，不经过 shell。可以只给可执行文件，也可以像下面这样附带 `--read-only`。请在同一个 Bash 会话中运行两段命令，第二段会复用第一段定义的 `OBSERVER` 数组。
+
+```bash
+OBSERVER=(/opt/switchback-ops/bin/observe-subscription-workbench --read-only)
+./scripts/subscription-workbench-preflight before-start \
+  --target "$TARGET.json" --release-root "$RELEASE_ROOT" --release "$RELEASE.json" \
+  --observer "${OBSERVER[@]}"
+```
+
+工作台正式启动并稳定后，用同一目标、发布信息和观测器重新采样。只有本阶段所有必要项都是 `PASS` 才返回 0；`BLOCKED` 和证据不足的 `UNKNOWN` 都返回 2。
+
+```bash
+./scripts/subscription-workbench-preflight before-create \
+  --target "$TARGET.json" --release-root "$RELEASE_ROOT" --release "$RELEASE.json" \
+  --observer "${OBSERVER[@]}"
+```
+
+第一屏的每一行都有 `actual`、`expected` 和 `next`。无效目标在调用观测器前拒绝。连接身份未证实时不会发起 evidence 调用，后续项显示 `SKIPPED`；不能因为 Colima VM 是 `Running`、socket 可用或默认 context 可连就放行。`occupancy.history` 只说明历史可读；`occupancy.live` 另按完整目标归属和明确允许的实时状态检查 Worker、账号 holder、账号卷和容量预留。专用 Engine 上其他目标仍运行的服务或 holder 同样阻塞。缺状态、未知状态、缺归属以及矛盾证据均为非零。已退出、PID 为零、`restart=no` 且无残留的旧记录可以保留。建单前本目标运行中的 Backend、Web 和 PostgreSQL 是正常服务，但三项必须都在 live 观测中出现；仅声称 readiness 正常而 live 为空不能放行。
+
+例如启动命令超时但 Colima VM 已运行时会停止在连接身份，退出 2：
+
+```text
+PASS    connection.colima: actual=profile=dedicated, VM=Running; expected=selected profile running; next=none
+UNKNOWN connection.engine: actual=Engine query timed out, VM Running; expected=responsive Engine with exact identity; next=wait for Engine initialization and rerun
+SKIPPED occupancy.live: actual=connection identity is not established; expected=verified connection identity; next=fix the first blocking step and rerun
+RESULT  BLOCKED
+```
+
+等待该专用 Engine 完成初始化后重新执行原命令；不要改用默认 context。若数据库已经是发布包版本，而输出为 `BLOCKED release.launcher`，过期的是启动器声明，应更新发布包的启动器信息后重新采样，不能回退数据库。若 `release.image.worker` 和 `database.version` 分别阻塞，则分别换成发布清单中的可信 Worker 镜像、按正式流程完成迁移，再执行 `before-create`。预检不会做这些恢复动作，也不替代 Engine 专用准入、迁移/快照检查和正式 Task 准入。
+
 先按[本地配置说明](../guides/local-stack.md#先检查配置)核对已有密钥路径。即使订阅覆盖文件移除了挂载，`make local-env` 仍会写入本地文件。按[仓库快照步骤](repository-coding.md#准备只读快照)准备 `RUN_DIR/base`，另备独立数据根和当前分支构建的 Backend 与 Worker 镜像。Engine 须支持经典 overlay2 和 XFS project quota。在 **Engine 所在机器** 执行，`SWITCHBACK_WORKER_IMAGE` 使用完整的可信镜像 ID。对 YHC 选择带仓库所需 Go 版本的镜像。以下 Compose 覆盖使用支持 `!override` 的 Compose 版本。
 
 ```sh
