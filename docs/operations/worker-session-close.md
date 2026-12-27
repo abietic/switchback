@@ -56,3 +56,15 @@ switchback-backend close-worker-session \
 事务会记录关闭回执、释放一个连续性槽位、取消 Session 过期定时器并投影关闭状态。有 Runtime 时，同一事务还会封存控制通道并登记清理作业。命令随后在所属引擎清理并核查容器和密钥卷。清理完成后记录最终 Session revision。输出中的 `closed_revision` 指关闭事务提交的 revision。引擎中断后可用原参数重跑，继续已有清理作业。返回成功表示该命令已确认资源释放。使用这一版本的 Worker Backend 消费其清理作业。
 
 [清理常驻容器](../../internal/workerruntime/adapter/docker/provisioner.go)时会强制移除它。看到容器退出码 `137`，先对齐同一代容器的关闭时间、Engine 事件和清理回执。若发生在 Run 完成和主动关闭之后，单独记录容器退出码。[测试命令的退出码](../guides/delivery.md#查某一版交付的测试结果)取自对应工具调用。
+
+### 这次更新靠推送还是补取
+
+要核对 SSE，在点「验收」前打开浏览器 Network，保留同一会话的 `worker_detail/<session-id>` 详情请求及其 `/events` 流。记录每次请求的起止时间、流的起点和实际收到的事件。只看页面没刷新，无法区分下面三种情况。
+
+| 看到的顺序 | 能确认什么 |
+| --- | --- |
+| 详情仍旧，事件先带来新状态，原页随之更新 | 有推送证据。验收时用 `202` 回执的 `command_id` 配对事件，核对页头 `Accepted` 和原 Task 的 `completed` |
+| 关闭成功后，自动读取的详情已带新状态 | [工作台](../../web/src/features/worker/components/SessionCloseControl.tsx)会主动读一次详情并重连。可确认原页更新，无法据此确认被快照覆盖的事件是否送达 |
+| 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
+
+从每条流的起点逐条核对 `projection_delta`。同一 `view_epoch` 内，去重后 `view_cursor` 应逐一递增，`base_projection_version` 要接上上一版。用事件 ID 与[同一游标的回放](../../internal/frontier/sse/handler.go)对照。[这次实单](../status/README.md#实单收到哪些推送)的旧流收到 `1:13`，快照读到 `1:14`，新流从这里接上并收到 `1:15`。两条事件可能对应同一 Session revision，没看到 `Draining` 本身不能证明漏发。只有心跳、缺少后续事件时，另查服务端最新游标。

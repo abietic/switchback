@@ -254,10 +254,22 @@ test("continues a delivered Task with the exact execution tuple", async ({ page 
   });
 });
 
+function watchDetailReads(page: Page, session: string) {
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === `/api/v1/views/worker_detail/${session}`) {
+      reads.push(request.url());
+    }
+  });
+  return reads;
+}
+
 test("accepts a delivered Task with exact projected revision authority", async ({ page }) => {
   await mockFrontier(page);
   const events = await installFrontierEventHarness(page);
   const snapshot = productionWorkerSnapshot("session-local-01");
+  const reads = watchDetailReads(page, snapshot.view_id);
   const requests: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/tasks/task-switchback-counter/accept", async (route) => {
     requests.push(route.request().postDataJSON());
@@ -271,18 +283,26 @@ test("accepts a delivered Task with exact projected revision authority", async (
 
   const badge = page.locator(".studio-task-header .status-badge");
   await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
+  const initial = await events.inspectSources();
+  const readCount = reads.length;
   await page.getByRole("button", { name: "Accept" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
   await expect(badge).toHaveText("Delivered");
   const revision = snapshot.data.session_revision + 1;
-  await events.emitLatest("projection_delta", workerDelta(snapshot, {
-    task_status: "completed", task_status_label: "Accepted", task_revision: 9, session_revision: revision,
-  }, [{ action: "worker.follow_up", target_id: snapshot.view_id, expected_revision: revision }]));
+  await events.emitLatest("projection_delta", {
+    ...workerDelta(snapshot, {
+      task_status: "completed", task_status_label: "Accepted", task_revision: 9, session_revision: revision,
+    }, [{ action: "worker.follow_up", target_id: snapshot.view_id, expected_revision: revision }]),
+    command_id: "command-task-accept",
+    client_command_id: requests[0].idempotency_key,
+  });
   // Collapsed diagnostics also contain the word "Accepted".
   await expect(badge).toHaveText("Accepted");
   await expect(badge).toBeVisible();
   await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
   await expect(page.getByText("交付已验收 · 归档只读", { exact: true })).toBeVisible();
+  expect(reads).toHaveLength(readCount);
+  expect(await events.inspectSources()).toEqual(initial);
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({
     schema_version: "gateway.task_command.v1",
@@ -362,9 +382,19 @@ test.describe("mobile Worker session", () => {
   test("keeps the phone read-only when Draining arrives before the close response", async ({ page }) => {
     await verifySessionClose(page, "phone", "event-first");
   });
+  test("resumes after the close snapshot already includes Draining", async ({ page }) => {
+    await verifySessionClose(page, "phone", "snapshot-first");
+  });
+  test("waits for an authoritative snapshot when the Draining event is missing", async ({ page }) => {
+    await verifySessionClose(page, "phone", "skip-draining");
+  });
 });
 
-async function verifySessionClose(page: Page, layout: "desktop" | "phone", order: "receipt-first" | "event-first" = "receipt-first") {
+async function verifySessionClose(
+  page: Page,
+  layout: "desktop" | "phone",
+  order: "receipt-first" | "event-first" | "snapshot-first" | "skip-draining" = "receipt-first",
+) {
   const phone = layout === "phone";
   const activate = (button: Locator) => phone ? button.tap() : button.click();
   const tapPane = (name: string) => page.getByRole("button", { name, exact: true }).tap();
@@ -372,8 +402,9 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   const events = await installFrontierEventHarness(page);
   const session = "session-local-03";
   const detailPath = `/api/v1/views/worker_detail/${session}`;
+  const reads = watchDetailReads(page, session);
   let snapshot = productionWorkerSnapshot(session);
-  await page.route(`**${detailPath}`, (route) => route.fulfill({ json: snapshot }));
+  await page.route((url) => url.pathname === detailPath, (route) => route.fulfill({ json: snapshot }));
   const { data } = snapshot;
   expect(data.bound_task_id).toBeTruthy();
   expect(data.active_worker_run_id).toBeTruthy();
@@ -407,8 +438,7 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
     await expect(page.getByRole("button", { name: "Send", includeHidden: true })).toHaveCount(0);
   }
 
-  async function publish(health: "Draining" | "No active runtime") {
-    const sources = await events.inspectSources();
+  function advance(health: "Draining" | "No active runtime") {
     const delta = workerDelta(snapshot, {
       status: "closed", status_tone: "danger",
       session_revision: snapshot.data.session_revision + 1, runtime_health: health,
@@ -417,13 +447,48 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
       ...snapshot, ...delta.payload,
       view_cursor: delta.view_cursor, projection_version: delta.result_projection_version,
     };
-    await events.emitLatest("projection_delta", delta);
+    return delta;
+  }
+
+  async function publish(health: "Draining" | "No active runtime") {
+    const sources = await events.inspectSources();
+    const readCount = reads.length;
+    await events.emitLatest("projection_delta", advance(health));
     await expect(runtime(health)).toBeInViewport({ ratio: 1 });
     await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
     await expectReadOnly();
     await expect(close).toHaveCount(0);
     // A fallback GET could recover the same state while replacing the stream.
+    expect(reads).toHaveLength(readCount);
     expect(await events.inspectSources()).toEqual(sources);
+  }
+
+  async function recoverGap() {
+    // The server advanced twice but only the second delta reached the browser.
+    advance("Draining");
+    const final = advance("No active runtime");
+    let releaseRead!: () => void;
+    const held = new Promise<void>((resolve) => { releaseRead = resolve; });
+    await page.route((url) => url.pathname === detailPath, async (route) => {
+      await held;
+      await route.fallback();
+    }, { times: 1 });
+    const recovery = page.waitForRequest((req) => new URL(req.url()).pathname === detailPath);
+    try {
+      await events.emitLatest("projection_delta", final);
+      expect((await recovery).method()).toBe("GET");
+      await expect(runtime("Awaiting refresh")).toBeInViewport({ ratio: 1 });
+      await expect(runtime("No active runtime")).toHaveCount(0);
+      await expectReadOnly();
+    } finally {
+      releaseRead();
+    }
+    await expect(runtime("No active runtime")).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => (await events.inspectSources()).slice(initial.length - 1)
+      .map((source) => source.readyState)).toEqual([2, 2, 1]);
+    const resumed = new URL((await events.inspectSources()).at(-1)!.url, page.url());
+    expect(resumed.pathname).toBe(detailPath + "/events");
+    expect(resumed.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${snapshot.view_cursor}`);
   }
 
   await composer.fill("Keep this draft for copying");
@@ -435,6 +500,7 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   expect(eligibilityRead).toBe(true);
   await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
   const initial = await events.inspectSources();
+  const initialReads = reads.length;
   await activate(close);
   expect(requests).toHaveLength(0);
   await activate(page.getByRole("button", { name: "确认关闭" }));
@@ -443,6 +509,8 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   try {
     await expect(page.getByText("正在关闭会话…")).toBeVisible();
     if (order === "event-first") await publish("Draining");
+    // The close GET can include a state the original stream never delivered.
+    if (order === "snapshot-first") advance("Draining");
     if (!phone) {
       await diagnostics.click();
       await expect(page.locator('section[aria-label="Diagnostics"]')).toHaveCount(0);
@@ -458,8 +526,12 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
   const refreshed = await refresh;
   expect(refreshed.ok()).toBe(true);
-  expect((await refreshed.json()).data.session_revision).toBe(snapshot.data.session_revision);
-  await expect(runtime(order === "event-first" ? "Draining" : "Awaiting refresh")).toBeInViewport({ ratio: 1 });
+  const draining = order === "event-first" || order === "snapshot-first";
+  expect(await refreshed.json()).toMatchObject({
+    view_cursor: snapshot.view_cursor,
+    data: { session_revision: snapshot.data.session_revision, runtime_health: snapshot.data.runtime_health },
+  });
+  await expect(runtime(draining ? "Draining" : "Awaiting refresh")).toBeInViewport({ ratio: 1 });
   await expectReadOnly();
   const notice = page.getByText("会话已关闭，仅可查看对话。");
   if (!phone) {
@@ -475,10 +547,16 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   const stream = new URL((await events.inspectSources()).at(-1)!.url, page.url());
   expect(stream.pathname).toBe(detailPath + "/events");
   expect(stream.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${snapshot.view_cursor}`);
-  if (order === "receipt-first") await publish("Draining");
-  await publish("No active runtime");
+  // A successful close always triggers one detail read, even on a healthy stream.
+  expect(reads).toHaveLength(initialReads + 1);
+  if (order === "skip-draining") {
+    await recoverGap();
+  } else {
+    if (order === "receipt-first") await publish("Draining");
+    await publish("No active runtime");
+  }
   await expect(page.getByText("会话已关闭", { exact: true })).toBeVisible();
-  // Keep diagnostics open through both events before switching back to the conversation.
+  // Keep diagnostics open until cleanup is visible, then switch back to the conversation.
   if (phone) await tapPane("对话与过程");
   await expect(notice).toBeVisible();
   await expect(draft).toBeInViewport({ ratio: 1 });
@@ -486,6 +564,7 @@ async function verifySessionClose(page: Page, layout: "desktop" | "phone", order
   if (phone) await tapPane("交付产物");
   await expect(runtime("No active runtime")).toBeInViewport({ ratio: 1 });
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
+  expect(reads).toHaveLength(initialReads + (order === "skip-draining" ? 2 : 1));
   expect(requests).toEqual([{ expected_session_revision: data.session_revision, idempotency_key: expect.any(String) }]);
 }
 
