@@ -187,19 +187,29 @@ func TestWorkerDetailHandlerStreamsBestEffortTransientDisplayWithoutDurableCurso
 	}
 }
 
+func workerWindow(ids ...string) projectionapp.StoredReplayWindow {
+	window := projectionapp.StoredReplayWindow{Head: projectionapp.StoredViewHead{
+		SchemaVersion: projectionapp.ProjectionSnapshotSchemaVersion, TenantID: "tenant-local", UserID: "user-local",
+		ViewType: projectionapp.ViewWorkerDetail, ViewID: "session-1", ViewEpoch: 1, ProjectionVersion: 1,
+	}}
+	for _, id := range ids {
+		window.Head.ViewCursor++
+		window.Head.ProjectionVersion++
+		window.Deltas = append(window.Deltas, projectionapp.ProjectionDelta{
+			SchemaVersion: projectionapp.ProjectionDeltaSchemaVersion, DeltaID: id,
+			ViewType: projectionapp.ViewWorkerDetail, ViewID: "session-1", ViewEpoch: 1, ViewCursor: window.Head.ViewCursor,
+			BaseProjectionVersion: window.Head.ProjectionVersion - 1, ResultProjectionVersion: window.Head.ProjectionVersion,
+			EventType: "view.entity_upserted.v1", SourceRefs: []projectionapp.SourceRef{}, Payload: json.RawMessage(`{"status":"running"}`),
+		})
+	}
+	return window
+}
+
 func TestHandlerAdvancesPollingCursorOnlyAfterVerifiedDeltas(t *testing.T) {
 	store := &continuityStoreStub{replayCalls: make(chan int, 4)}
 	store.replay = func(query projectionapp.ReplayStoreQuery, call int) (projectionapp.StoredReplayWindow, error) {
 		if call == 1 {
-			return projectionapp.StoredReplayWindow{Head: projectionapp.StoredViewHead{
-				SchemaVersion: projectionapp.ProjectionSnapshotSchemaVersion, TenantID: "tenant-local", UserID: "user-local",
-				ViewType: projectionapp.ViewWorkerDetail, ViewID: "session-1", ViewEpoch: 1, ViewCursor: 1, ProjectionVersion: 2,
-			}, Deltas: []projectionapp.ProjectionDelta{{
-				SchemaVersion: projectionapp.ProjectionDeltaSchemaVersion, DeltaID: "delta-1",
-				ViewType: projectionapp.ViewWorkerDetail, ViewID: "session-1", ViewEpoch: 1, ViewCursor: 1,
-				BaseProjectionVersion: 1, ResultProjectionVersion: 2, EventType: "view.entity_upserted.v1",
-				SourceRefs: []projectionapp.SourceRef{}, Payload: json.RawMessage(`{"status":"running"}`),
-			}}}, nil
+			return workerWindow("delta-1"), nil
 		}
 		if query.AfterCursor != 1 {
 			return projectionapp.StoredReplayWindow{}, errors.New("cursor advanced without verified deltas")
@@ -225,6 +235,98 @@ func TestHandlerAdvancesPollingCursorOnlyAfterVerifiedDeltas(t *testing.T) {
 	<-done
 	if queries := store.allReplayQueries(); len(queries) < 2 || queries[1].AfterCursor != 1 {
 		t.Fatalf("replay queries = %#v", queries)
+	}
+}
+
+type failedStream struct {
+	*httptest.ResponseRecorder
+	failDelta string
+	failed    bool
+}
+
+func (w *failedStream) Write(p []byte) (int, error) {
+	if w.failDelta != "" && !w.failed && bytes.Contains(p, []byte(`"delta_id":"`+w.failDelta+`"`)) {
+		w.failed = true
+		return 0, errors.New("frame write failed")
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *failedStream) FlushError() error {
+	if w.failDelta == "" && w.Body.Len() != 0 {
+		w.failed = true
+		return errors.New("stream flush failed")
+	}
+	w.Flush()
+	return nil
+}
+
+func eventIDs(body string) string {
+	var ids []string
+	for _, line := range strings.Split(body, "\n") {
+		if id, ok := strings.CutPrefix(line, "id: "); ok {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, ",")
+}
+
+func TestHandlerStopsOnFailedDeltaDelivery(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		batchAt   int
+		failDelta string
+	}{
+		{"initial write", 1, "first"},
+		{"poll write", 2, "first"},
+		{"second frame", 2, "second"},
+		{"initial flush", 1, ""},
+		{"poll flush", 2, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &continuityStoreStub{}
+			store.replay = func(_ projectionapp.ReplayStoreQuery, call int) (projectionapp.StoredReplayWindow, error) {
+				if call > tt.batchAt {
+					return projectionapp.StoredReplayWindow{}, errors.New("polled after failed delivery")
+				}
+				if call < tt.batchAt {
+					return workerWindow(), nil
+				}
+				return workerWindow("first", "second"), nil
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/views/worker_detail/session-1/events?cursor=1:0", nil)
+			response := &failedStream{ResponseRecorder: httptest.NewRecorder(), failDelta: tt.failDelta}
+			handler := sseHandler(t, store)
+			handler.ServeHTTP(response, request)
+			if !response.failed {
+				t.Error("stream did not observe the injected failure")
+			}
+			// Only acknowledge the first frame if the client saw it before the second failed.
+			after, want, seen := "1:0", "1:1,1:2", ""
+			if tt.failDelta == "second" {
+				after, want, seen = "1:1", "1:2", "1:1"
+			}
+			if tt.failDelta != "" && eventIDs(response.Body.String()) != seen {
+				t.Errorf("partial or subsequent frame after write failure: %q", response.Body.String())
+			}
+			if queries := store.allReplayQueries(); len(queries) != tt.batchAt {
+				t.Errorf("want %d reads, got %d: %+v", tt.batchAt, len(queries), queries)
+			}
+
+			// A failed flush may have left both frames buffered on the server.
+			store.replay = func(q projectionapp.ReplayStoreQuery, _ int) (projectionapp.StoredReplayWindow, error) {
+				window := workerWindow("first", "second")
+				window.Deltas = window.Deltas[q.AfterCursor:]
+				return window, nil
+			}
+			retry := httptest.NewRequest(http.MethodGet, "/api/v1/views/worker_detail/session-1/events?once=1", nil)
+			retry.Header.Set("Last-Event-ID", after)
+			replayed := httptest.NewRecorder()
+			handler.ServeHTTP(replayed, retry)
+			if got := eventIDs(replayed.Body.String()); got != want {
+				t.Errorf("after %s replayed %q, want %q", after, got, want)
+			}
+		})
 	}
 }
 

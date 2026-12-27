@@ -70,8 +70,7 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 		http.Error(response, "projection unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	flusher, ok := response.(http.Flusher)
-	if !ok {
+	if _, ok := response.(http.Flusher); !ok {
 		http.Error(response, "stream unsupported", http.StatusInternalServerError)
 		return
 	}
@@ -79,24 +78,32 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 	response.Header().Set("Cache-Control", "no-cache, no-transform")
 	response.Header().Set("X-Accel-Buffering", "no")
 	response.WriteHeader(http.StatusOK)
-	if writeBatch(response, batch) || request.URL.Query().Get("once") == "1" {
-		flusher.Flush()
-		return
-	}
+	once := request.URL.Query().Get("once") == "1"
 	var transient <-chan projectionapp.TransientDisplayDelta
 	var cancelTransient func()
-	if handler.transient != nil && resumeQuery.ViewType == projectionapp.ViewWorkerDetail {
+	if !once && batch.Control == nil && handler.transient != nil && resumeQuery.ViewType == projectionapp.ViewWorkerDetail {
 		transient, cancelTransient, err = handler.transient.Subscribe(resumeQuery.ViewID)
 		if err != nil {
 			return
 		}
 		defer cancelTransient()
 	}
-	if len(batch.Deltas) > 0 {
-		last := batch.Deltas[len(batch.Deltas)-1]
-		resumeQuery.AfterEpoch, resumeQuery.AfterCursor = last.ViewEpoch, last.ViewCursor
+	stream := http.NewResponseController(response)
+	// A failed write or flush must end this stream. Resume from the client's
+	// cursor on reconnect, never from a batch the client may not have seen.
+	send := func(batch projectionapp.ResumeResult) bool {
+		if writeBatch(response, batch) != nil || stream.Flush() != nil || batch.Control != nil {
+			return false
+		}
+		if len(batch.Deltas) > 0 {
+			last := batch.Deltas[len(batch.Deltas)-1]
+			resumeQuery.AfterEpoch, resumeQuery.AfterCursor = last.ViewEpoch, last.ViewCursor
+		}
+		return true
 	}
-	flusher.Flush()
+	if !send(batch) || once {
+		return
+	}
 	poll := time.NewTicker(handler.pollInterval)
 	heartbeat := time.NewTicker(handler.heartbeat)
 	defer poll.Stop()
@@ -110,26 +117,20 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 				transient = nil
 				continue
 			}
-			if err := WriteTransient(response, delta); err != nil {
+			if WriteTransient(response, delta) != nil || stream.Flush() != nil {
 				return
 			}
-			flusher.Flush()
 		case <-heartbeat.C:
-			_, _ = fmt.Fprint(response, ": heartbeat\n\n")
-			flusher.Flush()
+			if _, err := fmt.Fprint(response, ": heartbeat\n\n"); err != nil || stream.Flush() != nil {
+				return
+			}
 		case <-poll.C:
 			batch, err := handler.views.Resume(request.Context(), resumeQuery)
 			if err != nil {
 				return
 			}
-			if writeBatch(response, batch) {
-				flusher.Flush()
+			if (batch.Control != nil || len(batch.Deltas) > 0) && !send(batch) {
 				return
-			}
-			if len(batch.Deltas) > 0 {
-				last := batch.Deltas[len(batch.Deltas)-1]
-				resumeQuery.AfterEpoch, resumeQuery.AfterCursor = last.ViewEpoch, last.ViewCursor
-				flusher.Flush()
 			}
 		}
 	}
@@ -155,26 +156,34 @@ func requestedCursor(request *http.Request) (uint64, uint64, error) {
 	return epoch, cursor, nil
 }
 
-func writeBatch(response http.ResponseWriter, batch projectionapp.ResumeResult) bool {
+func writeBatch(response io.Writer, batch projectionapp.ResumeResult) error {
 	if batch.Control != nil {
-		writeSSE(response, "", batch.Control.EventType, batch.Control)
-		return true
+		return writeSSE(response, "", batch.Control.EventType, batch.Control)
 	}
 	for _, delta := range batch.Deltas {
-		writeSSE(response, fmt.Sprintf("%d:%d", delta.ViewEpoch, delta.ViewCursor), "projection_delta", delta)
+		id := fmt.Sprintf("%d:%d", delta.ViewEpoch, delta.ViewCursor)
+		if err := writeSSE(response, id, "projection_delta", delta); err != nil {
+			return err
+		}
 	}
-	return false
+	return nil
 }
 
-func writeSSE(response http.ResponseWriter, id, event string, value any) {
+func writeSSE(response io.Writer, id, event string, value any) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {
-		return
+		return err
 	}
+	var frame []byte
 	if id != "" {
-		_, _ = fmt.Fprintf(response, "id: %s\n", id)
+		frame = fmt.Appendf(frame, "id: %s\n", id)
 	}
-	_, _ = fmt.Fprintf(response, "event: %s\ndata: %s\n\n", event, encoded)
+	frame = fmt.Appendf(frame, "event: %s\ndata: %s\n\n", event, encoded)
+	n, err := response.Write(frame)
+	if err == nil && n != len(frame) {
+		return io.ErrShortWrite
+	}
+	return err
 }
 
 // WriteTransient emits a best-effort display event without an SSE id. It can
