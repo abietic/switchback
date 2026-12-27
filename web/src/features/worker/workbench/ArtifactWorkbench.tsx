@@ -330,7 +330,8 @@ function ReportDocument({ content }: { content: string }) {
       {headings.map((heading, index) => <button type="button" key={index} onClick={() => {
         heading.tabIndex = -1;
         heading.focus({ preventScroll: true });
-        heading.scrollIntoView({ block: "nearest" });
+        // Leave room for the section content below the focused heading.
+        heading.scrollIntoView({ block: "center", inline: "nearest" });
       }}>{heading.textContent}</button>)}
     </nav> : null}
     <div ref={body}><ReportMarkdown>{content}</ReportMarkdown></div>

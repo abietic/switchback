@@ -48,6 +48,23 @@ it("withholds close when the server reports a different revision", async () => {
   expect(screen.queryByRole("button",{name:"关闭会话"})).toBeNull();
 });
 
+it("checks eligibility again without retaining an unsubmitted confirmation", async () => {
+  const read = vi.fn(async () => Response.json({
+    worker_session_id: props.session, session_revision: props.revision, can_close: true,
+  }));
+  vi.stubGlobal("fetch", read);
+  const view = render(<SessionCloseControl {...props} enabled={false} />);
+  expect(read).not.toHaveBeenCalled();
+  view.rerender(<SessionCloseControl {...props} />);
+  fireEvent.click(await screen.findByRole("button", { name: "关闭会话" }));
+  expect(screen.getByRole("button", { name: "确认关闭" })).toBeVisible();
+  view.rerender(<SessionCloseControl {...props} enabled={false} />);
+  view.rerender(<SessionCloseControl {...props} />);
+  expect(await screen.findByRole("button", { name: "关闭会话" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "确认关闭" })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it("discards a definitively stale request and refreshes eligibility", async () => {
   const refresh = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal("fetch", vi.fn(async (_url, init) => init.method === "POST"

@@ -35,6 +35,7 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
   useEffect(() => {
     setAllowed(undefined);
     setReadFailed(false);
+    if (!enabled) setConfirm(undefined);
     if (!eligibleState || !enabled || attempt) return;
     const controller = new AbortController();
     void (async () => {
@@ -86,9 +87,10 @@ export function SessionCloseControl({ session, revision, status, enabled, refres
     }
   }
 
+  if (busy) return <p role="status" className="session-close-control">正在关闭会话…</p>;
   if (attempt) return <div className="session-close-control">
-    <span role="status">{message || (busy ? "正在关闭会话…" : "关闭请求待确认。")}</span>
-    <button className="secondary-button" type="button" disabled={busy || !enabled} onClick={submit}>重试关闭</button>
+    <span role="status">{message || "关闭请求待确认。"}</span>
+    <button className="secondary-button" type="button" disabled={!enabled} onClick={submit}>重试关闭</button>
   </div>;
   if (status === "closed") return <p role="status" className="session-close-control">会话已关闭</p>;
   if (readFailed) return <button className="secondary-button" type="button" onClick={() => setRefreshCount(n => n + 1)}>重新检查关闭权限</button>;

@@ -136,6 +136,9 @@ async function checkHistoricalOutput(page: Page, narrow = false) {
   await expect(workbench.locator(".report-markdown pre")).not.toContainText("Verification Appendix");
   const entry = workbench.getByRole("listitem").filter({ hasText: "5d7963c4f471e142" });
   await expect(entry).toContainText("exit code 0");
+  // Focusing only the heading can leave the exit code below the review footer.
+  await expect(entry).toBeInViewport({ ratio: 1 });
+  await expect(appendix).toBeInViewport({ ratio: 1 });
   expect(await entry.evaluate(el => el.scrollWidth <= el.clientWidth && !el.closest("pre"))).toBe(true);
   const provenance = page.getByText("产物溯源", { exact: true });
   await provenance.click();

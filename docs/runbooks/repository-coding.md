@@ -33,7 +33,7 @@
 )
 ```
 
-`prepare` 从 Git 对象导出文件，忽略工作区未提交的改动。保留 Git 可执行位，遇到符号链接或子模块时拒绝导出。若 Engine 在另一台机器，连目录和文件模式一起传输 `base`，在 Engine 上指定实际挂载源。
+`prepare` 从 Git 对象导出文件，忽略工作区未提交的改动。保留 Git 可执行位，遇到符号链接或子模块时拒绝导出。若 Engine 在另一台机器，传输 `base` 时保留目录和文件权限。在接收机上用导出端的提交号和摘要[预检待挂载的快照](#预检待挂载的快照)，再指定实际挂载源。
 
 Worker 收到的源码没有 `.git`。写 Goal 时指定文件、测试命令和预期结果。核验 Switchback 自身时可直接用[多行 Goal 和短日志示例](../guides/delivery.md#用短日志核对每个用例)。要求最终答复写明实际改动、验证结果和未完成项，补丁由平台冻结，无需在报告里手写 diff。不要要求 Worker 提交或用 `git status` 证明修改范围，也别假定镜像有 `apply_patch` 命令。
 
@@ -129,7 +129,11 @@ make local-repository-up &&
 
 `verify` 校验本地登记与快照，`check` 在临时副本上调用评测端。基线用例有意失败时，核对退出码为 1 及具体失败项。配置或环境错误为 2。用新标识登记新提交或新检查策略，不能覆盖旧回执。不要让候选修改评测程序或传输程序。入口摘要只覆盖指定文件，其依赖、工具链、私有目录和数据也要由维护者控制。
 
-`verify "$PROJECT"` 的检查范围只是登记端的 `profile.json`、登记快照和评测入口；成功输出保持为该登记项的 JSON 摘要。它不能证明另一台机器上将要挂载的副本完好。传输后、启动 Backend 前，在接收端用登记端通过可信通道给出的完整 commit 和 `source_sha256` 检查实际待挂载目录：
+### 预检待挂载的快照
+
+`verify "$PROJECT"` 检查登记端的 `profile.json`、登记快照和评测入口，成功时输出该登记项的 JSON 摘要。传输后还要检查接收端的副本。
+
+启动 Backend 前，在接收端把 `RECEIVED_BUNDLE` 设为实际待挂载的目录。通过可信通道从导出端或登记端取得完整 `commit` 和 `source_sha256`，分别赋给 `TRUSTED_COMMIT` 和 `TRUSTED_SOURCE_SHA256`。
 
 ```sh
 scripts/review-projects preflight --snapshot "$RECEIVED_BUNDLE" \
