@@ -19,7 +19,13 @@ const (
 
 var fixedAgentEnvironment = []string{
 	"APP_SERVER_LOGS=/run/switchback-runtime/app-server-logs",
-	`CODEX_CONFIG={"model":"switchback-codex","approval_policy":"never","sandbox_mode":"danger-full-access","web_search":"disabled"}`,
+	// Codex otherwise asks for a preamble before tool calls. Plain reports
+	// retain those messages, even when the user asked for the result alone.
+	`CODEX_CONFIG={` +
+		`"model":"switchback-codex","approval_policy":"never","sandbox_mode":"danger-full-access","web_search":"disabled",` +
+		`"developer_instructions":"Switchback shows tool calls separately. In a single Markdown report it includes all visible assistant text. ` +
+		`If the user requests only the final report or no progress updates, skip tool preambles and progress messages and write the report once after the tools finish."` +
+		`}`,
 	"CODEX_HOME=/var/lib/switchback/agent-state/codex",
 	"CODEX_PATH=/opt/switchback/node_modules/.bin/codex",
 	"CODEX_SQLITE_HOME=/run/switchback-runtime/codex-sqlite",
