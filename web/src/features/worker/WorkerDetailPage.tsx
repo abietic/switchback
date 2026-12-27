@@ -116,6 +116,10 @@ export function WorkerDetailPage({
   const [conversationCollapsed, setConversationCollapsed] = useState(false);
   const [roundHost, setRoundHost] = useState<HTMLDivElement | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  // A confirmed close is final even if the next detail snapshot is still stale.
+  const [closedSession, setClosedSession] = useState<string>();
+  const sessionStatus = closedSession === worker.worker_session_id ? "closed" : worker.status;
+  const runtimeHealth = sessionStatus !== worker.status ? "Awaiting refresh" : runtimeHealthLabel(worker);
   const scope = `${worker.worker_session_id}:${viewEpoch ?? "initial"}`;
   const [focusedRound, setFocusedRound] = useState<{
     scope: string;
@@ -234,9 +238,15 @@ export function WorkerDetailPage({
               <summary><Activity size={15} /> 运行诊断</summary>
               <div className="studio-diagnostics-drawer">
                 <ExecutionStatus worker={worker} />
-                <dl className="metadata-list"><div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div><div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div><div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div><div><dt>Runtime</dt><dd>{worker.runtime_health} · Generation {worker.runtime_generation}</dd></div></dl>
+                <dl className="metadata-list">
+                  <div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div>
+                  <div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div>
+                  <div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div>
+                  <div><dt>Runtime</dt><dd>{runtimeHealth} · Generation {worker.runtime_generation}</dd></div>
+                </dl>
                 {diagnosticsOpen && <SessionCloseControl key={worker.worker_session_id} session={worker.worker_session_id}
-                  revision={worker.session_revision} status={worker.status} enabled={mutationsEnabled && (!historical || worker.status === "lost")} refresh={onStale} />}
+                  revision={worker.session_revision} status={sessionStatus} onClosed={setClosedSession}
+                  enabled={mutationsEnabled && (!historical || worker.status === "lost")} refresh={onStale} />}
                 {diagnosticsOpen ? <WorkerDiagnostics sessionId={worker.worker_session_id}
                   runId={round?.worker_run_id ?? worker.active_worker_run_id}
                   turnId={round?.agent_turn_id ?? (worker.active_worker_run_id ? worker.active_agent_turn_id : undefined)} /> : null}
@@ -325,6 +335,8 @@ export function WorkerDetailPage({
         </div>
         <div className="studio-composer" hidden={historical}>
           <WorkerCommandComposer
+            key={worker.worker_session_id}
+            sessionStatus={sessionStatus}
             interruptedRun={worker.task_status === "waiting_user" && worker.run_status === "waiting_user"}
             target={commandTarget}
             taskContinuationTarget={taskContinuationTarget}
@@ -525,6 +537,12 @@ function ReviewActions({
       >Retry Task decision</button>
     </div> : null}
   </div>;
+}
+
+function runtimeHealthLabel(worker: WorkerDetailData): string {
+  // Older snapshots used "Not started" both after cleanup and when the runtime lookup failed.
+  if (worker.runtime_generation > 0 && worker.runtime_health === "Not started") return "Status unavailable";
+  return worker.runtime_health;
 }
 
 function ExecutionStatus({ worker }: { worker: WorkerDetailData }) {

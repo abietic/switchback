@@ -97,6 +97,18 @@ describe("WorkerDetail", () => {
     expect(screen.getByText("Running focused integration tests")).toBeInTheDocument();
   });
 
+  it.each([
+    ["closed", 1, "Not started", "Status unavailable"],
+    ["expired", 2, "Not started", "Status unavailable"],
+    ["closed", 1, "No active runtime", "No active runtime"],
+    ["closed", 1, "Terminating", "Terminating"],
+    ["allocating", 0, "Not started", "Not started"],
+    ["interactive", 1, "Active", "Active"],
+  ] as const)("shows runtime history for %s at generation %i with health %s", (status, generation, health, label) => {
+    renderWorker({ worker: worker({ status, runtime_generation: generation, runtime_health: health }), transient: [] });
+    expect(screen.getByText(`${label} · Generation ${generation}`)).toBeInTheDocument();
+  });
+
   it("renders the persisted runtime network profile without destination claims", () => {
     renderWorker({ worker: worker({
       network_profile: {
@@ -293,6 +305,19 @@ describe("WorkerDetail", () => {
     expect(screen.getByRole("heading", { name: "Needs your input" })).toBeInTheDocument();
     expect(screen.getByText("Publishing this branch needs your approval.")).toBeInTheDocument();
     expect(screen.getByText("Session remains available for follow-up")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["closed", "会话已关闭，仅可查看对话。"],
+    ["expired", "会话已过期，仅可查看对话。"],
+    ["lost", "运行环境已中断，暂时无法发送消息。"],
+    ["recovering", "运行环境恢复中，暂时无法发送消息。"],
+  ])("withholds follow-up in a %s Session with historical Run and Turn IDs", (status, notice) => {
+    renderWorker({ worker: worker({ status, task_status: "completed", run_status: "completed", turn_status: "completed" }) });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Continue with this worker")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Session remains available for follow-up")).not.toBeInTheDocument();
   });
 
   it("keeps exact-Session follow-up available after the Task is terminal", async () => {

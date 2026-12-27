@@ -13,9 +13,11 @@ const historyOutput = "历史样本已核对\n" + "明细\n".repeat(120) + "[tru
 const changedFiles = Array.from({ length: 4 }, (_, index) =>
   `internal/reports/${"first_response_".repeat(12)}channel_${index + 1}.go`);
 
-async function installStudio(page: Page, type: "report" | "patch" = "report", currentReviewState?: () => string | undefined, lines?: "current" | "stale") {
+async function installStudio(page: Page, kind: "report" | "patch" | "empty-patch" = "report", currentReviewState?: () => string | undefined, lines?: "current" | "stale") {
   await mockFrontier(page);
   await installFrontierEventHarness(page);
+  const type = kind === "empty-patch" ? "patch" : kind;
+  const files = kind === "empty-patch" ? [] : changedFiles;
   const reports = [1, 2].map((version) => {
     const content = type === "report"
       ? `# ${title}\n\n## 执行摘要\n\n第 ${version} 版正文。\n\n## 证据与结论\n\n` +
@@ -23,7 +25,7 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
         (version === 1 ? "核对中。```markdown\n已完成\n```\n\nNo files changed.\n\n" : "") +
         "## Verification Appendix\n- ACP read (completed, exit code 0) · `" +
         (version === 1 ? "5d7963c4f471e142" : "3e23e8160039594a") + "`\n"
-      : changedFiles.map((path, index) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n` +
+      : files.map((path, index) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-return 0\n+return ${version}\n` +
         (lines && index === 2 ? "@@ -12 +12 @@\n-check()\n+return nil\n" : "")).join("");
     const artifact_id = `artifact-studio-${version}`;
     const summary = {
@@ -65,7 +67,11 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
   } }));
   for (const { summary, content } of reports) {
     const older = summary.artifact_id === reports[0].summary.artifact_id;
-    if (type === "patch") {
+    const outcome = content ? "online" : "empty";
+    if (kind === "empty-patch") {
+      await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/patch-review`, (route) =>
+        route.fulfill({ status: 404, json: { code: "target_unavailable" } }));
+    } else if (type === "patch") {
       await page.route(`**/api/v1/tasks/${task}/artifacts/${summary.artifact_id}/patch-review`, (route) => route.fulfill({ json: {
         schema_version: "gateway.patch_review.v1", reviewer: "argus", task_id: task, task_revision: older ? 4 : lines === "current" ? snapshot.data.task_revision : 6,
         artifact_id: summary.artifact_id, artifact_sha256: summary.checksum.slice(7), worker_run_id: summary.worker_run_id,
@@ -102,9 +108,9 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
       query_fingerprint: summary.artifact_id, generated_at: summary.generated_at,
       available_actions: [{ action: "artifact.download", target_id: summary.artifact_id, expected_revision: 1 }],
       related_refs: [], data: {
-        ...summary, content, availability: "online", download_url: `/api/v1/artifacts/${summary.artifact_id}/content`,
+        ...summary, content, availability: outcome, download_url: `/api/v1/artifacts/${summary.artifact_id}/content`,
         review_manifest: {
-          schema_version: "artifact.review_manifest.v1", outcome: "online", renderable: true, download_allowed: true,
+          schema_version: "artifact.review_manifest.v1", outcome, renderable: outcome === "online", download_allowed: true,
           media_type: type === "report" ? "text/markdown" : "text/x-diff", content_size_bytes: summary.size_bytes, diagnostics: [],
         },
       },
@@ -114,6 +120,7 @@ async function installStudio(page: Page, type: "report" | "patch" = "report", cu
   await page.getByRole("radio", { name: "浅色主题" }).check();
   await expect(page.getByRole("heading", { name: taskTitle })).toBeVisible();
   if (type === "report") await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  return reports.map(({ summary }) => summary);
 }
 
 async function expectNoHorizontalOverflow(page: Page) {
@@ -188,6 +195,34 @@ test("keeps the deliverable dominant at 1440 and locks historical decisions", as
   await expectNoHorizontalOverflow(page);
   await page.screenshot({ path: info.outputPath("studio-1440-comparison.png") });
 });
+
+for (const width of [1440, 390]) {
+  test(`keeps identical empty diffs bound to the selected delivery at ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+    const [older, latest] = await installStudio(page, "empty-patch");
+    const workbench = page.getByLabel("Artifact workbench", { exact: true });
+    const version = workbench.getByLabel("Delivery version");
+    const checksum = "sha256:" + createHash("sha256").update("").digest("hex");
+    await expect(version).toHaveValue(latest.artifact_id);
+    for (const item of [latest, older, latest]) {
+      await version.selectOption(item.artifact_id);
+      await expect(workbench.getByRole("link", { name: "Download artifact" }))
+        .toHaveAttribute("href", `/api/v1/artifacts/${item.artifact_id}/content`);
+      await expect(workbench.getByText("No code changes.", { exact: true })).toBeVisible();
+      const provenance = workbench.getByText("产物溯源", { exact: true });
+      await expect(provenance).toBeVisible();
+      await provenance.click();
+      const source = workbench.locator(".workbench-provenance");
+      for (const value of [item.worker_run_id, item.agent_turn_id, checksum]) {
+        await expect(source.getByText(value, { exact: true })).toBeVisible();
+      }
+      const localTime = await page.evaluate(ts => new Date(ts).toLocaleString(), item.generated_at);
+      await expect(source.locator("time")).toHaveText(localTime);
+      await expectNoHorizontalOverflow(page);
+      await provenance.click();
+    }
+  });
+}
 
 test("switches three views and shows the inline comparison at 390 without overflow", async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });

@@ -2,11 +2,13 @@
 
 通常在会话处于 `idle` 或 `interactive` 且没有活动工作时关闭。`lost` 会话还需确认[故障清理已完成](../guides/troubleshooting.md#执行中断)。仍绑定 Task、有执行中的 Run、排队 Task 或有效 dispatch permit 时会返回冲突。手动交付还在等待验收时，先核对[交付版本](../guides/delivery.md)，不要为释放配额而代替发起人验收。
 
-**关闭后不能重新打开该 Session。** 原链接可继续查看冻结的报告、产物和评审记录。
+**关闭后不能重新打开该 Session。** 原链接可继续查看冻结的对话、报告、补丁和已有评审记录。验收只结束 Task。[验收后追问](../../internal/workerruntime/adapter/postgres/follow_up.go)要求会话空闲、第一代 Runtime 仍为 `active`。恢复到第二代后，即使页面显示追问入口，提交也会被拒绝。
 
 ## 从工作台关闭
 
-在工作台打开 Worker 详情，展开「运行诊断」，选择「关闭会话」并确认。页面按当前 Session 和 revision 查询所有者的关闭资格。单用户部署使用配置中的身份，订阅部署使用 HTTPS 认证用户。两种模式共用关闭服务。网络中断或清理暂未完成时，「重试关闭」沿用原请求。同一浏览器标签页刷新后也可重试。成功后可从原链接继续阅读冻结报告和各自的 Argus 回执。
+在工作台打开 Worker 详情，展开「运行诊断」，选择「关闭会话」并确认。页面按当前 Session 和 revision 查询所有者的关闭资格。单用户部署使用配置中的身份，订阅部署使用 HTTPS 认证用户。两种模式共用关闭服务。
+
+收到关闭成功回执后，「对话与过程」切换为只读。当前页面里的草稿仍可复制，刷新前先保存。网络中断或清理暂未完成时，「重试关闭」沿用原请求。同一浏览器标签页刷新后也可重试。
 
 ### 能查关闭资格，提交却返回 403
 
@@ -34,6 +36,8 @@ switchback-backend close-worker-session \
 ```
 
 ## 确认回收
+
+先读回同一 Session 的 `closed` 和已用槽位。「运行诊断」显示 `Awaiting refresh` 时，关闭已确认，详情仍是关闭前的快照。`No active runtime` 表示当前没有关联的活动 Runtime，Generation 仍保留。旧快照可能显示 `Status unavailable`。核实容器是否删除要看清理回执。
 
 事务会记录关闭回执、释放一个连续性槽位、取消 Session 过期定时器并投影关闭状态。有 Runtime 时，同一事务还会封存控制通道并登记清理作业。命令随后在所属引擎清理并核查容器和密钥卷。清理完成后记录最终 Session revision。输出中的 `closed_revision` 指关闭事务提交的 revision。引擎中断后可用原参数重跑，继续已有清理作业。返回成功表示该命令已确认资源释放。使用这一版本的 Worker Backend 消费其清理作业。
 
