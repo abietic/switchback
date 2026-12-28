@@ -112,6 +112,78 @@ type HandlerOptions struct {
 	SessionClose   SessionCloseOptions
 	DeliveryReview DeliveryReviewOptions
 	CreateOptions  func() TaskCreateOptions
+	ProjectCatalog ProjectCatalog
+}
+
+// ProjectCatalog is the already-authorized, public projection of review-projects.
+// It must never expose the operator catalog path, verifier, checks or source.
+type ProjectCatalog interface {
+	List(context.Context, FixedActor) (ProjectCatalogList, error)
+	Detail(context.Context, FixedActor, string, string) (ProjectCatalogDetail, error)
+}
+
+// ProjectIterationVerifier re-reads the trusted catalog and deployment snapshot
+// immediately before a task is admitted.
+type ProjectIterationVerifier func(context.Context, FixedActor, string, string, string, string) error
+type ProjectTaskReader interface {
+	TaskDetail(context.Context, FixedActor, string, string) (ProjectTaskDetail, error)
+}
+
+type ProjectCatalogList struct {
+	Projects []ProjectCatalogSummary `json:"projects"`
+}
+type ProjectCatalogSummary struct {
+	ProjectID string `json:"project_id"`
+	Name      string `json:"name"`
+	Versions  int    `json:"versions"`
+}
+type ProjectCatalogDetail struct {
+	ProjectID  string               `json:"project_id"`
+	Name       string               `json:"name"`
+	Registered bool                 `json:"registered"`
+	Versions   []ProjectVersion     `json:"versions"`
+	Tasks      []ProjectTaskHistory `json:"tasks"`
+}
+type ProjectVersion struct {
+	VersionID          string   `json:"version_id"`
+	ShortCommit        string   `json:"short_commit"`
+	Commit             string   `json:"commit"`
+	SourceDigest       string   `json:"source_digest"`
+	RequiredChecks     []string `json:"required_checks"`
+	MaxChecks          int      `json:"max_checks"`
+	AuthorizationScope string   `json:"authorization_scope"`
+	Deployment         string   `json:"deployment"`
+	Registered         bool     `json:"registered"`
+	Current            bool     `json:"current"`
+	IterationReady     bool     `json:"iteration_ready"`
+	AvailabilityReason string   `json:"availability_reason,omitempty"`
+}
+type ProjectTaskHistory struct {
+	TaskID      string `json:"task_id"`
+	Title       string `json:"title"`
+	WorkspaceID string `json:"workspace_id"`
+	VersionID   string `json:"version_id"`
+	Status      string `json:"status"`
+	UpdatedAt   string `json:"updated_at"`
+	DetailHref  string `json:"detail_href"`
+}
+type ProjectTaskArtifact struct {
+	ArtifactID  string `json:"artifact_id"`
+	Type        string `json:"type"`
+	Checksum    string `json:"checksum"`
+	WorkerRunID string `json:"worker_run_id"`
+	ReportKey   string `json:"report_key,omitempty"`
+	Href        string `json:"href"`
+}
+type ProjectTaskDetail struct {
+	TaskID      string                `json:"task_id"`
+	Title       string                `json:"title"`
+	ProjectID   string                `json:"project_id"`
+	WorkspaceID string                `json:"workspace_id"`
+	VersionID   string                `json:"version_id"`
+	Status      string                `json:"status"`
+	UpdatedAt   string                `json:"updated_at"`
+	Artifacts   []ProjectTaskArtifact `json:"artifacts"`
 }
 
 type TaskAgentOption struct {
@@ -163,6 +235,43 @@ func newHandler(options HandlerOptions) http.Handler {
 		}
 		writeJSON(response, http.StatusOK, options.CreateOptions())
 	})
+	mux.HandleFunc("GET /api/v1/projects", func(response http.ResponseWriter, request *http.Request) {
+		if options.ProjectCatalog == nil {
+			writeCommandError(response, http.StatusServiceUnavailable, "project_catalog_unavailable", "")
+			return
+		}
+		result, err := options.ProjectCatalog.List(request.Context(), options.Actor)
+		if err != nil {
+			writeProjectCatalogError(response, err)
+			return
+		}
+		writeJSON(response, http.StatusOK, result)
+	})
+	mux.HandleFunc("GET /api/v1/projects/{project_id}/versions/{version_id}", func(response http.ResponseWriter, request *http.Request) {
+		if options.ProjectCatalog == nil {
+			writeCommandError(response, http.StatusServiceUnavailable, "project_catalog_unavailable", "")
+			return
+		}
+		result, err := options.ProjectCatalog.Detail(request.Context(), options.Actor, request.PathValue("project_id"), request.PathValue("version_id"))
+		if err != nil {
+			writeProjectCatalogError(response, err)
+			return
+		}
+		writeJSON(response, http.StatusOK, result)
+	})
+	mux.HandleFunc("GET /api/v1/projects/{project_id}/tasks/{task_id}", func(response http.ResponseWriter, request *http.Request) {
+		reader, ok := options.ProjectCatalog.(ProjectTaskReader)
+		if !ok {
+			writeCommandError(response, http.StatusServiceUnavailable, "project_history_unavailable", "")
+			return
+		}
+		result, err := reader.TaskDetail(request.Context(), options.Actor, request.PathValue("project_id"), request.PathValue("task_id"))
+		if err != nil {
+			writeProjectCatalogError(response, err)
+			return
+		}
+		writeJSON(response, http.StatusOK, result)
+	})
 	mux.HandleFunc("POST /api/v1/tasks", handler.createTask)
 	mux.HandleFunc("POST /api/v1/tasks/{task_id}/{action}", handler.taskCommand)
 	registerDeliveryReview(mux, options.Actor, options.DeliveryReview)
@@ -187,6 +296,24 @@ func newHandler(options HandlerOptions) http.Handler {
 	mux.HandleFunc("/", notFound)
 	return mux
 }
+
+func writeProjectCatalogError(w http.ResponseWriter, err error) {
+	status, code := http.StatusServiceUnavailable, "project_catalog_unavailable"
+	if errors.Is(err, ErrProjectCatalogUnauthorized) {
+		status, code = http.StatusForbidden, "project_catalog_forbidden"
+	}
+	if errors.Is(err, ErrProjectCatalogNotFound) {
+		status, code = http.StatusNotFound, "project_not_found"
+	}
+	if errors.Is(err, ErrProjectCatalogHistoryUnavailable) {
+		status, code = http.StatusServiceUnavailable, "project_history_unavailable"
+	}
+	writeCommandError(w, status, code, "")
+}
+
+var ErrProjectCatalogUnauthorized = errors.New("project catalog unauthorized")
+var ErrProjectCatalogNotFound = errors.New("project catalog entry not found")
+var ErrProjectCatalogHistoryUnavailable = errors.New("project catalog history unavailable")
 
 type commandHandler struct {
 	actor     FixedActor

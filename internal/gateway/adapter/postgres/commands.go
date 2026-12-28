@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,8 @@ type CommandServiceOptions struct {
 	YHCAgentProfileEnabled   bool
 	YHCReportRecoveryOnly    bool
 	YHCCodingEnabled         bool
+	CurrentSourceDigest      func() (string, error)
+	ProjectIterationVerifier gatewayhttp.ProjectIterationVerifier
 }
 
 type CommandService struct {
@@ -159,6 +162,36 @@ func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp
 		input.WorkspaceRevisionID != service.options.Workspace.WorkspaceRevisionID {
 		return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
 	}
+	if service.options.ProjectIterationVerifier != nil {
+		// A configured catalog makes this target an iteration target. Do not let
+		// the ordinary form omit the digest and bypass the authoritative recheck.
+		if input.SourceDigest == "" || service.options.Workspace.SourceDigest == "" {
+			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+		}
+		if !sameSourceDigest(input.SourceDigest, service.options.Workspace.SourceDigest) {
+			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+		}
+		if service.options.CurrentSourceDigest != nil {
+			actual, err := service.options.CurrentSourceDigest()
+			if err != nil || !sameSourceDigest(actual, service.options.Workspace.SourceDigest) {
+				return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+			}
+		}
+		if err := service.options.ProjectIterationVerifier(ctx, actor, input.ProjectID, input.WorkspaceID, input.WorkspaceRevisionID, input.SourceDigest); err != nil {
+			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+		}
+	} else if input.SourceDigest != "" {
+		// Keep the legacy ordinary-task path when no review-projects catalog is configured.
+		if service.options.Workspace.SourceDigest == "" || !sameSourceDigest(input.SourceDigest, service.options.Workspace.SourceDigest) {
+			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+		}
+		if service.options.CurrentSourceDigest != nil {
+			actual, err := service.options.CurrentSourceDigest()
+			if err != nil || !sameSourceDigest(actual, service.options.Workspace.SourceDigest) {
+				return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+			}
+		}
+	}
 	if existing, found, err := service.readExistingCreate(ctx, actor, input); err != nil {
 		return gatewayhttp.CommandResult{}, err
 	} else if found {
@@ -182,7 +215,8 @@ func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp
 		},
 		Request: taskapp.DirectTaskRequest{
 			ProjectID: input.ProjectID, Title: input.Title, Goal: input.Goal,
-			TargetKind: input.Target.Kind, TargetRef: input.Target.Ref,
+			SourceDigest: input.SourceDigest,
+			TargetKind:   input.Target.Kind, TargetRef: input.Target.Ref,
 			Constraints: input.Constraints, AcceptanceCriteria: input.AcceptanceCriteria,
 			AcceptanceMode: input.AcceptanceMode, UserVisibleTypes: input.UserVisibleTypes,
 		},
@@ -212,6 +246,10 @@ func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp
 		CommandID: created.EventID, Status: "accepted",
 		ViewRef: "/api/v1/views/task_summary/" + created.TaskID,
 	}, nil
+}
+
+func sameSourceDigest(left, right string) bool {
+	return strings.TrimPrefix(left, "sha256:") == strings.TrimPrefix(right, "sha256:")
 }
 
 func (service *CommandService) directTaskProfile(id string) (config.AgentProfile, bool) {

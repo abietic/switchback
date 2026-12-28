@@ -7,6 +7,8 @@
 在 `/tasks` 看到「等待任务投影同步」时，记下「本次任务」的 ID，保留这次请求的响应。按下面的顺序区分创建、显示和执行问题。
 
 1. **服务端选了什么。** [创建表单](../web/src/features/tasks/TasksPage.tsx)读 `GET /api/v1/tasks/create-options`。[请求编码](../web/src/api/taskCommands.ts)把项目、Workspace、revision、执行器与幂等键发到 `POST /api/v1/tasks`。固定仓库版本由服务端决定，改 Goal 不会切换快照。
+
+项目起点从生产导航的「项目」进入 [ProjectsPage](../web/src/features/projects/ProjectsPage.tsx)。它只读取 Backend 的公开 review-projects 投影；版本历史由 `tenant_id + initiator_user_id + project_id + workspace_id + git-完整提交` 精确绑定。点击历史任务进入只读产物页，关闭 Session 后仍从 artifact_refs 读报告与补丁，不直接把 task_summary JSON 交给浏览器。
 2. **Task 是否已经创建。** [`createTask`](../internal/gateway/http/handler.go)解码后，[`CommandService.CreateTask`](../internal/gateway/adapter/postgres/commands.go)核对目标并查重，再做准入。[`Store.CreateTask`](../internal/taskorchestration/adapter/postgres/store.go)把 Task、首次 Transition、排队请求、Outbox 与幂等结果一起提交。成功响应为 `202`。用 `view_ref` 定位对应 `task_summary`。若[表单](../web/src/features/tasks/TasksPage.tsx)提示没有可信 ID，先核对回执是否符合 `/api/v1/views/task_summary/task-…` 的格式，别用最近一条任务代替。
 3. **是否仅列表落后。** 详情已有该 Task 而列表没有时，先看列表筛选，再查[投影生成](../internal/eventingprojection/adapter/postgres/materializer.go)和[客户端副本](../web/src/state/clientViewReplica.ts)。若连请求结果都没收到，沿用表单的 `Retry creation`。同一幂等键的[响应丢失与内容冲突测试](../internal/taskorchestration/adapter/postgres/create_task_integration_test.go)分别覆盖重试和改写。
 4. **为什么仍是 `queued`。** 还没拿到 Session 时查[分配与容量](../internal/workerruntime/application/allocation.go)。已有 Session 时查会话队头、执行槽和 [`IssueTaskPermit`](../internal/taskorchestration/application/session_dispatch.go)。本地 [`startNextQueuedTask`](../internal/localproduct/runtime_runner.go)拿到许可后才尝试启动。看到 `202` 就重发新请求有重复建单的风险。

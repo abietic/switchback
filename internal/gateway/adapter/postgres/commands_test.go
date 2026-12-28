@@ -1,11 +1,15 @@
 package postgres
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
+	gatewayhttp "github.com/abietic/switchback/internal/gateway/http"
 	"github.com/abietic/switchback/internal/platform/config"
 	taskapp "github.com/abietic/switchback/internal/taskorchestration/application"
 )
@@ -61,6 +65,27 @@ func TestNewCommandServiceRequiresExactCurrentAssistantProfile(t *testing.T) {
 	if service, err := NewCommandService(options); err != nil || service == nil {
 		t.Fatalf("NewCommandService rejected current registry-owned Assistant profile: service=%+v error=%v",
 			service, err)
+	}
+}
+
+func TestCreateTaskRejectsMissingDigestWhenCatalogIsConfigured(t *testing.T) {
+	options := validCommandServiceOptions(t)
+	options.Workspace.SourceDigest = "sha256:" + strings.Repeat("a", 64)
+	called := false
+	options.ProjectIterationVerifier = func(context.Context, gatewayhttp.FixedActor, string, string, string, string) error {
+		called = true
+		return nil
+	}
+	service, err := NewCommandService(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = service.CreateTask(context.Background(), gatewayhttp.FixedActor{TenantID: "tenant-local", UserID: "alice"}, gatewayhttp.DirectTaskInput{
+		ProjectID: options.ProjectID, WorkspaceID: options.Workspace.WorkspaceID,
+		WorkspaceRevisionID: options.Workspace.WorkspaceRevisionID, Target: contractsv1.TaskTarget{Kind: "workspace", Ref: options.Workspace.WorkspaceRevisionID},
+	})
+	if err != gatewayhttp.ErrTargetUnavailable || called {
+		t.Fatalf("missing digest was not rejected before admission: err=%v verifier_called=%v", err, called)
 	}
 }
 

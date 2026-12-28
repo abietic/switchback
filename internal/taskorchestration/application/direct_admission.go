@@ -36,6 +36,7 @@ type WorkspaceRevisionEvidence struct {
 	ResolutionRevision  uint64
 	MembershipRevision  uint64
 	Readable            bool
+	SourceDigest        string
 }
 
 type AgentProfileEvidence struct {
@@ -54,6 +55,7 @@ type DirectTaskRequest struct {
 	AcceptanceCriteria []string
 	AcceptanceMode     string
 	UserVisibleTypes   []string
+	SourceDigest       string
 }
 
 type DirectAdmissionCommand struct {

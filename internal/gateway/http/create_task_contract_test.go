@@ -60,6 +60,13 @@ func TestDirectTaskInputRejectsInfrastructureAndIdentityOverrides(t *testing.T) 
 	}
 }
 
+func TestDirectTaskInputAcceptsOptionalVerifiedSourceDigest(t *testing.T) {
+	input := directTaskInput(t, map[string]any{"source_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+	if _, err := gatewayhttp.DecodeDirectTaskInput(input); err != nil {
+		t.Fatalf("verified source digest should be accepted: %v", err)
+	}
+}
+
 func directTaskInput(t *testing.T, override map[string]any) []byte {
 	t.Helper()
 	input := map[string]any{
