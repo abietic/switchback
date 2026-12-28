@@ -7,7 +7,7 @@ export interface CreateTaskRequest {
   goal: string;
   agentProfileId: string;
   acceptanceMode: "auto" | "manual";
-  workspace: Pick<TaskCreateOptions, "project_id" | "workspace_id" | "workspace_revision_id">;
+  workspace: Pick<TaskCreateOptions, "project_id" | "workspace_id" | "workspace_revision_id"> & { source_digest?: string };
 }
 
 export interface TaskCreateOptions {
@@ -68,6 +68,7 @@ export async function createTask(fetcher: typeof fetch, request: CreateTaskReque
     project_id: request.workspace.project_id,
     workspace_id: request.workspace.workspace_id,
     workspace_revision_id: request.workspace.workspace_revision_id,
+    ...(request.workspace.source_digest ? { source_digest: request.workspace.source_digest } : {}),
     title: request.title,
     goal: request.goal,
     target: { kind: "workspace", ref: request.workspace.workspace_revision_id },

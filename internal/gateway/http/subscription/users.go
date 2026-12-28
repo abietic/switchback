@@ -85,13 +85,15 @@ func (users *Users) Handler(handlers map[string]http.Handler) http.Handler {
 		routes := http.NewServeMux()
 		for _, pattern := range []string{
 			"GET /api/v1/tasks/create-options", "POST /api/v1/tasks",
+			"GET /api/v1/projects", "GET /api/v1/projects/{project_id}/versions/{version_id}",
+			"GET /api/v1/projects/{project_id}/tasks/{task_id}",
 			"POST /api/v1/tasks/{task}/accept", "POST /api/v1/tasks/{task}/cancel", "POST /api/v1/tasks/{task}/rework",
 			"GET /api/v1/artifacts/{artifact}/content",
 			"GET /api/v1/worker-sessions/{session}/close", "POST /api/v1/worker-sessions/{session}/close",
 		} {
 			routes.Handle(pattern, handler)
 		}
-		for _, view := range []string{"home_dashboard", "task_summary", "worker_detail", "artifact_review"} {
+		for _, view := range []string{"home_dashboard", "task_summary", "worker_detail", "artifact_review", "artifact_detail"} {
 			path := "GET /api/v1/views/" + view + "/{id}"
 			routes.Handle(path, handler)
 			routes.Handle(path+"/events", handler)

@@ -66,6 +66,91 @@ async function openCreateForm() {
 }
 
 describe("TasksPage", () => {
+  it("requires confirmation and submits the exact iteration target and receipt", async () => {
+    const target = {
+      project_id: "project-local",
+      workspace_revision_id: "git-abcdef0123456789abcdef0123456789abcdef01",
+      source_digest: `sha256:${"a".repeat(64)}`,
+    };
+    taskCommandMocks.createTask.mockResolvedValue({
+      command_id: "command-iteration", status: "accepted", view_ref: "/api/v1/views/task_summary/task-iteration",
+    });
+    taskCommandMocks.readTaskCreateOptions.mockResolvedValue({
+      ...createOptions, workspace_revision_id: target.workspace_revision_id,
+    });
+    render(<TasksPage data={data} iterationTarget={target} onNavigate={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
+    await screen.findByLabelText("Agent");
+    const form = screen.getByRole("form", { name: "Create task" });
+    expect(within(form).getByText(target.workspace_revision_id, { exact: true })).toBeVisible();
+    expect(within(form).getByText(target.source_digest, { exact: true })).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Create$/ })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("我确认按上述项目、Workspace、完整提交和源码摘要创建"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Iteration" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Verify exact target" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
+    await waitFor(() => expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(1));
+    expect(taskCommandMocks.createTask.mock.calls[0][1].workspace).toEqual({
+      project_id: target.project_id, workspace_id: createOptions.workspace_id,
+      workspace_revision_id: target.workspace_revision_id, source_digest: target.source_digest,
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("task-iteration");
+  });
+
+  it("opens an invalid iteration link as a blocked form without showing the default project", async () => {
+    taskCommandMocks.readTaskCreateOptions.mockResolvedValue(createOptions);
+    render(<TasksPage data={data} iterationTargetError="迭代目标参数缺失或已篡改" onNavigate={vi.fn()} />);
+    expect(screen.getByRole("form", { name: "Create task" })).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("迭代目标参数缺失或已篡改");
+    expect(screen.queryByRole("group", { name: "Task creation context" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Create$/ })).toBeDisabled();
+  });
+
+  it("invalidates a confirmed iteration target after target_unavailable", async () => {
+    const target = {
+      project_id: "project-local",
+      workspace_revision_id: "git-abcdef0123456789abcdef0123456789abcdef01",
+      source_digest: `sha256:${"a".repeat(64)}`,
+    };
+    taskCommandMocks.readTaskCreateOptions.mockResolvedValue({
+      ...createOptions, workspace_revision_id: target.workspace_revision_id,
+    });
+    taskCommandMocks.createTask
+      .mockRejectedValueOnce(new GatewayCommandError("target_unavailable"))
+      .mockResolvedValueOnce({
+        command_id: "command-reselected", status: "accepted",
+        view_ref: "/api/v1/views/task_summary/task-reselected",
+      });
+    const { rerender } = render(<TasksPage data={data} iterationTarget={target} onNavigate={vi.fn()} />);
+    await screen.findByLabelText("Agent");
+    fireEvent.click(screen.getByLabelText("我确认按上述项目、Workspace、完整提交和源码摘要创建"));
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Stale iteration" } });
+    fireEvent.change(screen.getByLabelText("Goal"), { target: { value: "Target changed" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("项目权限或快照已变化，请返回项目页重新选择版本后再试。"));
+    expect(screen.getByLabelText("我确认按上述项目、Workspace、完整提交和源码摘要创建")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Create$/ })).toBeDisabled();
+    expect(screen.getByLabelText("Title")).toBeDisabled();
+
+    const sameTargetNewObject = { ...target };
+    rerender(<TasksPage data={data} mutationsEnabled={false} iterationTarget={sameTargetNewObject} onNavigate={vi.fn()} />);
+    rerender(<TasksPage data={data} mutationsEnabled iterationTarget={{ ...sameTargetNewObject }} onNavigate={vi.fn()} />);
+    expect(screen.getByLabelText("我确认按上述项目、Workspace、完整提交和源码摘要创建")).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Create$/ })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("我确认按上述项目、Workspace、完整提交和源码摘要创建"));
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
+    expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(1);
+
+    const replacementTarget = { ...sameTargetNewObject, source_digest: `sha256:${"b".repeat(64)}` };
+    rerender(<TasksPage data={data} mutationsEnabled iterationTarget={replacementTarget} onNavigate={vi.fn()} />);
+    const confirmation = screen.getByLabelText("我确认按上述项目、Workspace、完整提交和源码摘要创建");
+    await waitFor(() => expect(confirmation).toBeEnabled());
+    fireEvent.click(confirmation);
+    expect(screen.getByRole("button", { name: /^Create$/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/ }));
+    await waitFor(() => expect(taskCommandMocks.createTask).toHaveBeenCalledTimes(2));
+  });
+
   it("searches only loaded tasks and preserves the selected lifecycle filter", () => {
     const navigate = vi.fn();
     render(<TasksPage data={data} onNavigate={navigate} />);

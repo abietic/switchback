@@ -34,6 +34,7 @@ type Config struct {
 	ProjectID                string
 	WorkspaceID              string
 	WorkspaceRevisionID      string
+	ReviewProjectsCatalog    string
 	WorkerImage              string
 	WorkerNetwork            string
 	BackendGRPCTarget        string
@@ -95,6 +96,7 @@ func LoadConfig(lookup config.LookupEnv) (Config, error) {
 		ProjectID:               value(lookup, "SWITCHBACK_PROJECT_ID", defaultProjectID),
 		WorkspaceID:             value(lookup, "SWITCHBACK_WORKSPACE_ID", defaultWorkspaceID),
 		WorkspaceRevisionID:     value(lookup, "SWITCHBACK_WORKSPACE_REVISION_ID", defaultWorkspaceRevisionID),
+		ReviewProjectsCatalog:   value(lookup, "SWITCHBACK_REVIEW_PROJECTS_CATALOG", ""),
 		WorkerImage:             value(lookup, "SWITCHBACK_WORKER_IMAGE", ""),
 		WorkerNetwork:           value(lookup, "SWITCHBACK_WORKER_NETWORK", ""),
 		BackendGRPCTarget:       value(lookup, "SWITCHBACK_BACKEND_GRPC_TARGET", ""),

@@ -7,6 +7,7 @@ import {
   matchRoutes,
   useNavigate,
   useParams,
+  useSearchParams,
   type NavigateFunction,
   type RouteObject,
 } from "react-router";
@@ -34,6 +35,8 @@ import {
 } from "../features/artifact/ArtifactDetailPage";
 import { AssistantConversationPage } from "../features/assistant/AssistantConversationPage";
 import { HomePage } from "../features/home/HomePage";
+import { ProjectsPage } from "../features/projects/ProjectsPage";
+import { ProjectTaskHistoryPage } from "../features/projects/ProjectTaskHistoryPage";
 import { TasksPage } from "../features/tasks/TasksPage";
 import { WorkerDetailPage } from "../features/worker/WorkerDetailPage";
 import {
@@ -49,6 +52,8 @@ const handles = {
   subscription: { shellMode: "overview", title: "订阅连接" },
   home: { shellMode: "overview", title: "工作台" },
   tasks: { shellMode: "overview", title: "任务交付" },
+  projects: { shellMode: "overview", title: "项目" },
+  projectTask: { shellMode: "overview", title: "任务历史" },
   assistantStart: { shellMode: "overview", title: "Assistant" },
   assistant: { shellMode: "focused", title: "Assistant" },
   worker: { shellMode: "focused", title: "Worker" },
@@ -78,6 +83,8 @@ export const appRoutes: RouteObject[] = [{
     { index: true, element: <HomePage />, handle: handles.home },
     { path: "subscription", element: <SubscriptionPage />, handle: handles.subscription },
     { path: "tasks", element: <TaskRoute />, handle: handles.tasks },
+    { path: "projects", element: <ProjectsRoute />, handle: handles.projects },
+    { path: "projects/:projectId/tasks/:taskId", element: <ProjectTaskHistoryPage />, handle: handles.projectTask },
     { path: "assistant", element: <AssistantStartRoute />, handle: handles.assistantStart },
     { path: "assistant/:conversationId", element: <AssistantRoute />, handle: handles.assistant },
     { path: "workers/:workerSessionId", element: <WorkerRoute />, handle: handles.worker },
@@ -108,6 +115,7 @@ function toNavigationHandler(navigate: NavigateFunction) {
 
 function TaskRoute() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const onNavigate = toNavigationHandler(navigate);
   const { replica, state, status, error, manualRetry } = useFrontierView(productionViews.taskIndex());
   const mutationsEnabled = isViewMutationEnabled({
@@ -117,6 +125,11 @@ function TaskRoute() {
     sync: state.sync,
   });
   const hasData = Boolean(state.data);
+  const hasIterationParams = ["project", "version", "digest"].some((key) => params.has(key));
+  const iterationTarget = readIterationTarget(params);
+  const iterationTargetError = hasIterationParams && !iterationTarget
+    ? "迭代目标参数缺失、格式不正确或已篡改；请返回项目页重新选择版本。"
+    : undefined;
   return (
     <ViewBoundary
       connection={viewBoundaryConnection({
@@ -142,11 +155,28 @@ function TaskRoute() {
             );
           }}
           mutationsEnabled={mutationsEnabled}
+          iterationTarget={iterationTarget}
+          iterationTargetError={iterationTargetError}
           onNavigate={onNavigate}
         />
       ) : null}
     </ViewBoundary>
   );
+}
+
+function readIterationTarget(params: URLSearchParams): { project_id: string; workspace_revision_id: string; source_digest: string } | undefined {
+  const project = params.get("project")?.trim();
+  const version = params.get("version")?.trim();
+  const digest = params.get("digest")?.trim();
+  if (!project || !version || !digest || !/^sha256:[0-9a-f]{64}$/.test(digest)) return undefined;
+  const commit = version.startsWith("git-") ? version.slice(4) : version;
+  if (!/^[0-9a-f]{40}$/.test(commit)) return undefined;
+  return { project_id: project, workspace_revision_id: `git-${commit}`, source_digest: digest };
+}
+
+function ProjectsRoute() {
+  const navigate = useNavigate();
+  return <ProjectsPage onNavigate={toNavigationHandler(navigate)} />;
 }
 
 function AssistantStartRoute() {

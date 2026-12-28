@@ -3,7 +3,7 @@ import { ChevronRight, Clock3, GitBranch, HardDrive, MessageSquare, Plus, Search
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskIndexData, TaskListItem } from "../../api/contracts";
 import { createTask, newTaskIdempotencyKey, readTaskCreateOptions, type CreateTaskRequest, type TaskCreateOptions } from "../../api/taskCommands";
-import { isDefinitiveCommandFailure } from "../../api/workerCommands";
+import { GatewayCommandError, isDefinitiveCommandFailure } from "../../api/workerCommands";
 import { StatusBadge } from "../../components/ui/StatusBadge";
 
 type TaskFilter = "active" | "completed" | "all";
@@ -12,15 +12,19 @@ export function TasksPage({
   data,
   mutationsEnabled = true,
   isMutationAuthorized = () => mutationsEnabled,
+  iterationTarget,
+  iterationTargetError,
   onNavigate,
 }: {
   data: TaskIndexData;
   isMutationAuthorized?: () => boolean;
   mutationsEnabled?: boolean;
+  iterationTarget?: { project_id: string; workspace_revision_id: string; source_digest: string };
+  iterationTargetError?: string;
   onNavigate: (href: string) => void;
 }) {
   const [filter, setFilter] = useState<TaskFilter>("active");
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(Boolean(iterationTarget || iterationTargetError));
   const createButton = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
   const tasks = useMemo(() => {
@@ -35,6 +39,9 @@ export function TasksPage({
     : 0;
   const fillPercent = Math.min(100, Math.max(0, percent));
   const overBy = Math.max(0, data.capacity.used - data.capacity.limit);
+  useEffect(() => {
+    if (iterationTarget || iterationTargetError) setCreating(true);
+  }, [iterationTarget, iterationTargetError]);
   return (
     <main className="task-layout">
       <section className="task-table-section">
@@ -65,7 +72,7 @@ export function TasksPage({
               onChange={(event) => setQuery(event.currentTarget.value)} />
           </label>
         </div>
-        {creating ? <CreateTaskForm enabled={mutationsEnabled} isMutationAuthorized={isMutationAuthorized}
+        {creating ? <CreateTaskForm enabled={mutationsEnabled} isMutationAuthorized={isMutationAuthorized} iterationTarget={iterationTarget} iterationTargetError={iterationTargetError}
           tasks={data.tasks} onNavigate={onNavigate} onClose={() => {
           setCreating(false);
           requestAnimationFrame(() => createButton.current?.focus());
@@ -131,12 +138,16 @@ function CreateTaskForm({
   enabled,
   isMutationAuthorized,
   tasks,
+  iterationTarget,
+  iterationTargetError,
   onNavigate,
   onClose,
 }: {
   enabled: boolean;
   isMutationAuthorized: () => boolean;
   tasks: TaskListItem[];
+  iterationTarget?: { project_id: string; workspace_revision_id: string; source_digest: string };
+  iterationTargetError?: string;
   onNavigate: (href: string) => void;
   onClose: () => void;
 }) {
@@ -151,6 +162,8 @@ function CreateTaskForm({
   const inFlight = useRef(false);
   const [unknownRequest, setUnknownRequest] = useState<CreateTaskRequest>();
   const [acceptedTaskId, setAcceptedTaskId] = useState<string>();
+  const [targetConfirmed, setTargetConfirmed] = useState(!iterationTarget);
+  const [targetInvalidated, setTargetInvalidated] = useState(false);
   const titleInput = useRef<HTMLInputElement>(null);
   useEffect(() => { titleInput.current?.focus(); }, []);
   useEffect(() => {
@@ -164,20 +177,32 @@ function CreateTaskForm({
     });
     return () => controller.abort();
   }, [optionsAttempt]);
+  const targetIdentity = iterationTarget
+    ? `${iterationTarget.project_id}\u0000${iterationTarget.workspace_revision_id}\u0000${iterationTarget.source_digest}`
+    : undefined;
+  useEffect(() => {
+    setTargetInvalidated(false);
+    setTargetConfirmed(!iterationTarget);
+  }, [targetIdentity, iterationTargetError]);
   const optionsReady = Boolean(options?.agent_profiles.some((option) => option.id === profile));
+  const targetMatchesOptions = !iterationTarget || Boolean(options &&
+    options.project_id === iterationTarget.project_id &&
+    options.workspace_revision_id === iterationTarget.workspace_revision_id);
+  const targetBlocked = Boolean(iterationTargetError || targetInvalidated || (iterationTarget && options && !targetMatchesOptions));
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!enabled || !isMutationAuthorized()) {
       setFeedback("Task creation is suspended until the projection is live.");
       return;
     }
-    if (inFlight.current || !options || !optionsReady || !title.trim() || !goal.trim()) return;
+    if (inFlight.current || !options || !optionsReady || !title.trim() || !goal.trim() || !targetConfirmed || targetBlocked) return;
     const request: CreateTaskRequest = unknownRequest ?? {
       idempotencyKey: newTaskIdempotencyKey(), title: title.trim(), goal: goal.trim(),
       agentProfileId: profile, acceptanceMode: "manual",
       workspace: {
-        project_id: options.project_id, workspace_id: options.workspace_id,
-        workspace_revision_id: options.workspace_revision_id,
+        project_id: iterationTarget?.project_id ?? options.project_id, workspace_id: options.workspace_id,
+        workspace_revision_id: iterationTarget?.workspace_revision_id ?? options.workspace_revision_id,
+        ...(iterationTarget ? { source_digest: iterationTarget.source_digest } : {}),
       },
     };
     inFlight.current = true;
@@ -194,6 +219,13 @@ function CreateTaskForm({
       setTitle("");
       setGoal("");
     } catch (cause) {
+      if (cause instanceof GatewayCommandError && cause.code === "target_unavailable" && iterationTarget) {
+        setUnknownRequest(undefined);
+        setTargetConfirmed(false);
+        setTargetInvalidated(true);
+        setFeedback("项目权限或快照已变化，请返回项目页重新选择版本后再试。");
+        return;
+      }
       if (isDefinitiveCommandFailure(cause)) {
         setUnknownRequest(undefined);
         setFeedback(cause instanceof Error ? cause.message : "Task creation failed.");
@@ -206,19 +238,23 @@ function CreateTaskForm({
       setSubmitting(false);
     }
   };
-  const editingDisabled = !enabled || submitting || Boolean(unknownRequest);
+  const editingDisabled = !enabled || submitting || Boolean(unknownRequest) || targetInvalidated;
   const acceptedTask = acceptedTaskId
     ? tasks.find((task) => task.task_id === acceptedTaskId)
     : undefined;
   return <form className="create-task-form" aria-labelledby="create-task-heading" onSubmit={submit}>
     <header><strong id="create-task-heading">Create task</strong><button type="button" className="icon-button" aria-label="Close task form" disabled={submitting || Boolean(unknownRequest)} onClick={onClose}><X size={16} /></button></header>
-    {options && <dl className="task-create-context" role="group" aria-label="Task creation context">
-      <div><dt>项目</dt><dd>{options.project_id}</dd></div>
+    {options && !iterationTargetError && <dl className="task-create-context" role="group" aria-label="Task creation context">
+      <div><dt>项目</dt><dd>{iterationTarget?.project_id ?? options.project_id}</dd></div>
       <div><dt>工作区</dt><dd>{options.workspace_id}</dd></div>
-      <div className="task-create-revision"><dt>完整版本</dt><dd><code>{options.workspace_revision_id}</code></dd></div>
+      <div className="task-create-revision"><dt>完整版本</dt><dd><code>{iterationTarget?.workspace_revision_id ?? options.workspace_revision_id}</code></dd></div>
+      {iterationTarget ? <div><dt>源码摘要</dt><dd><code>{iterationTarget.source_digest}</code></dd></div> : null}
       <div><dt>当前执行器</dt><dd>{options.agent_profiles.find((option) => option.id === profile)?.label ?? profile}</dd></div>
       <div><dt>人工验收</dt><dd>交付后由用户手动验收</dd></div>
     </dl>}
+    {iterationTarget ? <label className="task-target-confirm"><input type="checkbox" disabled={targetInvalidated} checked={targetConfirmed} onChange={(event) => setTargetConfirmed(event.currentTarget.checked)} />我确认按上述项目、Workspace、完整提交和源码摘要创建</label> : null}
+    {iterationTargetError ? <p role="alert">{iterationTargetError}</p> : null}
+    {iterationTarget && options && !targetMatchesOptions ? <p role="alert">所选目标与服务端 create-options 不一致，不能回落到默认项目或版本；请返回项目页重新选择。</p> : null}
     <label>Title<input ref={titleInput} disabled={editingDisabled} required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
     <label>Goal<textarea disabled={editingDisabled} required value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
     <label>Agent<select disabled={editingDisabled || !optionsReady} value={profile} onChange={(event) => setProfile(event.target.value)}>
@@ -236,7 +272,7 @@ function CreateTaskForm({
         {!acceptedTask ? <p>任务已受理，正在等待任务投影同步…</p>
           : acceptedTask.status === "queued" && !acceptedTask.worker_session_id
             ? <p>任务已进入列表，正在等待分配 Worker…</p> : null}
-      </> : <p>{feedback ?? (!enabled ? "Task creation is suspended until the projection is live."
+      </> : <p>{feedback ?? (targetBlocked ? "当前迭代目标未通过服务端选项核对。" : !enabled ? "Task creation is suspended until the projection is live."
         : optionsUnavailable ? "Task creation options are unavailable."
           : !options ? "Loading execution profiles…" : optionsReady ? "Manual acceptance" : "No execution profiles are available.")}</p>}
     </section>
@@ -249,7 +285,7 @@ function CreateTaskForm({
         setOptionsUnavailable(false);
         setOptionsAttempt((value) => value + 1);
       }}>Reload profiles</button> : null}
-      <button className="primary-button" disabled={!enabled || !optionsReady || submitting}>{submitting ? "Creating…" : unknownRequest ? "Retry creation" : "Create"}</button>
+      <button className="primary-button" disabled={!enabled || !optionsReady || submitting || !targetConfirmed || targetBlocked}>{submitting ? "Creating…" : unknownRequest ? "Retry creation" : "Create"}</button>
     </footer>
   </form>;
 }
