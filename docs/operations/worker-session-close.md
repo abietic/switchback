@@ -77,3 +77,5 @@ switchback-backend close-worker-session \
 **还有心跳，为什么不更新？** 同一条流上，把 `projection_heartbeat` 数据中的 `view_cursor` 与同一 View、同一 epoch 已应用的游标比较。事件没有自己的 `id`，浏览器的 `lastEventId` 可能沿用上一帧。默认间隔为 15 秒。[双端升级](../status/README.md#只丢末帧还有心跳怎么办)后才能利用这条提示。浏览器的 EventSource 不把注释交给页面。
 
 **没有后续事件，等多久？** 保持 Worker 详情在前台。从发起订阅、收到同一位置的有效心跳或应用新事件算起，连续 45 秒静默会触发[详情补取](../../web/src/state/frontierViewController.ts)。读到新位置后重新计时。若仍然静默，45 秒后会再核对一次。位置没变时下次等 90 秒，再往后每次等 180 秒。旧服务端只发注释时，空闲页也会这样读。后台计时和网络重试都可能延长等待。另查详情和回放前先保存原页记录，别重复提交验收或关闭。
+
+**同一位置又读了一次？** [实单里](../status/README.md#连心跳也丢了能恢复吗)，终态后的空闲核对也会读详情。比对同一 View 的 epoch、游标、投影版本、Task 和 Runtime 状态。`generated_at` 随请求变化，整份响应摘要不同也可能是同一进度。
