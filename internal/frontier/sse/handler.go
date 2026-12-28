@@ -121,7 +121,7 @@ func (handler *Handler) ServeHTTP(response http.ResponseWriter, request *http.Re
 				return
 			}
 		case <-heartbeat.C:
-			if _, err := fmt.Fprint(response, ": heartbeat\n\n"); err != nil || stream.Flush() != nil {
+			if writeHeartbeat(response, resumeQuery) != nil || stream.Flush() != nil {
 				return
 			}
 		case <-poll.C:
@@ -156,6 +156,26 @@ func requestedCursor(request *http.Request) (uint64, uint64, error) {
 	return epoch, cursor, nil
 }
 
+// Keep the comment for existing consumers. EventSource can only observe the
+// named event. Report this connection's flushed position, never the store head
+// (which can be ahead of the replay batch). The hint has no SSE id.
+func writeHeartbeat(w io.Writer, q projectionapp.ResumeQuery) error {
+	if err := writeFrame(w, []byte(": heartbeat\n\n")); err != nil {
+		return err
+	}
+	return writeSSE(w, "", "projection_heartbeat", struct {
+		SchemaVersion string `json:"schema_version"`
+		ViewType      string `json:"view_type"`
+		ViewID        string `json:"view_id"`
+		ViewEpoch     uint64 `json:"view_epoch"`
+		ViewCursor    uint64 `json:"view_cursor"`
+	}{
+		SchemaVersion: "frontier.projection_heartbeat.v1",
+		ViewType:      q.ViewType, ViewID: q.ViewID,
+		ViewEpoch: q.AfterEpoch, ViewCursor: q.AfterCursor,
+	})
+}
+
 func writeBatch(response io.Writer, batch projectionapp.ResumeResult) error {
 	if batch.Control != nil {
 		return writeSSE(response, "", batch.Control.EventType, batch.Control)
@@ -179,6 +199,10 @@ func writeSSE(response io.Writer, id, event string, value any) error {
 		frame = fmt.Appendf(frame, "id: %s\n", id)
 	}
 	frame = fmt.Appendf(frame, "event: %s\ndata: %s\n\n", event, encoded)
+	return writeFrame(response, frame)
+}
+
+func writeFrame(response io.Writer, frame []byte) error {
 	n, err := response.Write(frame)
 	if err == nil && n != len(frame) {
 		return io.ErrShortWrite

@@ -15,6 +15,23 @@ import (
 	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
+func TestTaskPromptDefaultsToUnwrappedMarkdown(t *testing.T) {
+	spec := contractsv1.TaskSpec{
+		Goal:               "Report the results.\nFinish with 核验结束.",
+		AcceptanceCriteria: []string{"Include the exit code."},
+		Constraints:        []string{"Read only."},
+	}
+	prompt := taskPrompt(spec)
+	const fields = "\n\nAcceptance criteria:\n- Include the exit code.\n\nConstraints:\n- Read only.\n"
+	guidance, ok := strings.CutPrefix(prompt, spec.Goal+fields)
+	single, multiple, conditional := strings.Cut(guidance, "Only when the user requests multiple independent reports")
+	if !ok || !conditional || !strings.Contains(single, "Markdown") || !strings.Contains(single, "without a report marker or JSON wrapper") ||
+		strings.Contains(single, ":::switchback-reports-v1") || strings.Count(multiple, ":::switchback-reports-v1") != 1 ||
+		!strings.Contains(multiple, "key and markdown") {
+		t.Fatalf("single and multiple report instructions not separated: %q", prompt)
+	}
+}
+
 func TestRuntimeControlCompositionUsesPostgresJournal(t *testing.T) {
 	now := func() time.Time { return time.Date(2026, 7, 26, 1, 2, 3, 0, time.UTC) }
 	service := newRuntimeControlJournalService(nil, now)

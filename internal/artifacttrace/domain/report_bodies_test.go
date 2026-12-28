@@ -121,6 +121,22 @@ func TestNamedReportsInsideAndAfterLists(t *testing.T) {
 	}
 }
 
+func TestSingleNamedReportPreservesBodyAndVerification(t *testing.T) {
+	const body = "## Tests\n\nAll seven passed.\n核验结束"
+	const wrapped = ":::switchback-reports-v1\n" + `[{"key":"checks","markdown":"## Tests\n\nAll seven passed.\n核验结束"}]`
+	const suffix = "\n\nNo files changed.\n\n## Verification Appendix\n- Command withheld (completed, exit code 0) · `ca978112ca1bbdca`\n"
+	for _, tc := range []struct{ answer, key string }{{body, ""}, {wrapped, "checks"}} {
+		got, err := buildReports(BuildTurnEvidenceInput{NoFilesChanged: true}, []rawTraceEvent{
+			reportUpdate(`{"sessionUpdate":"tool_call","toolCallId":"a","kind":"execute","status":"in_progress","rawInput":{"command":"run\nexit 0"}}`),
+			reportUpdate(`{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"exit_code":0}}`),
+			reportChunk(t, tc.answer),
+		})
+		if err != nil || len(got) != 1 || got[0].ReportKey != tc.key || string(got[0].Payload) != body+suffix {
+			t.Errorf("report %q: %+v, %v", tc.key, got, err)
+		}
+	}
+}
+
 func TestFinalNamedReportsFollowToolProgress(t *testing.T) {
 	event := func(kind, text string) rawTraceEvent {
 		frame, err := json.Marshal(map[string]any{"method": "session/update", "params": map[string]any{"update": map[string]any{"sessionUpdate": kind, "content": map[string]string{"type": "text", "text": text}}}})

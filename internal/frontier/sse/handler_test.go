@@ -330,6 +330,88 @@ func TestHandlerStopsOnFailedDeltaDelivery(t *testing.T) {
 	}
 }
 
+// Stop after the first heartbeat so the test also catches ignored flush errors.
+type heartbeatWriter struct {
+	*httptest.ResponseRecorder
+	flushes int
+	shortOn string
+	short   bool
+}
+
+func (w *heartbeatWriter) Write(p []byte) (int, error) {
+	if w.shortOn != "" && bytes.Contains(p, []byte(w.shortOn)) {
+		w.short = true
+		return w.ResponseRecorder.Write(p[:len(p)-1])
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *heartbeatWriter) FlushError() error {
+	w.flushes++
+	if w.flushes > 1 {
+		return errors.New("connection lost")
+	}
+	w.Flush()
+	return nil
+}
+
+func TestHeartbeatReportsOnlyTheFlushedPosition(t *testing.T) {
+	partial := workerWindow("seen", "flushed", "still-in-store")
+	partial.Deltas = partial.Deltas[1:2]
+	idle := workerWindow("seen")
+	idle.Deltas = nil
+	for _, tc := range []struct {
+		name    string
+		window  projectionapp.StoredReplayWindow
+		ids     string
+		cursor  float64
+		shortOn string
+	}{
+		{"idle", idle, "", 1, ""},
+		{"partial replay", partial, "1:2", 2, ""},
+		{"short comment", idle, "", 1, ": heartbeat"},
+		{"short hint", idle, "", 1, "event: projection_heartbeat"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &continuityStoreStub{replayWindow: tc.window}
+			handler, err := frontiersse.NewHandler(frontiersse.Options{
+				Viewer: projectionapp.Viewer{TenantID: "tenant-local", UserID: "user-local"},
+				Views:  newContinuityReader(t, store), PollInterval: time.Hour, Heartbeat: time.Millisecond,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/events?cursor=1:1", nil).WithContext(ctx)
+			req.SetPathValue("view_type", "worker_detail")
+			req.SetPathValue("view_id", "session-1")
+			response := &heartbeatWriter{ResponseRecorder: httptest.NewRecorder(), shortOn: tc.shortOn}
+			handler.ServeHTTP(response, req)
+			if tc.shortOn != "" {
+				if !response.short || response.flushes != 1 || strings.HasSuffix(response.Body.String(), "\n\n") {
+					t.Fatalf("flushed or continued a short write: %d %q", response.flushes, response.Body.String())
+				}
+				return
+			}
+			if response.flushes != 2 || len(store.allReplayQueries()) != 1 {
+				t.Fatalf("flushes = %d, queries = %d", response.flushes, len(store.allReplayQueries()))
+			}
+			body := response.Body.String()
+			if eventIDs(body) != tc.ids || !strings.Contains(body, ": heartbeat\n\n") {
+				t.Fatalf("unexpected heartbeat or replay id: %q", body)
+			}
+			_, data, found := strings.Cut(body, "event: projection_heartbeat\ndata: ")
+			var hint map[string]any
+			if !found || json.Unmarshal([]byte(data), &hint) != nil || len(hint) != 5 ||
+				hint["schema_version"] != "frontier.projection_heartbeat.v1" || hint["view_type"] != "worker_detail" ||
+				hint["view_id"] != "session-1" || hint["view_epoch"] != float64(1) || hint["view_cursor"] != tc.cursor {
+				t.Fatalf("unexpected position hint: %q", data)
+			}
+		})
+	}
+}
+
 func TestHandlerClosesAfterHeaderReadErrorWithoutWritingUntrustedData(t *testing.T) {
 	store := &continuityStoreStub{replayWindow: projectionapp.StoredReplayWindow{Head: projectionapp.StoredViewHead{
 		SchemaVersion: projectionapp.ProjectionSnapshotSchemaVersion, TenantID: "tenant-local", UserID: "user-local",

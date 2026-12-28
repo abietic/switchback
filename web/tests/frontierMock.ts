@@ -174,6 +174,7 @@ export async function installFrontierEventHarness(
 
       readonly url: string;
       readonly withCredentials = false;
+      private lastEventId = "";
       readyState = ControlledEventSource.CONNECTING;
       onopen: ((event: Event) => void) | null = null;
       onerror: ((event: Event) => void) | null = null;
@@ -195,14 +196,14 @@ export async function installFrontierEventHarness(
         const record = data && typeof data === "object" && !Array.isArray(data)
           ? data as Record<string, unknown>
           : undefined;
-        const cursor = record?.view_cursor ?? record?.snapshot_cursor;
-        const lastEventId = Number.isSafeInteger(record?.view_epoch)
-          && Number.isSafeInteger(cursor)
-          ? `${record?.view_epoch}:${cursor}`
-          : "";
+        // An id-less event inherits this connection's last durable SSE ID.
+        if (type === "projection_delta" && Number.isSafeInteger(record?.view_epoch)
+          && Number.isSafeInteger(record?.view_cursor)) {
+          this.lastEventId = `${record?.view_epoch}:${record?.view_cursor}`;
+        }
         const event = new MessageEvent(type, {
           data: JSON.stringify(data),
-          lastEventId,
+          lastEventId: this.lastEventId,
         });
         this.dispatchEvent(event);
       }

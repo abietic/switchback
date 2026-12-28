@@ -12,6 +12,7 @@
 | 快照与 relay 权限 | 下方定向测试 | 不启动 Worker，也不验证故障后的真实重连 |
 | 协议、迁移、镜像锁 | `make generated-protocol-check migration-check worker-image-check` | 迁移命名与段落检查不能替代升级旧库 |
 | Go 代码 | `make fmt-check unit race vet` | `unit` 使用 `-short`。竞态测试需相应工具链 |
+| 修改 `internal/architecture`、`internal/localproduct` 或 `test/acceptance/observability` 的 Go 测试 | 运行[测试分组检查](../ci.md#从本地复核) | `make verify` 不包含这项 CI 检查。新增测试也要[复核清单和分组](../ci.md#观测测试清单如何更新) |
 | Python 套件 | `make python-check` | [测试入口](../../scripts/test-python-suites)遇到零发现、跳过或失败会停。首报 relay 用 `127.0.0.1` 临时端口，禁止监听时后续套件也没跑 |
 | OpenSpec | `make openspec-check` | 使用锁定版本，首次运行可能需要 npm 下载 |
 | 公开发布 | `make publication-check`，提交后按[分支起点](../ci.md#从本地复核)运行 `make publication-check-history` | 分别查工作区与暂存区、本次新增的提交。后者需要完整历史 |
