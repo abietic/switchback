@@ -201,10 +201,10 @@ export interface BoundViewProjectionRuntimeDecoder<T> {
     frame: ProjectionSSEFrame,
     current: TrustedViewProjectionState<T>,
   ) => DecodedDeltaDecision<T>;
-  readonly decodeHeartbeatGap: (
+  readonly decodeHeartbeat: (
     frame: ProjectionSSEFrame,
     current: TrustedViewProjectionState<T>,
-  ) => DecodedContinuityDiscontinuity | undefined;
+  ) => "current" | DecodedContinuityDiscontinuity | undefined;
   readonly decodeControlFrame: (
     frame: ProjectionSSEFrame,
     current: TrustedViewProjectionState<T>,
@@ -505,7 +505,7 @@ export function internalCreateViewProjectionRuntimeDecoder<T>(
         throw attachDeltaIntegrityFailure(error, frame, expectedIdentity);
       }
     },
-    decodeHeartbeatGap(frame, current) {
+    decodeHeartbeat(frame, current) {
       // An id-less event inherits lastEventId. Only the position in the hint
       // describes what this stream flushed, and it cannot authorize a commit.
       if (frame.eventName !== "projection_heartbeat") return;
@@ -516,7 +516,8 @@ export function internalCreateViewProjectionRuntimeDecoder<T>(
         const viewEpoch = requirePositiveSafeInteger(record.view_epoch, "control", expectedIdentity);
         const viewCursor = requireNonNegativeSafeInteger(record.view_cursor, "control", expectedIdentity);
         const trusted = requireTrustedPosition(current, "control", expectedIdentity);
-        if (viewEpoch !== trusted.viewEpoch || viewCursor <= trusted.viewCursor) return;
+        if (viewEpoch !== trusted.viewEpoch || viewCursor < trusted.viewCursor) return;
+        if (viewCursor === trusted.viewCursor) return "current";
         return canonicalFreeze<DecodedContinuityDiscontinuity>({
           [decodedProjectionBrand]: true,
           source: "heartbeat",

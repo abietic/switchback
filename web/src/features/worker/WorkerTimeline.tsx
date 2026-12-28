@@ -283,9 +283,10 @@ function DisplayPartView({ part, reportLabel, reportKeys, onArtifact }: {
     const content = stringValue(payload.content);
     const namedOutput = part.part_type === "text" && part.lifecycle_status === "completed" &&
       reportKeys && isNamedReportOutput(content, reportKeys);
-    return <article className="timeline-entry" aria-label={part.part_type === "text" ? "Agent 回复" : "推理摘要"}>
+    const label = part.part_type === "text" ? "Agent 回复" : "推理摘要";
+    return <article className="timeline-entry" aria-label={label}>
       <span className="timeline-icon timeline-agent"><Bot size={15} /></span>
-      <div className="timeline-rich"><header><strong>Agent</strong><StatusText status={part.lifecycle_status} /></header>
+      <div className="timeline-rich"><header><strong>{label}</strong><StatusText status={part.lifecycle_status} /></header>
         {namedOutput ? <details className="studio-tool-group">
           <summary>查看原始交付数据</summary>
           <pre>{content}</pre>

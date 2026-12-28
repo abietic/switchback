@@ -74,9 +74,10 @@ describe("WorkerTimeline", () => {
     const delivery = turn(1);
     const marker = ":::switchback-reports-v1";
     delivery.prompt = `逐项核验\n\nOnly for multiple reports, start with ${marker}.`;
-    delivery.parts = [{
-      ...delivery.parts[0], part_type: "text", payload: { content: "**通过**\n\n核验结束" },
-    }];
+    delivery.parts = [
+      { ...delivery.parts[0], part_type: "reasoning_summary", part_id: "summary", payload: { content: "检查中" } },
+      { ...delivery.parts[0], part_type: "text", payload: { content: "**通过**\n\n核验结束" } },
+    ];
     render(<WorkerTimeline workerSessionId="session-1" initialGroups={[delivery]}
       initialHasMore={false} transient={[]} onArtifact={vi.fn()} />);
 
@@ -85,6 +86,9 @@ describe("WorkerTimeline", () => {
     expect(input.querySelector("p")?.textContent).toBe(delivery.prompt);
     expect(within(input).queryByText("你")).not.toBeInTheDocument();
     const reply = screen.getByRole("article", { name: "Agent 回复" });
+    const summary = screen.getByRole("article", { name: "推理摘要" });
+    expect(within(summary).getByText("推理摘要")).toBeVisible();
+    expect(within(reply).getByText("Agent 回复")).toBeVisible();
     expect(within(reply).getByText("核验结束")).toBeVisible();
     expect(reply).not.toHaveTextContent(marker);
     expect(screen.queryByText("查看原始交付数据")).not.toBeInTheDocument();

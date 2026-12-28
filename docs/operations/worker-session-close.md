@@ -68,9 +68,12 @@ switchback-backend close-worker-session \
 | 关闭成功后，自动读取的详情已带新状态 | [工作台](../../web/src/features/worker/components/SessionCloseControl.tsx)会主动读一次详情并重连。可确认原页更新，无法据此确认被快照覆盖的事件是否送达 |
 | 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
 | 停在 `Draining`，随后 `projection_heartbeat` 的游标领先，第二次读详情后才更新 | 末帧没有应用。确认补取返回前仍只读，返回后从快照游标重连。心跳本身不更新 Runtime |
+| 连接未断，验收或回收帧和带游标的心跳都没到 | 记录最后一次有效提示或新进度、原流关闭和详情 GET 的时间。等快照返回才核对页头或 Runtime。若关闭时已收到 `Draining`，等待期间草稿应保持只读 |
 
 **验收命令确认了吗？** 在提交验收的页面，把原请求的 `idempotency_key` 和详情 GET 的 `reconcile_client_command_id` 配对。在快照的 `command_receipts` 中找同一个 `client_command_id`，核对同一条记录的 `command_id` 与 `202` 回执一致。手机上先记录页头变化，再切到「对话与过程」。若页头已是 `Accepted`，输入区仍有 `1 pending`，先查这条回执，别再次验收。
 
 从每条流的起点逐条核对 `projection_delta`。同一 `view_epoch` 内，去重后 `view_cursor` 应逐一递增，`base_projection_version` 要接上上一版。用事件 ID 与[同一游标的回放](../../internal/frontier/sse/handler.go)对照。前两次[实单对照](../status/README.md#实单收到哪些推送)的关闭快照都是 `1:14`，新流都收到 `1:15`，只有一次在旧流上也收到了 `1:14`。[下一单](../status/README.md#实单丢掉验收和回收帧后会怎样)的回收帧是 `1:16`。不要用固定帧号推断状态。单凭页面没出现 `Draining` 无法判断是否漏发。
 
-**还有心跳，为什么不更新？** 同一条流上，把 `projection_heartbeat` 数据中的 `view_cursor` 与同一 View、同一 epoch 已应用的游标比较。事件没有自己的 `id`，浏览器的 `lastEventId` 可能沿用上一帧。默认间隔为 15 秒。[双端升级](../status/README.md#只丢末帧还有心跳怎么办)后才能利用这条提示。如果下游也过滤了提示，单靠注释心跳仍无法发现缺口。保留原页记录，另读详情并从最后确认的游标回放，别重复提交关闭。
+**还有心跳，为什么不更新？** 同一条流上，把 `projection_heartbeat` 数据中的 `view_cursor` 与同一 View、同一 epoch 已应用的游标比较。事件没有自己的 `id`，浏览器的 `lastEventId` 可能沿用上一帧。默认间隔为 15 秒。[双端升级](../status/README.md#只丢末帧还有心跳怎么办)后才能利用这条提示。浏览器的 EventSource 不把注释交给页面。
+
+**没有后续事件，等多久？** 保持 Worker 详情在前台。从发起订阅、收到同一位置的有效心跳或应用新事件算起，连续 45 秒静默会触发[详情补取](../../web/src/state/frontierViewController.ts)。读到新位置后重新计时。若仍然静默，45 秒后会再核对一次。位置没变时下次等 90 秒，再往后每次等 180 秒。旧服务端只发注释时，空闲页也会这样读。后台计时和网络重试都可能延长等待。另查详情和回放前先保存原页记录，别重复提交验收或关闭。
