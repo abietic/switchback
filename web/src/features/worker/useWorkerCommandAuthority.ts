@@ -44,6 +44,7 @@ interface MutationAttemptToken {
 }
 
 interface ActiveMutationAttempt extends MutationAttemptToken {
+  clientCommandId: string;
   requestFingerprint: string;
   authorityFingerprint?: string;
   authorize?: (authority: CommittedDeliveryAuthority) => boolean;
@@ -91,7 +92,12 @@ class WorkerCommandAuthority {
     let changed = false;
     for (const [scopeKey, attempt] of this.attempts) {
       const nextFingerprint = attempt.fingerprintAuthority?.(authority);
-      const remainsAuthorized = authority.mutationsEnabled &&
+      // A reconnect blocks dispatch. Preserve the original retry only while
+      // the replica still owns this exact unresolved request.
+      const stillPending = this.pendingCommands.some((command) =>
+        command.clientCommandId === attempt.clientCommandId &&
+        command.action === attempt.action && command.scopeKey === scopeKey);
+      const remainsAuthorized = (authority.mutationsEnabled || stillPending) &&
         (!attempt.authorize || attempt.authorize(authority)) &&
         (!attempt.fingerprintAuthority ||
           (nextFingerprint !== undefined && nextFingerprint === attempt.authorityFingerprint));
@@ -236,6 +242,7 @@ class WorkerCommandAuthority {
     const token: ActiveMutationAttempt = {
       id: this.nextAttemptID + 1,
       generation: this.generation(scopeKey),
+      clientCommandId,
       action,
       scopeKey,
       requestFingerprint,

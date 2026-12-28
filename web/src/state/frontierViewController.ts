@@ -17,7 +17,7 @@ import {
   type TrustedProjectionPosition,
   type TrustedViewProjectionState,
 } from "../projections/viewRuntime";
-import type { ClientViewReplica, ReplicaCommitDecision } from "./clientViewReplica";
+import type { ClientViewReplica, CommandReconciliationSignal, ReplicaCommitDecision } from "./clientViewReplica";
 import {
   FrontierSnapshotCoordinator,
   type SnapshotAttemptContext,
@@ -64,6 +64,11 @@ type SnapshotStage<T> =
   | { readonly kind: "client_upgrade_required" }
   | { readonly kind: "invalid_snapshot" };
 
+// Three default Frontier heartbeat intervals. A quiet connection warrants a
+// snapshot check, never a conclusion about the Task or Runtime.
+const workerSilenceMs = 45_000;
+const maxWorkerSilenceMs = 180_000;
+
 export class FrontierViewController<K extends ProductionViewKind> {
   private readonly view: BoundProductionView<K>;
   private readonly replica: ClientViewReplica<DataOfKind<K>>;
@@ -73,6 +78,8 @@ export class FrontierViewController<K extends ProductionViewKind> {
 
   private stream?: EventStream;
   private streamToken?: symbol;
+  private silenceTimer?: ReturnType<typeof setTimeout>;
+  private silenceDelayMs = workerSilenceMs;
   private lifecycle?: FrontierViewLifecycleState;
   private continuityGuard?: DecodedContinuityDiscontinuity;
   private integrityGuard?: { readonly key: string };
@@ -91,8 +98,9 @@ export class FrontierViewController<K extends ProductionViewKind> {
       fenceAndCloseStream: () => this.fenceAndCloseStream(),
       captureRequestedClientCommandIds: () => this.requestedClientCommandIds(),
       fetchSnapshot: (context) => this.fetchSnapshotStage(fetcher, context),
-      commitSnapshot: (stage) => this.commitSnapshotStage(stage),
+      commitSnapshot: (stage, context) => this.commitSnapshotStage(stage, context),
       beginManualRetry: () => {
+        this.silenceDelayMs = workerSilenceMs;
         this.continuityGuard = undefined;
         this.integrityGuard = undefined;
         this.replica.beginManualRetry();
@@ -160,21 +168,33 @@ export class FrontierViewController<K extends ProductionViewKind> {
 
   private commitSnapshotStage(
     stage: SnapshotStage<DataOfKind<K>>,
+    context: SnapshotAttemptContext,
   ): SnapshotCommitOutcome {
     switch (stage.kind) {
       case "decoded_snapshot": {
         const guard = this.continuityGuard;
         const next = stage.snapshot.effective;
-        // Replaying from a stale snapshot can repeat the same lost tail forever.
-        // Reject it before applying data or receipts. An explicit server resync
-        // can still correct a future cursor, and a new epoch can restart at zero.
-        if (
-          guard?.source === "heartbeat" && next.viewEpoch === guard.trusted.viewEpoch
-          && (next.viewCursor < guard.trusted.viewCursor || next.projectionVersion < guard.trusted.projectionVersion)
-        ) return { kind: "stopped_manual_revivable", disposition: "continuity_blocked" };
+        const previous = this.trustedCurrentState();
+        const silenceCheck = context.cause.kind === "sse_silence";
+        // A close or command reconciliation can queue behind an in-flight
+        // check. Compare each automatic read to the latest committed position.
+        // Only the current server resync may correct a future cursor.
+        const cause = context.cause;
+        const explicitResync = cause.kind === "continuity_discontinuity" && cause.discontinuity.source === "control";
+        const checkWorker = this.view.viewType === "worker_detail"
+          && cause.kind !== "initial" && cause.kind !== "manual_retry" && !explicitResync;
+        const checkHint = guard?.source === "heartbeat" && next.viewEpoch === guard.trusted.viewEpoch;
+        if (previous && (checkWorker || checkHint) && regresses(previous, next)) {
+          return { kind: "stopped_manual_revivable", disposition: "continuity_blocked" };
+        }
         const decision = this.replica.commitDecodedSnapshot(stage.snapshot);
         if (decision.kind === "committed") {
           if (guard && !samePosition(guard.trusted, next)) this.continuityGuard = undefined;
+          if (!previous || !samePosition(previous, next)) {
+            this.silenceDelayMs = workerSilenceMs;
+          } else if (silenceCheck) {
+            this.silenceDelayMs = Math.min(this.silenceDelayMs * 2, maxWorkerSilenceMs);
+          }
           return { kind: "committed" };
         }
         return this.handleSnapshotCommitDecision(decision);
@@ -223,6 +243,7 @@ export class FrontierViewController<K extends ProductionViewKind> {
     const stream = this.streamFactory(url);
     this.streamToken = token;
     this.stream = stream;
+    this.armSilenceCheck();
 
     stream.onopen = () => {
       if (!this.isCurrentStream(stream, token) || this.replica.getState().sync !== "ready") return;
@@ -237,8 +258,9 @@ export class FrontierViewController<K extends ProductionViewKind> {
       if (!this.isCurrentStream(stream, token)) return;
       const state = this.trustedCurrentState();
       if (!state) return;
-      const gap = this.view.decoder.decodeHeartbeatGap(sseFrame("projection_heartbeat", event), state);
-      if (gap) this.requestContinuityRecovery(gap);
+      const hint = this.view.decoder.decodeHeartbeat(sseFrame("projection_heartbeat", event), state);
+      if (hint === "current") this.armSilenceCheck(true);
+      else if (hint) this.requestContinuityRecovery(hint);
     });
     stream.addEventListener("transient_display_delta", (event) => {
       if (!this.isCurrentStream(stream, token)) return;
@@ -279,6 +301,7 @@ export class FrontierViewController<K extends ProductionViewKind> {
           if (commit.kind === "committed") {
             this.continuityGuard = undefined;
             this.integrityGuard = undefined;
+            this.armSilenceCheck(true);
             return;
           }
           if (commit.kind === "command_reconciliation_required") {
@@ -362,11 +385,16 @@ export class FrontierViewController<K extends ProductionViewKind> {
     this.publishLifecycle({ status: "reconnecting" });
   }
 
-  private handleAsynchronousCommandDecision(decision: ReplicaCommitDecision): void {
+  private handleAsynchronousCommandDecision(decision: CommandReconciliationSignal): void {
     if (decision.kind === "command_reconciliation_required") {
       this.requestAutomatic({ kind: "command_reconciliation", cause: decision.cause });
     } else if (decision.kind === "command_reconciliation_blocked") {
       this.stopPollutedStream("command_reconciliation_blocked");
+    } else if (
+      decision.kind === "observed_without_response" && this.stream
+      && this.view.viewType === "worker_detail" && decision.action === "accept"
+    ) {
+      this.requestAutomatic({ kind: "command_receipt_lookup" });
     }
   }
 
@@ -377,7 +405,21 @@ export class FrontierViewController<K extends ProductionViewKind> {
     this.coordinator.stopRecovery(disposition);
   }
 
+  private armSilenceCheck(renew = false): void {
+    const { stream, streamToken } = this;
+    if (this.view.viewType !== "worker_detail" || !stream || !streamToken) return;
+    clearTimeout(this.silenceTimer);
+    if (renew) this.silenceDelayMs = workerSilenceMs;
+    const timer = setTimeout(() => {
+      if (this.silenceTimer !== timer || !this.isCurrentStream(stream, streamToken)) return;
+      this.requestAutomatic({ kind: "sse_silence" });
+    }, this.silenceDelayMs);
+    this.silenceTimer = timer;
+  }
+
   private fenceAndCloseStream(): void {
+    clearTimeout(this.silenceTimer);
+    this.silenceTimer = undefined;
     const stream = this.stream;
     this.streamToken = undefined;
     this.stream = undefined;
@@ -449,6 +491,11 @@ function transportStage<K extends ProductionViewKind>(
 
 function sseFrame(eventName: string, event: MessageEvent<string>): ProjectionSSEFrame {
   return { eventName, lastEventId: event.lastEventId, data: event.data };
+}
+
+function regresses(previous: TrustedProjectionPosition, next: TrustedProjectionPosition): boolean {
+  if (next.viewEpoch !== previous.viewEpoch) return next.viewEpoch < previous.viewEpoch;
+  return next.viewCursor < previous.viewCursor || next.projectionVersion < previous.projectionVersion;
 }
 
 function samePosition(

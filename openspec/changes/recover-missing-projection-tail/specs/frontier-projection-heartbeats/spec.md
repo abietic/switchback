@@ -32,3 +32,46 @@ A heartbeat SHALL trigger snapshot recovery only when a valid current-stream hin
 
 - **WHEN** hints are absent, invalid, stale, foreign or match the applied position
 - **THEN** no additional read or reconnect is caused by those hints
+
+### Requirement: Reconcile an observed acceptance after an ambiguous HTTP result
+
+With an active subscription, Worker detail SHALL request one receipt check when an acceptance response is ambiguous and a committed delta binds the pending client ID to a server command ID. It MUST NOT settle the pending command from that delta alone, poll on repeated observations or repeat the submission.
+
+#### Scenario: The delta and response failure arrive in either order
+
+- **WHEN** both observations are present even though the stream keeps sending current heartbeats
+- **THEN** the page can show the projected Task state and checks the receipt with the original client ID, clearing the pending indicator only on a validated match
+
+#### Scenario: Incomplete evidence
+
+- **WHEN** the response is lost without a matching delta, or the matching delta arrives while HTTP is still pending
+- **THEN** neither observation alone triggers the receipt check and ordinary recovery remains available
+
+### Requirement: Check silent Worker streams independently
+
+A Worker detail page SHALL use a stream-scoped inactivity deadline to request an authoritative snapshot if the connection stays open without validated durable progress or a matching heartbeat. The deadline MUST NOT commit data, infer a missing event, resolve a command or resend an action.
+
+#### Scenario: Acceptance and heartbeats are both filtered
+
+- **WHEN** an acceptance is pending and the current Worker stream has stayed silent for three default heartbeat intervals
+- **THEN** the client fences that stream and requests a snapshot with pending client IDs, retaining the old state until validated reconciliation
+
+#### Scenario: Cleanup was lost after the normal close read
+
+- **WHEN** the close snapshot still shows a draining runtime and the new stream delivers neither the final delta nor a usable heartbeat
+- **THEN** the independent check can update runtime diagnostics without a reload, keeping the draft read-only and rejecting same-epoch cursor or version regression before applying receipts
+
+#### Scenario: The silence check returns conflicting receipts
+
+- **WHEN** a second read reconciles a command ID but returns an older epoch or a lower cursor or version in the committed epoch
+- **THEN** recovery stops without replacing data or settling the pending command
+
+#### Scenario: The outcome of a user action is unknown
+
+- **WHEN** the stream times out with an unresolved command and the same authorized action, scope and revision survive the check
+- **THEN** reconnecting blocks submission, and only an explicit retry after reconnect may reuse the original intent and key
+
+#### Scenario: An idle older peer emits only comments
+
+- **WHEN** consecutive silence checks return an unchanged position
+- **THEN** the client backs off without busy polling, resets after validated activity, and cancels old deadlines when a stream is replaced or the page leaves

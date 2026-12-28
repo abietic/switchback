@@ -52,6 +52,10 @@ export type ReplicaCommitDecision =
   | { readonly [replicaCommitBrand]: true; readonly kind: "command_reconciliation_blocked" }
   | { readonly [replicaCommitBrand]: true; readonly kind: "stale_decode_context" };
 
+export type CommandReconciliationSignal =
+  | ReplicaCommitDecision
+  | { readonly kind: "observed_without_response"; readonly action: string };
+
 export interface PendingCommand {
   clientCommandId?: string;
   commandId?: string;
@@ -93,6 +97,7 @@ interface ActiveCommand {
   commandId?: string;
   observedCommandId?: string;
   transportActive: boolean;
+  receiptCheckArmed?: boolean;
   settled: boolean;
 }
 
@@ -136,7 +141,7 @@ export class ClientViewReplica<T> {
   private activeCommands = new Map<string, ActiveCommand>();
   private observedServerCommands = new Map<string, { epoch: number; sequence: number }>();
   private commandReconciliation?: CommandReconciliationBasis;
-  private commandReconciliationListeners = new Set<(decision: ReplicaCommitDecision) => void>();
+  private commandReconciliationListeners = new Set<(decision: CommandReconciliationSignal) => void>();
 
   constructor(viewType: string, viewId: string) {
     this.viewType = viewType;
@@ -151,7 +156,7 @@ export class ClientViewReplica<T> {
   };
 
   subscribeCommandReconciliation = (
-    listener: (decision: ReplicaCommitDecision) => void,
+    listener: (decision: CommandReconciliationSignal) => void,
   ): (() => void) => {
     this.commandReconciliationListeners.add(listener);
     return () => this.commandReconciliationListeners.delete(listener);
@@ -244,6 +249,7 @@ export class ClientViewReplica<T> {
       epoch: decoded.effective.viewEpoch,
       cursor: decoded.effective.viewCursor,
     });
+    this.checkObservedCommand(commandPlan.matched);
     return committedDecision;
   }
 
@@ -289,6 +295,7 @@ export class ClientViewReplica<T> {
         throw new Error("client command transport is already active");
       }
       active.transportActive = true;
+      active.receiptCheckArmed = false;
     } else {
       if (this.activeCommands.size >= activeCommandLimit) {
         throw new Error("active client command admission limit reached");
@@ -356,6 +363,9 @@ export class ClientViewReplica<T> {
           this.activeCommands.delete(submission.clientCommandId);
           this.maybeClearCommandReconciliation();
           this.publishCommandState();
+        } else {
+          active.receiptCheckArmed = true;
+          this.checkObservedCommand(active);
         }
       }
       throw cause;
@@ -554,7 +564,15 @@ export class ClientViewReplica<T> {
     });
   }
 
-  private signalCommandReconciliation(decision: ReplicaCommitDecision): void {
+  // HTTP and the matching delta can arrive in either order. A delta alone
+  // cannot replace a lost response. Ask once for the authoritative receipt.
+  private checkObservedCommand(active?: ActiveCommand): void {
+    if (!active?.receiptCheckArmed || !active.observedCommandId || active.commandId || active.settled) return;
+    active.receiptCheckArmed = false;
+    this.signalCommandReconciliation({ kind: "observed_without_response", action: active.action });
+  }
+
+  private signalCommandReconciliation(decision: CommandReconciliationSignal): void {
     this.commandReconciliationListeners.forEach((listener) => listener(decision));
   }
 

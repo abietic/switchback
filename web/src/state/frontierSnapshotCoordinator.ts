@@ -8,7 +8,9 @@ export type SnapshotRecoveryCause =
   | { readonly kind: "initial" }
   | { readonly kind: "manual_retry" }
   | { readonly kind: "sse_transport" }
+  | { readonly kind: "sse_silence" }
   | { readonly kind: "command_stale" }
+  | { readonly kind: "command_receipt_lookup" }
   | {
       readonly kind: "continuity_discontinuity";
       readonly discontinuity: DecodedContinuityDiscontinuity;

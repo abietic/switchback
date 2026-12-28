@@ -269,7 +269,8 @@ test("accepts a delivered Task with exact projected revision authority", async (
   await verifyTaskAcceptance(page, "delta");
 });
 
-async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final") {
+async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final" | "silent" | "lost-response") {
+  if (delivery === "silent") await page.clock.install();
   await mockFrontier(page);
   const events = await installFrontierEventHarness(page);
   const snapshot = productionWorkerSnapshot("session-local-01");
@@ -280,7 +281,9 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
     await route.fulfill({
       status: 202,
       contentType: "application/json",
-      body: JSON.stringify({ command_id: "command-task-accept", status: "accepted" }),
+      body: delivery === "lost-response"
+        ? '{"command_id":'
+        : JSON.stringify({ command_id: "command-task-accept", status: "accepted" }),
     });
   });
   await page.goto("/workers/session-local-01");
@@ -290,9 +293,11 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
   const initial = await events.inspectSources();
   const readCount = reads.length;
   const accept = page.getByRole("button", { name: "Accept" });
-  if (delivery === "lost-final") await accept.tap();
+  if (delivery !== "delta") await accept.tap();
   else await accept.click();
-  await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry Task decision" });
+  if (delivery === "lost-response") await expect(retry).toBeEnabled();
+  else await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
   await expect(badge).toHaveText("Delivered");
   await expect(accept).toBeDisabled();
   // On mobile the composer stays mounted in the hidden conversation pane.
@@ -310,7 +315,7 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
   if (delivery === "delta") {
     await events.emitLatest("projection_delta", { ...delta, ...receipt });
   } else {
-    // The stream stays open. Only its next heartbeat reveals the missing acceptance.
+    // Hold the authoritative receipt so the badge and pending state can be checked separately.
     const detail = `/api/v1/views/worker_detail/${snapshot.view_id}`;
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -322,15 +327,26 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
       } });
     }, { times: 1 });
     try {
-      await events.emitLatest("projection_heartbeat", {
-        schema_version: "frontier.projection_heartbeat.v1",
-        view_type: snapshot.view_type, view_id: snapshot.view_id,
-        view_epoch: snapshot.view_epoch, view_cursor: delta.view_cursor,
-      });
+      if (delivery === "lost-response") {
+        await events.emitLatest("projection_delta", { ...delta, ...receipt });
+      } else if (delivery === "silent") {
+        await page.clock.fastForward(45_000);
+      } else {
+        await events.emitLatest("projection_heartbeat", {
+          schema_version: "frontier.projection_heartbeat.v1",
+          view_type: snapshot.view_type, view_id: snapshot.view_id,
+          view_epoch: snapshot.view_epoch, view_cursor: delta.view_cursor,
+        });
+      }
       await expect.poll(() => reads.length).toBe(readCount + 1);
       expect(new URL(reads.at(-1)!).searchParams.getAll("reconcile_client_command_id")).toEqual([receipt.client_command_id]);
-      await expect(badge).toHaveText("Delivered");
-      await expect(accept).toBeDisabled();
+      if (delivery === "lost-response") {
+        await expect(badge).toHaveText("Accepted");
+        await expect(accept).toHaveCount(0);
+      } else {
+        await expect(badge).toHaveText("Delivered");
+        await expect(accept).toBeDisabled();
+      }
       await expect(pending).toHaveText("1 pending");
     } finally {
       release();
@@ -345,6 +361,7 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
   await expect(badge).toHaveText("Accepted");
   await expect(badge).toBeVisible();
   await expect(pending).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
   await expect(page.getByText("交付已验收 · 归档只读", { exact: true })).toBeVisible();
   expect(reads).toHaveLength(readCount + (delivery === "delta" ? 0 : 1));
@@ -425,6 +442,51 @@ test.describe("mobile Worker session", () => {
   test("reconciles a lost acceptance on heartbeat without resubmitting", async ({ page }) => {
     await verifyTaskAcceptance(page, "lost-final");
   });
+  test("reconciles acceptance on a silent open stream without resubmitting", async ({ page }) => {
+    await verifyTaskAcceptance(page, "silent");
+  });
+  test("checks the receipt for a projected acceptance after a truncated 202 without resubmitting", async ({ page }) => {
+    await verifyTaskAcceptance(page, "lost-response");
+  });
+  test("preserves the exact unknown decision during a silent reconnect and never retries automatically", async ({ page }) => {
+    await page.clock.install();
+    await mockFrontier(page);
+    const events = await installFrontierEventHarness(page);
+    const requests: Record<string, unknown>[] = [];
+    await page.route("**/api/v1/tasks/task-switchback-counter/accept", async (route) => {
+      requests.push(route.request().postDataJSON());
+      if (requests.length === 1) return route.abort("failed");
+      await route.fulfill({ status: 202, json: { command_id: "command-task-accept", status: "accepted" } });
+    });
+    await page.goto("/workers/session-local-01");
+    const accept = page.getByRole("button", { name: "Accept", exact: true });
+    await accept.tap();
+    const retry = page.getByRole("button", { name: "Retry Task decision" });
+    await expect(retry).toBeEnabled();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const detail = "/api/v1/views/worker_detail/session-local-01";
+    await page.route((url) => url.pathname === detail, async (route) => {
+      await held;
+      await route.fallback();
+    }, { times: 1 });
+    const check = page.waitForRequest((req) => new URL(req.url()).pathname === detail);
+    try {
+      await page.clock.fastForward(45_000);
+      expect(new URL((await check).url()).searchParams.get("reconcile_client_command_id"))
+        .toBe(requests[0].idempotency_key);
+      await expect(retry).toBeDisabled();
+    } finally {
+      release();
+    }
+    await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
+    await expect(retry).toBeEnabled();
+    await expect(accept).toBeDisabled();
+    expect(requests).toHaveLength(1);
+    await retry.tap();
+    await expect.poll(() => requests.length).toBe(2);
+    expect(requests[1]).toEqual(requests[0]);
+  });
   test("updates Runtime in place and keeps the draft read-only across panes", async ({ page }) => {
     await verifySessionClose(page, "phone");
   });
@@ -440,13 +502,17 @@ test.describe("mobile Worker session", () => {
   test("recovers a silently lost final event from a later heartbeat on the phone", async ({ page }) => {
     await verifySessionClose(page, "phone", "skip-final");
   });
+  test("recovers cleanup on a silent open stream after the ordinary close read", async ({ page }) => {
+    await verifySessionClose(page, "phone", "silent");
+  });
 });
 
 async function verifySessionClose(
   page: Page,
   layout: "desktop" | "phone",
-  order: "receipt-first" | "event-first" | "snapshot-first" | "skip-draining" | "skip-final" = "receipt-first",
+  order: "receipt-first" | "event-first" | "snapshot-first" | "skip-draining" | "skip-final" | "silent" = "receipt-first",
 ) {
+  if (order === "silent") await page.clock.install();
   const phone = layout === "phone";
   const activate = (button: Locator) => phone ? button.tap() : button.click();
   const tapPane = (name: string) => page.getByRole("button", { name, exact: true }).tap();
@@ -516,9 +582,9 @@ async function verifySessionClose(
   }
 
   async function recoverGap() {
-    const lostFinal = order === "skip-final";
-    if (lostFinal) await publish("Draining");
-    else advance("Draining");
+    const lostFinal = order === "skip-final" || order === "silent";
+    if (order === "skip-final") await publish("Draining");
+    else if (!lostFinal) advance("Draining");
     const final = advance("No active runtime");
     let releaseRead!: () => void;
     const held = new Promise<void>((resolve) => { releaseRead = resolve; });
@@ -528,7 +594,9 @@ async function verifySessionClose(
     }, { times: 1 });
     const recovery = page.waitForRequest((req) => new URL(req.url()).pathname === detailPath);
     try {
-      if (lostFinal) {
+      if (order === "silent") {
+        await page.clock.fastForward(45_000);
+      } else if (lostFinal) {
         await events.emitLatest("projection_heartbeat", {
           schema_version: "frontier.projection_heartbeat.v1",
           view_type: snapshot.view_type, view_id: session,
@@ -571,7 +639,7 @@ async function verifySessionClose(
     await expect(page.getByText("正在关闭会话…")).toBeVisible();
     if (order === "event-first") await publish("Draining");
     // The close GET can include a state the original stream never delivered.
-    if (order === "snapshot-first") advance("Draining");
+    if (order === "snapshot-first" || order === "silent") advance("Draining");
     if (!phone) {
       await diagnostics.click();
       await expect(page.locator('section[aria-label="Diagnostics"]')).toHaveCount(0);
@@ -587,7 +655,7 @@ async function verifySessionClose(
   await expect(page.locator(".studio-task-header .status-badge")).toHaveText("Accepted");
   const refreshed = await refresh;
   expect(refreshed.ok()).toBe(true);
-  const draining = order === "event-first" || order === "snapshot-first";
+  const draining = order === "event-first" || order === "snapshot-first" || order === "silent";
   expect(await refreshed.json()).toMatchObject({
     view_cursor: snapshot.view_cursor,
     data: { session_revision: snapshot.data.session_revision, runtime_health: snapshot.data.runtime_health },
@@ -610,7 +678,7 @@ async function verifySessionClose(
   expect(stream.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${snapshot.view_cursor}`);
   // A successful close always triggers one detail read, even on a healthy stream.
   expect(reads).toHaveLength(initialReads + 1);
-  const gap = order === "skip-draining" || order === "skip-final";
+  const gap = order === "skip-draining" || order === "skip-final" || order === "silent";
   if (gap) {
     await recoverGap();
   } else {
