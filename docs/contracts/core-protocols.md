@@ -758,11 +758,15 @@ P0 durable event types 至少包含 `view.entity_upserted.v1`、`view.entity_rem
 
 Invariants:
 
-- SSE id MUST 为 `view_epoch:view_cursor`；客户端用 `Last-Event-ID` 请求 cursor 之后的 replay。
+- 可回放的 ProjectionDelta 的 SSE id MUST 为 `view_epoch:view_cursor`。客户端用 `Last-Event-ID` 请求 cursor 之后的 replay。
 - Client MUST 仅在 epoch 相等且 local version 等于 base version 时应用 delta；成功后才推进本地 version/cursor。
 - 重复 `delta_id` 或已应用 cursor MUST 幂等忽略；gap/base mismatch MUST 停止 reducer 并请求 resync。
 - ProjectionDelta MUST NOT 直接暴露 IntegrationEvent、TraceRecord、MQ payload、CDC row 或通用 JSON Patch path。
-- Heartbeat MUST NOT 推进 view cursor/version；Command 与 Artifact bytes MUST NOT 通过 SSE 传输。
+- 心跳 MUST NOT 推进 View 游标或版本。Command 与 Artifact bytes MUST NOT 通过 SSE 传输。
+
+[Frontier](../../internal/frontier/sse/handler.go) 默认每 15 秒在注释心跳之后发一条可选的 `projection_heartbeat`，不带 SSE `id`。数据为 `schema_version=frontier.projection_heartbeat.v1`、`view_type`、`view_id`、`view_epoch`、`view_cursor`。游标从本次订阅起点开始，只随整批写入和刷新成功而前进。该提示不入库、不回放，也不表示客户端已收到事件。
+
+[客户端](../../web/src/projections/viewRuntime.ts) 只比较当前连接、同一 View 和同一 epoch 的有效提示。提示游标领先已应用游标时，按现有次数限制补取快照。缺少提示、提示非法或游标未领先时，不额外请求详情。
 
 ## ProjectionControlEvent v1
 

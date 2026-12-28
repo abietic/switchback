@@ -388,12 +388,15 @@ test.describe("mobile Worker session", () => {
   test("waits for an authoritative snapshot when the Draining event is missing", async ({ page }) => {
     await verifySessionClose(page, "phone", "skip-draining");
   });
+  test("recovers a silently lost final event from a later heartbeat on the phone", async ({ page }) => {
+    await verifySessionClose(page, "phone", "skip-final");
+  });
 });
 
 async function verifySessionClose(
   page: Page,
   layout: "desktop" | "phone",
-  order: "receipt-first" | "event-first" | "snapshot-first" | "skip-draining" = "receipt-first",
+  order: "receipt-first" | "event-first" | "snapshot-first" | "skip-draining" | "skip-final" = "receipt-first",
 ) {
   const phone = layout === "phone";
   const activate = (button: Locator) => phone ? button.tap() : button.click();
@@ -464,8 +467,9 @@ async function verifySessionClose(
   }
 
   async function recoverGap() {
-    // The server advanced twice but only the second delta reached the browser.
-    advance("Draining");
+    const lostFinal = order === "skip-final";
+    if (lostFinal) await publish("Draining");
+    else advance("Draining");
     const final = advance("No active runtime");
     let releaseRead!: () => void;
     const held = new Promise<void>((resolve) => { releaseRead = resolve; });
@@ -475,9 +479,17 @@ async function verifySessionClose(
     }, { times: 1 });
     const recovery = page.waitForRequest((req) => new URL(req.url()).pathname === detailPath);
     try {
-      await events.emitLatest("projection_delta", final);
+      if (lostFinal) {
+        await events.emitLatest("projection_heartbeat", {
+          schema_version: "frontier.projection_heartbeat.v1",
+          view_type: snapshot.view_type, view_id: session,
+          view_epoch: snapshot.view_epoch, view_cursor: snapshot.view_cursor,
+        });
+      } else {
+        await events.emitLatest("projection_delta", final);
+      }
       expect((await recovery).method()).toBe("GET");
-      await expect(runtime("Awaiting refresh")).toBeInViewport({ ratio: 1 });
+      await expect(runtime(lostFinal ? "Draining" : "Awaiting refresh")).toBeInViewport({ ratio: 1 });
       await expect(runtime("No active runtime")).toHaveCount(0);
       await expectReadOnly();
     } finally {
@@ -549,7 +561,8 @@ async function verifySessionClose(
   expect(stream.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${snapshot.view_cursor}`);
   // A successful close always triggers one detail read, even on a healthy stream.
   expect(reads).toHaveLength(initialReads + 1);
-  if (order === "skip-draining") {
+  const gap = order === "skip-draining" || order === "skip-final";
+  if (gap) {
     await recoverGap();
   } else {
     if (order === "receipt-first") await publish("Draining");
@@ -564,7 +577,7 @@ async function verifySessionClose(
   if (phone) await tapPane("交付产物");
   await expect(runtime("No active runtime")).toBeInViewport({ ratio: 1 });
   expect(await page.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
-  expect(reads).toHaveLength(initialReads + (order === "skip-draining" ? 2 : 1));
+  expect(reads).toHaveLength(initialReads + (gap ? 2 : 1));
   expect(requests).toEqual([{ expected_session_revision: data.session_revision, idempotency_key: expect.any(String) }]);
 }
 

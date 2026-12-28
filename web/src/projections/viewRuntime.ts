@@ -110,6 +110,14 @@ export type DeltaResyncReason =
 export type DecodedContinuityDiscontinuity =
   | {
       readonly [decodedProjectionBrand]: true;
+      readonly source: "heartbeat";
+      readonly reason: "cursor_gap";
+      readonly key: string;
+      readonly trusted: TrustedProjectionPosition;
+      readonly incoming: { readonly viewEpoch: number; readonly viewCursor: number };
+    }
+  | {
+      readonly [decodedProjectionBrand]: true;
       readonly source: "delta";
       readonly reason: DeltaResyncReason;
       readonly key: string;
@@ -193,6 +201,10 @@ export interface BoundViewProjectionRuntimeDecoder<T> {
     frame: ProjectionSSEFrame,
     current: TrustedViewProjectionState<T>,
   ) => DecodedDeltaDecision<T>;
+  readonly decodeHeartbeatGap: (
+    frame: ProjectionSSEFrame,
+    current: TrustedViewProjectionState<T>,
+  ) => DecodedContinuityDiscontinuity | undefined;
   readonly decodeControlFrame: (
     frame: ProjectionSSEFrame,
     current: TrustedViewProjectionState<T>,
@@ -491,6 +503,31 @@ export function internalCreateViewProjectionRuntimeDecoder<T>(
         }, "delta", expectedIdentity);
       } catch (error: unknown) {
         throw attachDeltaIntegrityFailure(error, frame, expectedIdentity);
+      }
+    },
+    decodeHeartbeatGap(frame, current) {
+      // An id-less event inherits lastEventId. Only the position in the hint
+      // describes what this stream flushed, and it cannot authorize a commit.
+      if (frame.eventName !== "projection_heartbeat") return;
+      try {
+        const record = parseFrameRecord(frame, "control", expectedIdentity);
+        if (record.schema_version !== "frontier.projection_heartbeat.v1") return;
+        validateBoundIdentity(record, "control", expectedIdentity);
+        const viewEpoch = requirePositiveSafeInteger(record.view_epoch, "control", expectedIdentity);
+        const viewCursor = requireNonNegativeSafeInteger(record.view_cursor, "control", expectedIdentity);
+        const trusted = requireTrustedPosition(current, "control", expectedIdentity);
+        if (viewEpoch !== trusted.viewEpoch || viewCursor <= trusted.viewCursor) return;
+        return canonicalFreeze<DecodedContinuityDiscontinuity>({
+          [decodedProjectionBrand]: true,
+          source: "heartbeat",
+          reason: "cursor_gap",
+          key: `heartbeat:${viewEpoch}:${trusted.viewCursor}:${trusted.projectionVersion}:${viewCursor}`,
+          trusted,
+          incoming: { viewEpoch, viewCursor },
+        }, "control", expectedIdentity);
+      } catch (error) {
+        // Invalid optional hints cannot invalidate durable data or trigger a read.
+        if (!(error instanceof ViewProjectionDecodeError)) throw error;
       }
     },
     decodeControlFrame(frame, current) {

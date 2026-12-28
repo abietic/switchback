@@ -148,6 +148,79 @@ describe("bound FrontierViewController", () => {
     controller.stop();
   });
 
+  const heartbeat = {
+    schema_version: "frontier.projection_heartbeat.v1",
+    view_type: "worker_detail", view_id: WORKER_SESSION_ID,
+    view_epoch: 1, view_cursor: 2,
+  };
+
+  it("recovers a missing tail only from a valid leading heartbeat on the current stream", async () => {
+    const second = deferred<Response>();
+    const replica = workerReplica();
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
+      .mockImplementationOnce(async () => second.promise);
+    const { controller, streams, urls } = controllerHarness(replica, [], [], fetcher);
+    controller.start();
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    const stream = streams[0];
+    stream.open();
+    const submit = vi.fn(async () => ({ command_id: "server-accept" }));
+    await replica.submitCommand({
+      clientCommandId: "client-accept",
+      action: "task.accept",
+      submit,
+      isDefinitiveFailure: () => false,
+    });
+    const before = replica.getState();
+    expect(before.pendingCommands).toHaveLength(1);
+    for (const patch of [
+      { schema_version: "unknown" }, { view_id: "different" }, { view_type: "task_summary" },
+      { view_epoch: 2 }, { view_epoch: "1" }, { view_cursor: "2" }, { view_cursor: 2.5 },
+      { view_cursor: 2 ** 53 }, { view_cursor: 0 }, { view_cursor: 1 },
+    ]) stream.emit("projection_heartbeat", { ...heartbeat, ...patch });
+    expect(replica.getState()).toBe(before);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // The first delta disappeared. EventSource still has an empty lastEventId.
+    stream.emit("projection_heartbeat", heartbeat);
+    expect(stream.closed).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(replica.getState().cursor).toEqual(before.cursor);
+    expect(replica.getState().data).toBe(before.data);
+    expect(replica.getState().pendingCommands).toEqual(before.pendingCommands);
+    expect(fetcher.mock.calls[1][0]).toContain("?reconcile_client_command_id=client-accept");
+
+    second.resolve(jsonResponse(workerSnapshot({
+      view_cursor: 2, projection_version: 2,
+      command_receipts: [{ client_command_id: "client-accept", command_id: "server-accept" }],
+    })));
+    await vi.waitFor(() => expect(streams).toHaveLength(2));
+    expect(replica.getState().pendingCommands).toEqual([]);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(urls[1]).toContain("cursor=1%3A2");
+    stream.emit("projection_heartbeat", { ...heartbeat, view_cursor: 3 });
+    streams[1].emit("projection_heartbeat", heartbeat);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(streams[1].closed).toBe(false);
+    controller.stop();
+  });
+
+  it("bounds repeated heartbeat recovery when the replacement snapshot made no progress", async () => {
+    const { controller, streams, fetcher, lifecycle } = controllerHarness(workerReplica(), [
+      workerSnapshot(), workerSnapshot(),
+    ]);
+    controller.start();
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    streams[0].emit("projection_heartbeat", heartbeat);
+    await vi.waitFor(() => expect(streams).toHaveLength(2));
+    streams[1].emit("projection_heartbeat", heartbeat);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(streams[1].closed).toBe(true);
+    expect(lifecycle.at(-1)?.status).toBe("error");
+    controller.stop();
+  });
+
   it("fences old Delta/open/error callbacks before an automatic Snapshot attempt", async () => {
     const second = deferred<Response>();
     const replica = workerReplica();

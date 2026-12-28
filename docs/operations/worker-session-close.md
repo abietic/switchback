@@ -59,12 +59,15 @@ switchback-backend close-worker-session \
 
 ### 这次更新靠推送还是补取
 
-要核对 SSE，在点「验收」前打开浏览器 Network，保留同一会话的 `worker_detail/<session-id>` 详情请求及其 `/events` 流。记录每次请求的起止时间、流的起点和实际收到的事件。只看页面没刷新，无法区分下面三种情况。
+要核对 SSE，在点「验收」前打开浏览器 Network，保留同一会话的 `worker_detail/<session-id>` 详情请求及其 `/events` 流。记录每次请求的起止时间、流的起点和实际收到的事件。按更新前后收到的内容判断。
 
 | 看到的顺序 | 能确认什么 |
 | --- | --- |
 | 详情仍旧，事件先带来新状态，原页随之更新 | 有推送证据。验收时用 `202` 回执的 `command_id` 配对事件，核对页头 `Accepted` 和原 Task 的 `completed` |
 | 关闭成功后，自动读取的详情已带新状态 | [工作台](../../web/src/features/worker/components/SessionCloseControl.tsx)会主动读一次详情并重连。可确认原页更新，无法据此确认被快照覆盖的事件是否送达 |
 | 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
+| 停在 `Draining`，随后 `projection_heartbeat` 的游标领先，第二次读详情后才更新 | 末帧没有应用。确认补取返回前仍只读，返回后从快照游标重连。心跳本身不更新 Runtime |
 
-从每条流的起点逐条核对 `projection_delta`。同一 `view_epoch` 内，去重后 `view_cursor` 应逐一递增，`base_projection_version` 要接上上一版。用事件 ID 与[同一游标的回放](../../internal/frontier/sse/handler.go)对照。[这次实单](../status/README.md#实单收到哪些推送)的旧流收到 `1:13`，快照读到 `1:14`，新流从这里接上并收到 `1:15`。两条事件可能对应同一 Session revision，没看到 `Draining` 本身不能证明漏发。只有心跳、缺少后续事件时，另查服务端最新游标。
+从每条流的起点逐条核对 `projection_delta`。同一 `view_epoch` 内，去重后 `view_cursor` 应逐一递增，`base_projection_version` 要接上上一版。用事件 ID 与[同一游标的回放](../../internal/frontier/sse/handler.go)对照。两次[实单对照](../status/README.md#实单收到哪些推送)的关闭快照都是 `1:14`，新流都收到 `1:15`，只有一次在旧流上也收到了 `1:14`。不同事件可能对应同一 Session revision。单凭页面没出现 `Draining` 无法判断是否漏发。
+
+**还有心跳，为什么不更新？** 同一条流上，把 `projection_heartbeat` 数据中的 `view_cursor` 与同一 View、同一 epoch 已应用的游标比较。事件没有自己的 `id`，浏览器的 `lastEventId` 可能沿用上一帧。默认间隔为 15 秒。[双端升级](../status/README.md#只丢末帧还有心跳怎么办)后才能利用这条提示。如果下游也过滤了提示，单靠注释心跳仍无法发现缺口。保留原页记录，另读详情并从最后确认的游标回放，别重复提交关闭。

@@ -2177,10 +2177,10 @@ func taskPrompt(spec contractsv1.TaskSpec) string {
 			builder.WriteByte('\n')
 		}
 	}
-	builder.WriteString("\nIf this task requests several independent reports, deliver them together in your final response. ")
-	builder.WriteString("Start with a line containing only :::switchback-reports-v1, followed by a JSON array of objects with key and markdown fields. ")
-	builder.WriteString("Use one stable ASCII key per report, starting with a letter or digit and containing only letters, digits, dots, underscores or hyphens (up to 64 characters). ")
-	builder.WriteString("Use ordinary Markdown for a single report.")
+	builder.WriteString("\nFor a single report, return the Markdown directly, without a report marker or JSON wrapper.\n")
+	builder.WriteString("Only when the user requests multiple independent reports, start the final response with a line containing only :::switchback-reports-v1. ")
+	builder.WriteString("Follow it with a JSON array of objects with key and markdown fields. ")
+	builder.WriteString("Use one stable ASCII key per report, starting with a letter or digit and containing only letters, digits, dots, underscores or hyphens (up to 64 characters).")
 	return strings.TrimSpace(builder.String())
 }
 

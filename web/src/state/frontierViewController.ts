@@ -232,6 +232,13 @@ export class FrontierViewController<K extends ProductionViewKind> {
       if (!this.isCurrentStream(stream, token)) return;
       this.handleDeltaFrame(event);
     });
+    stream.addEventListener("projection_heartbeat", (event) => {
+      if (!this.isCurrentStream(stream, token)) return;
+      const state = this.trustedCurrentState();
+      if (!state) return;
+      const gap = this.view.decoder.decodeHeartbeatGap(sseFrame("projection_heartbeat", event), state);
+      if (gap) this.requestContinuityRecovery(gap);
+    });
     stream.addEventListener("transient_display_delta", (event) => {
       if (!this.isCurrentStream(stream, token)) return;
       const transient = decodeTransient(event.data);
