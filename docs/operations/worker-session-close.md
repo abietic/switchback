@@ -64,13 +64,14 @@ switchback-backend close-worker-session \
 | 看到的顺序 | 能确认什么 |
 | --- | --- |
 | 详情仍旧，事件先带来新状态，原页随之更新 | 有推送证据。验收时用 `202` 回执的 `command_id` 配对事件，核对页头 `Accepted` 和原 Task 的 `completed` |
+| `202` 正文截断，验收事件先把页头更新为 `Accepted` | 记录事件中的两个命令标识。页面会[核对一次回执](../../web/src/state/clientViewReplica.ts)，返回前页头已更新，对话面板的 DOM 仍有 `1 pending` |
 | 验收返回 `202`，原流没收到验收事件，心跳游标领先 | 先别关闭会话。核对补取详情前仍为 `Delivered`，收到快照后才显示 `Accepted`。另查原 Task 的 `completed` 和下方命令回执 |
 | 关闭成功后，自动读取的详情已带新状态 | [工作台](../../web/src/features/worker/components/SessionCloseControl.tsx)会主动读一次详情并重连。可确认原页更新，无法据此确认被快照覆盖的事件是否送达 |
 | 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
 | 停在 `Draining`，随后 `projection_heartbeat` 的游标领先，第二次读详情后才更新 | 末帧没有应用。确认补取返回前仍只读，返回后从快照游标重连。心跳本身不更新 Runtime |
 | 连接未断，验收或回收帧和带游标的心跳都没到 | 记录最后一次有效提示或新进度、原流关闭和详情 GET 的时间。等快照返回才核对页头或 Runtime。若关闭时已收到 `Draining`，等待期间草稿应保持只读 |
 
-**验收命令确认了吗？** 在提交验收的页面，把原请求的 `idempotency_key` 和详情 GET 的 `reconcile_client_command_id` 配对。在快照的 `command_receipts` 中找同一个 `client_command_id`，核对同一条记录的 `command_id` 与 `202` 回执一致。手机上先记录页头变化，再切到「对话与过程」。若页头已是 `Accepted`，输入区仍有 `1 pending`，先查这条回执，别再次验收。
+**验收命令确认了吗？** 在提交验收的页面，把原请求的 `idempotency_key` 和详情 GET 的 `reconcile_client_command_id` 配对。在快照的 `command_receipts` 中找同一个 `client_command_id`，将同一条记录的 `command_id` 与 `202` 回执比对。若回执正文不完整，改用验收事件中与原幂等键配对的 `command_id`。手机上先记录页头变化，再切到「对话与过程」。若页头已是 `Accepted`，输入区仍有 `1 pending`，先查这条回执，别再次验收。
 
 从每条流的起点逐条核对 `projection_delta`。同一 `view_epoch` 内，去重后 `view_cursor` 应逐一递增，`base_projection_version` 要接上上一版。用事件 ID 与[同一游标的回放](../../internal/frontier/sse/handler.go)对照。前两次[实单对照](../status/README.md#实单收到哪些推送)的关闭快照都是 `1:14`，新流都收到 `1:15`，只有一次在旧流上也收到了 `1:14`。[下一单](../status/README.md#实单丢掉验收和回收帧后会怎样)的回收帧是 `1:16`。不要用固定帧号推断状态。单凭页面没出现 `Draining` 无法判断是否漏发。
 

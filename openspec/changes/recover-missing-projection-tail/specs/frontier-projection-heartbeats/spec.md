@@ -33,6 +33,20 @@ A heartbeat SHALL trigger snapshot recovery only when a valid current-stream hin
 - **WHEN** hints are absent, invalid, stale, foreign or match the applied position
 - **THEN** no additional read or reconnect is caused by those hints
 
+### Requirement: Reconcile an observed acceptance after an ambiguous HTTP result
+
+With an active subscription, Worker detail SHALL request one receipt check when an acceptance response is ambiguous and a committed delta binds the pending client ID to a server command ID. It MUST NOT settle the pending command from that delta alone, poll on repeated observations or repeat the submission.
+
+#### Scenario: The delta and response failure arrive in either order
+
+- **WHEN** both observations are present even though the stream keeps sending current heartbeats
+- **THEN** the page can show the projected Task state and checks the receipt with the original client ID, clearing the pending indicator only on a validated match
+
+#### Scenario: Incomplete evidence
+
+- **WHEN** the response is lost without a matching delta, or the matching delta arrives while HTTP is still pending
+- **THEN** neither observation alone triggers the receipt check and ordinary recovery remains available
+
 ### Requirement: Check silent Worker streams independently
 
 A Worker detail page SHALL use a stream-scoped inactivity deadline to request an authoritative snapshot if the connection stays open without validated durable progress or a matching heartbeat. The deadline MUST NOT commit data, infer a missing event, resolve a command or resend an action.

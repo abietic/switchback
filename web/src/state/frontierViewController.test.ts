@@ -206,6 +206,127 @@ describe("bound FrontierViewController", () => {
     controller.stop();
   });
 
+  const acceptedIds = { client_command_id: "lost-accept", command_id: "server-accept" };
+
+  it.each(["response first", "delta first"])("checks a projected acceptance after an ambiguous response (%s)", async (order) => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const receipt = deferred<Response>();
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
+      .mockReturnValueOnce(receipt.promise);
+    const { controller, streams, urls } = controllerHarness(replica, [], [], fetcher);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    streams[0].open();
+    const http = deferred<{ command_id: string }>();
+    const submit = vi.fn(() => http.promise);
+    const result = replica.submitCommand({
+      clientCommandId: acceptedIds.client_command_id, action: "accept", submit, isDefinitiveFailure: () => false,
+    });
+    const loseResponse = async () => {
+      http.reject(new Error("truncated response"));
+      await expect(result).rejects.toThrow("truncated response");
+    };
+    const emit = () => streams[0].emit("projection_delta", workerDelta(acceptedIds), "1:2");
+    if (order === "response first") await loseResponse();
+    else emit();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    if (order === "response first") emit();
+    else await loseResponse();
+
+    expect(replica.getState().cursor?.sequence).toBe(2);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1][0]).toContain("?reconcile_client_command_id=lost-accept");
+    expect(replica.getState().pendingCommands).toHaveLength(1);
+    expect(streams[0].closed).toBe(true);
+    receipt.resolve(jsonResponse(workerSnapshot({
+      view_cursor: 2, projection_version: 2, command_receipts: [acceptedIds],
+    })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replica.getState().pendingCommands).toEqual([]);
+    expect(urls[1]).toContain("cursor=1%3A2");
+    expect(submit).toHaveBeenCalledTimes(1);
+    controller.stop();
+  });
+
+  it.each(["older position", "conflicting command"])("rejects a receipt with %s after a lost response", async (failure) => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const stale = workerSnapshot({ command_receipts: [acceptedIds] });
+    const conflict = workerSnapshot({
+      view_cursor: 2, projection_version: 2,
+      command_receipts: [{ ...acceptedIds, command_id: "another" }],
+    });
+    const { controller, fetcher, streams, lifecycle } = controllerHarness(replica, [
+      workerSnapshot(), ...(failure === "older position" ? [stale] : [conflict, conflict]),
+    ]);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(replica.submitCommand({
+      clientCommandId: acceptedIds.client_command_id, action: "accept",
+      submit: async () => { throw new Error("lost"); }, isDefinitiveFailure: () => false,
+    })).rejects.toThrow("lost");
+    streams[0].emit("projection_delta", workerDelta(acceptedIds), "1:2");
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(replica.getState().cursor?.sequence).toBe(2);
+    expect(replica.getState().pendingCommands).toHaveLength(1);
+    expect(fetcher).toHaveBeenCalledTimes(failure === "older position" ? 2 : 3);
+    expect(lifecycle.at(-1)?.status).toBe("error");
+    expect(streams).toHaveLength(1);
+    controller.stop();
+  });
+
+  it("keeps the pending acceptance without a receipt and does not loop on repeated evidence", async () => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const { controller, streams, fetcher } = controllerHarness(replica, [
+      workerSnapshot(), workerSnapshot({ view_cursor: 2, projection_version: 2 }),
+    ]);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const submit = vi.fn(async () => { throw new Error("lost"); });
+    await expect(replica.submitCommand({
+      clientCommandId: acceptedIds.client_command_id, action: "accept", submit, isDefinitiveFailure: () => false,
+    })).rejects.toThrow("lost");
+    streams[0].emit("projection_delta", workerDelta(acceptedIds), "1:2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(streams).toHaveLength(2);
+    streams[1].emit("projection_delta", workerDelta({
+      ...acceptedIds, delta_id: "next-3", view_cursor: 3, base_projection_version: 2, result_projection_version: 3,
+    }), "1:3");
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      streams[1].emit("projection_heartbeat", { ...heartbeat, view_cursor: 3 });
+    }
+    expect(replica.getState().cursor?.sequence).toBe(3);
+    expect(replica.getState().pendingCommands).toHaveLength(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenCalledTimes(1);
+    controller.stop();
+  });
+
+  it.each([
+    ["accept", { command_id: "server-accept" }],
+    ["accept", { ...acceptedIds, client_command_id: "another" }],
+    ["steer", acceptedIds],
+  ] as const)("skips speculative receipt checks for %s with %j", async (action, ids) => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const { controller, streams, fetcher } = controllerHarness(replica, [workerSnapshot()]);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(replica.submitCommand({
+      clientCommandId: acceptedIds.client_command_id, action, submit: async () => { throw new Error("lost"); },
+      isDefinitiveFailure: () => false,
+    })).rejects.toThrow("lost");
+    streams[0].emit("projection_delta", workerDelta(ids), "1:2");
+    streams[0].emit("projection_heartbeat", heartbeat);
+    expect(replica.getState().cursor?.sequence).toBe(2);
+    expect(replica.getState().pendingCommands).toHaveLength(1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    controller.stop();
+  });
 
   it("checks a silent Worker stream without resolving or resending a pending command", async () => {
     vi.useFakeTimers();

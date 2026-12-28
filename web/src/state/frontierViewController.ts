@@ -17,7 +17,7 @@ import {
   type TrustedProjectionPosition,
   type TrustedViewProjectionState,
 } from "../projections/viewRuntime";
-import type { ClientViewReplica, ReplicaCommitDecision } from "./clientViewReplica";
+import type { ClientViewReplica, CommandReconciliationSignal, ReplicaCommitDecision } from "./clientViewReplica";
 import {
   FrontierSnapshotCoordinator,
   type SnapshotAttemptContext,
@@ -385,11 +385,16 @@ export class FrontierViewController<K extends ProductionViewKind> {
     this.publishLifecycle({ status: "reconnecting" });
   }
 
-  private handleAsynchronousCommandDecision(decision: ReplicaCommitDecision): void {
+  private handleAsynchronousCommandDecision(decision: CommandReconciliationSignal): void {
     if (decision.kind === "command_reconciliation_required") {
       this.requestAutomatic({ kind: "command_reconciliation", cause: decision.cause });
     } else if (decision.kind === "command_reconciliation_blocked") {
       this.stopPollutedStream("command_reconciliation_blocked");
+    } else if (
+      decision.kind === "observed_without_response" && this.stream
+      && this.view.viewType === "worker_detail" && decision.action === "accept"
+    ) {
+      this.requestAutomatic({ kind: "command_receipt_lookup" });
     }
   }
 

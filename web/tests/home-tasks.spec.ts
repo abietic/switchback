@@ -86,12 +86,12 @@ test("Home exposes loading, empty, and retryable error DOM without sample record
   await expect(page.getByText("Confirm the Home dashboard contract")).toHaveCount(0);
 
   let attempts = 0;
+  let available = false;
   await page.unroute("**/api/v1/views/home_dashboard/index");
   await page.route("**/api/v1/views/home_dashboard/index", async (route) => {
     attempts += 1;
-    // React StrictMode starts two controllers during the initial mount. Both
-    // must fail so only the live controller owns the visible error.
-    if (attempts <= 2) {
+    // Development can mount twice. Keep the endpoint down until the user retries.
+    if (!available) {
       await route.fulfill({ status: 503, contentType: "text/plain", body: "unavailable" });
       return;
     }
@@ -104,9 +104,12 @@ test("Home exposes loading, empty, and retryable error DOM without sample record
   await page.reload();
   await expect(page.getByRole("alert"))
     .toContainText("Frontier snapshot is temporarily unavailable.");
+  const initialAttempts = attempts;
+  expect([1, 2]).toContain(initialAttempts);
+  available = true;
   await page.getByRole("button", { name: "Retry Home dashboard" }).click();
   await expect(page.getByRole("heading", { name: "Needs your attention" })).toBeVisible();
-  expect(attempts).toBe(3);
+  expect(attempts).toBe(initialAttempts + 1);
 });
 
 test("Home and Tasks remain responsive and keep their single authoritative View identities", async ({ page }) => {

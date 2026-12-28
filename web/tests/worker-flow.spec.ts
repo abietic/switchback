@@ -269,7 +269,7 @@ test("accepts a delivered Task with exact projected revision authority", async (
   await verifyTaskAcceptance(page, "delta");
 });
 
-async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final" | "silent") {
+async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final" | "silent" | "lost-response") {
   if (delivery === "silent") await page.clock.install();
   await mockFrontier(page);
   const events = await installFrontierEventHarness(page);
@@ -281,7 +281,9 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
     await route.fulfill({
       status: 202,
       contentType: "application/json",
-      body: JSON.stringify({ command_id: "command-task-accept", status: "accepted" }),
+      body: delivery === "lost-response"
+        ? '{"command_id":'
+        : JSON.stringify({ command_id: "command-task-accept", status: "accepted" }),
     });
   });
   await page.goto("/workers/session-local-01");
@@ -293,7 +295,9 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
   const accept = page.getByRole("button", { name: "Accept" });
   if (delivery !== "delta") await accept.tap();
   else await accept.click();
-  await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry Task decision" });
+  if (delivery === "lost-response") await expect(retry).toBeEnabled();
+  else await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
   await expect(badge).toHaveText("Delivered");
   await expect(accept).toBeDisabled();
   // On mobile the composer stays mounted in the hidden conversation pane.
@@ -311,7 +315,7 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
   if (delivery === "delta") {
     await events.emitLatest("projection_delta", { ...delta, ...receipt });
   } else {
-    // Keep EventSource open. The page gets no acceptance delta and may also miss every heartbeat.
+    // Hold the authoritative receipt so the badge and pending state can be checked separately.
     const detail = `/api/v1/views/worker_detail/${snapshot.view_id}`;
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -323,7 +327,9 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
       } });
     }, { times: 1 });
     try {
-      if (delivery === "silent") {
+      if (delivery === "lost-response") {
+        await events.emitLatest("projection_delta", { ...delta, ...receipt });
+      } else if (delivery === "silent") {
         await page.clock.fastForward(45_000);
       } else {
         await events.emitLatest("projection_heartbeat", {
@@ -334,8 +340,13 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
       }
       await expect.poll(() => reads.length).toBe(readCount + 1);
       expect(new URL(reads.at(-1)!).searchParams.getAll("reconcile_client_command_id")).toEqual([receipt.client_command_id]);
-      await expect(badge).toHaveText("Delivered");
-      await expect(accept).toBeDisabled();
+      if (delivery === "lost-response") {
+        await expect(badge).toHaveText("Accepted");
+        await expect(accept).toHaveCount(0);
+      } else {
+        await expect(badge).toHaveText("Delivered");
+        await expect(accept).toBeDisabled();
+      }
       await expect(pending).toHaveText("1 pending");
     } finally {
       release();
@@ -350,6 +361,7 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
   await expect(badge).toHaveText("Accepted");
   await expect(badge).toBeVisible();
   await expect(pending).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
   await expect(page.getByText("交付已验收 · 归档只读", { exact: true })).toBeVisible();
   expect(reads).toHaveLength(readCount + (delivery === "delta" ? 0 : 1));
@@ -432,6 +444,9 @@ test.describe("mobile Worker session", () => {
   });
   test("reconciles acceptance on a silent open stream without resubmitting", async ({ page }) => {
     await verifyTaskAcceptance(page, "silent");
+  });
+  test("checks the receipt for a projected acceptance after a truncated 202 without resubmitting", async ({ page }) => {
+    await verifyTaskAcceptance(page, "lost-response");
   });
   test("preserves the exact unknown decision during a silent reconnect and never retries automatically", async ({ page }) => {
     await page.clock.install();
