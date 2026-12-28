@@ -82,6 +82,53 @@ RESULT  BLOCKED
 
 等待该专用 Engine 完成初始化后重新执行原命令；不要改用默认 context。若数据库已经是发布包版本，而输出为 `BLOCKED release.launcher`，过期的是启动器声明，应更新发布包的启动器信息后重新采样，不能回退数据库。若 `release.image.worker` 和 `database.version` 分别阻塞，则分别换成发布清单中的可信 Worker 镜像、按正式流程完成迁移，再执行 `before-create`。预检不会做这些恢复动作，也不替代 Engine 专用准入、迁移/快照检查和正式 Task 准入。
 
+#### 在宿主启动器中启用有限恢复
+
+有独立 Engine 和单任务数据库的维护者可以在受信的 Python 启动器里调用 [workbench_recovery](../../scripts/workbench_recovery/__init__.py)。只读 CLI 不调用这个模块。没有单独的部署和建单授权时，只做上面的诊断。模块不能替你取得 Engine 锁、验证发布来源、执行迁移、建单或关闭会话。
+
+以下片段展示已有启动器的调用顺序。将已审核版本的 `scripts/` 加到宿主导入路径，代码、回调和清单都留在 Worker 之外。传给 `prepare` 的参数见[宿主适配器](../../scripts/workbench_recovery/operator.py)。各阶段在原有 Engine 锁内采样，在同一临界区消费结果。建单前重验原有存储、容量、账号、服务、快照和 Worker 镜像准入。
+
+```python
+import workbench_recovery as recovery
+
+target = recovery.migration_set(release_root / "migrations")
+initial = recovery.prepare(**host, target=target, own={})
+effective = initial["selection"]["release"]
+# Use exactly effective["images"] for this new deployment.
+# Keep initial unchanged. Re-read the actual services and database before creation.
+current = recovery.prepare(**host, target=target, own=service_ids, previous=initial)
+recovery.verify_new_stack(
+    target=target, staged=recovery.migration_set(staged_migrations),
+    versions=applied_versions, ready=services_ready, owned=ownership_verified, tasks=task_count,
+)
+```
+
+- `host` 固定 Engine ID、账号卷名及其元数据摘要、带时区的历史截止时间、目标提交、架构和受信的发布清单。Docker 回调只访问显式端点，非零退出必须抛错。发布清单每项记录 `revision`、`migrations` 和 `images`。后者以 `backend_image`、`web_image`、`worker_image`、`postgres_image` 保存完整镜像 ID。旧 `launcher` 的 `schema` 和 `images` 只用于报告差异。相同版本号仍会比对每个文件名和内容。Postgres 用独立镜像 ID，不要求上游带应用提交标签。已应用的 ledger 按版本升序逐项核对，不能证明已执行 SQL 的内容。
+- 启动器须对所保留的独立部署有完整清单。`retained` 以容器名固定 ID 和镜像，`service_ids` 只含新部署的三个容器名及完整 ID。`exits` 把经过审核的旧 Worker 容器 ID 的 SHA-256 绑定到原始退出时间。两次观测均要求退出、PID 为零、无重启、无账号挂载，已停止的测试服务还要成组齐全。未识别的服务、任何 holder、账号挂载或变化都会阻止启动。
+- `read_counts` 在每个已核对的数据库容器内只读返回 Engine 预留数和连续性计数的二元组。`pins={}` 时任何非零值都会阻止启动。仅当其他独立部署有已审计的历史遗留记录，才可按[历史核对规则](../../scripts/workbench_recovery/inventory.py)固定库容器 ID、镜像、记录类型和既有证据摘要。`read_record` 需从同一库重新关联原许可、Task、Session、Run、清理结果及定时命令。不可根据本次读数临时签发例外。原始计数单独报告，不能用来抵扣本库配额。共用数据库、无法证明隔离或仍有待调度工作时停止。
+
+如果另用 Colima 做隔离验证，先在本轮独占的新目录创建权限为 `0700` 的空配置，启动专用 profile 一次。只对已知的初始化超时调用 [await_engine](../../scripts/workbench_recovery/context.py) 等待同一实例。探针须限制单次耗时，核对实例归属、挂载和 SSH 内的 Engine ID，只有仍在初始化时抛出 `Initializing`。身份冲突直接失败。
+
+```python
+engine_id = recovery.await_engine(verified_guest_probe, timeout=90)
+recovery.private_context(
+    profile=lab_profile, config=private_config, socket=lab_socket, expected=engine_id,
+    guest=verified_guest_probe, forbidden={subscription_engine_id}, repair=True,
+)
+```
+
+仅缺失时创建一次，随后从独立 socket 和指定 context 回读身份。后续操作指定同一 `--config` 和 `--context`，再检查时省略 `repair=True`。遇到冲突保留现场，禁止覆盖、切换默认 context 或再次启动 VM。
+
+若建单请求断开，从同一个专用库读取全部建单回执及 Task 数量。用 `resolve_creation(key=original_key, workspace_revision=original_revision, receipts=rows, tasks=task_count)` 对账。只有唯一的手动验收任务和对应的 202 回执同时匹配时才恢复引用。核对原绑定后继续观察，无法确认时停止，禁止再次 POST。
+
+可在仓库根目录运行以下离线用例，检查正常路径、错误身份、配置冲突和丢失响应。它们会创建临时 Unix socket，无需登录或启动虚拟机。
+
+```sh
+python3 -IB -m unittest discover -s test/acceptance/repositorycoding -p 'test_*workbench*.py'
+```
+
+#### 从准备好的发布包部署
+
 先按[本地配置说明](../guides/local-stack.md#先检查配置)核对已有密钥路径。即使订阅覆盖文件移除了挂载，`make local-env` 仍会写入本地文件。按[仓库快照步骤](repository-coding.md#准备只读快照)准备 `RUN_DIR/base`，另备独立数据根和当前分支构建的 Backend 与 Worker 镜像。Engine 须支持经典 overlay2 和 XFS project quota。在 **Engine 所在机器** 执行，`SWITCHBACK_WORKER_IMAGE` 使用完整的可信镜像 ID。对 YHC 选择带仓库所需 Go 版本的镜像。以下 Compose 覆盖使用支持 `!override` 的 Compose 版本。
 
 ```sh
