@@ -107,6 +107,8 @@ recovery.verify_new_stack(
 - 启动器须对所保留的独立部署有完整清单。`retained` 以容器名固定 ID 和镜像，`service_ids` 只含新部署的三个容器名及完整 ID。`exits` 把经过审核的旧 Worker 容器 ID 的 SHA-256 绑定到原始退出时间。两次观测均要求退出、PID 为零、无重启、无账号挂载，已停止的测试服务还要成组齐全。未识别的服务、任何 holder、账号挂载或变化都会阻止启动。
 - `read_counts` 在每个已核对的数据库容器内只读返回 Engine 预留数和连续性计数的二元组。`pins={}` 时任何非零值都会阻止启动。仅当其他独立部署有已审计的历史遗留记录，才可按[历史核对规则](../../scripts/workbench_recovery/inventory.py)固定库容器 ID、镜像、记录类型和既有证据摘要。`read_record` 需从同一库重新关联原许可、Task、Session、Run、清理结果及定时命令。不可根据本次读数临时签发例外。原始计数单独报告，不能用来抵扣本库配额。共用数据库、无法证明隔离或仍有待调度工作时停止。
 
+旧库中，启动前就丢失的会话（`lost_before_start`）可能在空闲截止后只剩绝对到期命令排队。若原摘要登记了两条待处理命令，`read_record` 可在读取记录的同一条只读 SQL 中加入 [EXPIRY_EVIDENCE_SQL](../../scripts/workbench_recovery/operator.py) 表达式。仅对此情形把结果作为 `expiry_evidence` 返回。启动器核对两条原命令、租约、截止时间和旧版本，要求空闲命令已执行一次、绝对到期命令仍待处理。其余字段必须匹配原摘要。两次读取的证据摘要记录在 `ledger.timer_receipts`，不一致就停止。缺少证据时保留阻塞，不能重签历史记录或释放旧库配额。
+
 如果另用 Colima 做隔离验证，先在本轮独占的新目录创建权限为 `0700` 的空配置，启动专用 profile 一次。只对已知的初始化超时调用 [await_engine](../../scripts/workbench_recovery/context.py) 等待同一实例。探针须限制单次耗时，核对实例归属、挂载和 SSH 内的 Engine ID，只有仍在初始化时抛出 `Initializing`。身份冲突直接失败。
 
 ```python

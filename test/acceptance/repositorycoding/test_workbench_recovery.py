@@ -350,6 +350,75 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(w.Blocked, "unbound_database"):
             self.run_gate(own={k: v["id"] for k, v in self.retained.items()}, retained={}, **self.legacy())
 
+    def idle_expired(self):
+        timers = [["worker_session_absolute_expiry", "pending"], ["worker_session_idle_expiry", "pending"]]
+        args = self.legacy("lost_before_start", tasks=[["waiting_user", 4]], sessions=[["lost", 5]],
+                           runs=[["failed", True, False]], turns=["failed"], quota=1, timers=timers)
+        original = args["read_record"]("db")
+        evidence = [dict(kind=kind, state="applied" if i else "pending", expected=1,
+                         session=original["session_hash"], bound=True, clear=True, ordered=True,
+                         attempts=i, token=i, witness=str(i + 1) * 64)
+                    for i, (kind, _) in enumerate(timers)]
+        row = dict(original, timers=timers[:1], expiry_evidence=evidence)
+        args["read_record"] = lambda cid: row
+        return args, row
+
+    def test_only_matching_applied_idle_timer_can_explain_missing_pending_row(self):
+        args, row = self.idle_expired()
+        before = copy.deepcopy(row)
+        pin = copy.deepcopy(args["pins"])
+        ledger = self.run_gate(**args)["ledger"]
+        self.assertEqual((ledger["raw_engine"], ledger["raw_session"], ledger["retained"]),
+                         (1, 1, ["lost_before_start"]))
+        self.assertEqual(ledger["timer_receipts"], [digest(row["expiry_evidence"])])
+        self.assertEqual((args["pins"], row), (pin, before))
+        del row["expiry_evidence"]
+        with self.assertRaises(w.Blocked):
+            self.run_gate(**args)
+
+    def test_idle_expiry_keeps_original_pin_and_other_capacity_checks(self):
+        for changes in (dict(rowproof=["d" * 64]), dict(quota=0), dict(sessions=[["lost", 6]]),
+                        dict(tasks=[["waiting_user", 5]]), dict(active_permits=1), dict(active_nonterminal=1),
+                        dict(timers=[]), dict(timers=[["dispatch", "pending"]]),
+                        dict(cleanup=[["terminated", False, "confirmed", True]])):
+            args, row = self.idle_expired()
+            row.update(changes)
+            with self.subTest(changes=changes), self.assertRaises(w.Blocked):
+                self.run_gate(**args)
+        args, row = self.idle_expired()
+        args["pins"]["retained-db"]["receipt"] = digest(row)
+        with self.assertRaises(w.Blocked):
+            self.run_gate(**args)
+
+    def test_refuse_unproven_expiry_or_foreign_session(self):
+        for i in (0, 1):
+            for key, value in (("session", "d" * 64), ("state", "leased"), ("state", "cancelled"),
+                               ("state", "dead_letter"), ("kind", "dispatch"), ("ordered", False),
+                               ("expected", True), ("expected", 5), ("clear", 1), ("bound", False),
+                               ("attempts", False), ("token", 3), ("witness", "")):
+                args, row = self.idle_expired()
+                row["expiry_evidence"][i][key] = value
+                with self.subTest(index=i, field=key, value=value), self.assertRaises(w.Blocked):
+                    self.run_gate(**args)
+        for indices in ([], [0], [0, 0], [1, 0], [0, 1, 1]):
+            args, row = self.idle_expired()
+            row["expiry_evidence"] = [row["expiry_evidence"][i] for i in indices]
+            with self.assertRaises(w.Blocked):
+                self.run_gate(**args)
+
+    def test_idle_expiry_cannot_change_between_samples(self):
+        args, row = self.idle_expired()
+        other = copy.deepcopy(row)
+        other["expiry_evidence"][1]["witness"] = "f" * 64
+        args["read_record"] = Mock(side_effect=[row, other])
+        with self.assertRaisesRegex(w.Blocked, "changed_during_probe"):
+            self.run_gate(**args)
+
+    def test_other_history_cannot_use_expiry_receipts(self):
+        proof = self.idle_expired()[1]["expiry_evidence"]
+        with self.assertRaises(w.Blocked):
+            self.run_gate(**self.legacy(expiry_evidence=proof))
+
 
 
     def test_only_inspected_release_reaches_creation(self):
