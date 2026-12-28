@@ -2,6 +2,7 @@ package gatewayhttp
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ type DirectTaskInput struct {
 	ProjectID           string                 `json:"project_id"`
 	WorkspaceID         string                 `json:"workspace_id"`
 	WorkspaceRevisionID string                 `json:"workspace_revision_id"`
+	SourceDigest        string                 `json:"source_digest,omitempty"`
 	Title               string                 `json:"title"`
 	Goal                string                 `json:"goal"`
 	Target              contractsv1.TaskTarget `json:"target"`
@@ -61,6 +63,14 @@ func (input DirectTaskInput) Validate() error {
 	} {
 		if value == "" || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\r\n\x00") {
 			return fmt.Errorf("%s must be a nonempty canonical string", name)
+		}
+	}
+	if input.SourceDigest != "" && (strings.TrimSpace(input.SourceDigest) != input.SourceDigest || !strings.HasPrefix(input.SourceDigest, "sha256:") || len(input.SourceDigest) != len("sha256:")+64) {
+		return fmt.Errorf("source_digest must be a canonical sha256 digest")
+	}
+	if input.SourceDigest != "" {
+		if _, err := hex.DecodeString(strings.TrimPrefix(input.SourceDigest, "sha256:")); err != nil {
+			return fmt.Errorf("source_digest must be a canonical sha256 digest")
 		}
 	}
 	if input.Constraints == nil || len(input.AcceptanceCriteria) == 0 {

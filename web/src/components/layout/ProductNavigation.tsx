@@ -5,6 +5,7 @@ import {
   Gauge,
   LayoutDashboard,
   ListTodo,
+  FolderKanban,
   Sparkles,
 } from "lucide-react";
 import { NavLink } from "react-router";
@@ -14,6 +15,7 @@ export const productNavigationItems = [
   { to: "/", label: "工作台", icon: LayoutDashboard, end: true },
   { to: "/assistant", label: "Assistant 对话", icon: BotMessageSquare, end: false },
   { to: "/tasks", label: "任务交付", icon: ListTodo, end: true },
+  { to: "/projects", label: "项目", icon: FolderKanban, end: true },
 ] as const;
 
 export const plannedNavigationItems = [

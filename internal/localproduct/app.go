@@ -99,17 +99,28 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	ids := randomIDs{}
 	now := time.Now
 	profiles := config.ProductionProfileRegistry()
+	iterationCatalog, catalogErr := newReviewProjectsCatalog(configuration.ReviewProjectsCatalog, configuration.ProjectID, configuration.WorkspaceID, configuration.WorkspaceRevisionID, configuration.repositoryDigest, configuration.WorkspaceSourceRoot)
+	if catalogErr != nil {
+		return nil, catalogErr
+	}
+	var iterationVerifier gatewayhttp.ProjectIterationVerifier
+	if iterationCatalog != nil {
+		iterationVerifier = iterationCatalog.VerifyIteration
+	}
 	commands, err := gatewaypostgres.NewCommandService(gatewaypostgres.CommandServiceOptions{
 		Pool: pool, IDs: ids, Now: now, ProjectID: configuration.ProjectID, Profiles: profiles,
 		NetworkProfile: configuration.NetworkProfile, Assistant: configuration.Assistant,
 		CodexSubscriptionEnabled: configuration.CodexSubscriptionEnabled,
 		FirstReportMode:          configuration.RelayTokenFile != "", YHCAgentProfileEnabled: configuration.YHCAgentProfileEnabled,
-		YHCCodingEnabled:      configuration.YHCCodingEnabled,
-		YHCReportRecoveryOnly: configuration.RelayTokenFile != "" && configuration.RuntimeRecoveryEnabled,
+		YHCCodingEnabled:         configuration.YHCCodingEnabled,
+		CurrentSourceDigest:      configuration.checkedSourceDigest,
+		ProjectIterationVerifier: iterationVerifier,
+		YHCReportRecoveryOnly:    configuration.RelayTokenFile != "" && configuration.RuntimeRecoveryEnabled,
 		Workspace: taskapp.WorkspaceRevisionEvidence{
 			TenantID: configuration.Profile.TenantID, WorkspaceID: configuration.WorkspaceID,
 			WorkspaceRevisionID: configuration.WorkspaceRevisionID, ResolutionID: "resolution-local",
 			ResolutionRevision: 1, MembershipRevision: 1, Readable: true,
+			SourceDigest: configuration.repositoryDigest,
 		},
 	})
 	if err != nil {
@@ -201,12 +212,21 @@ func (app *App) actorHTTP(configuration Config, projectionStore *projectionpostg
 			Store: delivery, Profile: runner.profile, Base: runner.base, Clean: runner.clean,
 		}}
 	}
+	projectCatalog, catalogErr := newReviewProjectsCatalog(configuration.ReviewProjectsCatalog, configuration.ProjectID, configuration.WorkspaceID, configuration.WorkspaceRevisionID, configuration.repositoryDigest, configuration.WorkspaceSourceRoot)
+	if catalogErr != nil {
+		return nil, catalogErr
+	}
+	var publicProjectCatalog gatewayhttp.ProjectCatalog
+	if projectCatalog != nil {
+		publicProjectCatalog = &projectCatalogWithTasks{base: projectCatalog, pool: pool}
+	}
 	gateway, err := gatewayhttp.NewHandlerWithOptions(gatewayhttp.HandlerOptions{
-		Actor:         gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: actor},
-		Commands:      commands,
-		Assistant:     commands,
-		CreateOptions: commands.TaskCreateOptions,
-		SessionClose:  closeOptions,
+		Actor:          gatewayhttp.FixedActor{TenantID: configuration.Profile.TenantID, UserID: actor},
+		Commands:       commands,
+		Assistant:      commands,
+		CreateOptions:  commands.TaskCreateOptions,
+		ProjectCatalog: publicProjectCatalog,
+		SessionClose:   closeOptions,
 		DeliveryReview: gatewayhttp.DeliveryReviewOptions{
 			Store: delivery, Patches: patches, WorkspaceID: configuration.WorkspaceID,
 			TokenSHA256: configuration.ReviewTokenSHA256,
