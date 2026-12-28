@@ -295,8 +295,9 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
   await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
   await expect(badge).toHaveText("Delivered");
   await expect(accept).toBeDisabled();
-  const pending = page.getByText("1 pending", { exact: true });
-  await expect(pending).toHaveCount(1);
+  // On mobile the composer stays mounted in the hidden conversation pane.
+  const pending = page.locator(".studio-composer .pending-count");
+  await expect(pending).toHaveText("1 pending");
   expect(reads).toHaveLength(readCount);
   const revision = snapshot.data.session_revision + 1;
   const delta = workerDelta(snapshot, {
@@ -330,7 +331,7 @@ async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final"
       expect(new URL(reads.at(-1)!).searchParams.getAll("reconcile_client_command_id")).toEqual([receipt.client_command_id]);
       await expect(badge).toHaveText("Delivered");
       await expect(accept).toBeDisabled();
-      await expect(pending).toHaveCount(1);
+      await expect(pending).toHaveText("1 pending");
     } finally {
       release();
     }

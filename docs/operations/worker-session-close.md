@@ -69,7 +69,7 @@ switchback-backend close-worker-session \
 | 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
 | 停在 `Draining`，随后 `projection_heartbeat` 的游标领先，第二次读详情后才更新 | 末帧没有应用。确认补取返回前仍只读，返回后从快照游标重连。心跳本身不更新 Runtime |
 
-**验收命令确认了吗？** 在提交验收的页面，把原请求的 `idempotency_key` 和详情 GET 的 `reconcile_client_command_id` 配对。在快照的 `command_receipts` 中找同一个 `client_command_id`，核对同一条记录的 `command_id` 与 `202` 回执一致。若页头已变成 `Accepted`，输入区仍有 `1 pending`，先查这条回执，别再次验收。
+**验收命令确认了吗？** 在提交验收的页面，把原请求的 `idempotency_key` 和详情 GET 的 `reconcile_client_command_id` 配对。在快照的 `command_receipts` 中找同一个 `client_command_id`，核对同一条记录的 `command_id` 与 `202` 回执一致。手机上先记录页头变化，再切到「对话与过程」。若页头已是 `Accepted`，输入区仍有 `1 pending`，先查这条回执，别再次验收。
 
 从每条流的起点逐条核对 `projection_delta`。同一 `view_epoch` 内，去重后 `view_cursor` 应逐一递增，`base_projection_version` 要接上上一版。用事件 ID 与[同一游标的回放](../../internal/frontier/sse/handler.go)对照。前两次[实单对照](../status/README.md#实单收到哪些推送)的关闭快照都是 `1:14`，新流都收到 `1:15`，只有一次在旧流上也收到了 `1:14`。[下一单](../status/README.md#实单丢掉验收和回收帧后会怎样)的回收帧是 `1:16`。不要用固定帧号推断状态。单凭页面没出现 `Draining` 无法判断是否漏发。
 
