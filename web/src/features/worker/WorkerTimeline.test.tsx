@@ -70,6 +70,26 @@ describe("WorkerTimeline", () => {
     expect(screen.queryByText("调用标识")).toBeNull();
   });
 
+  it("keeps a report marker in the Worker input separate from the Agent reply", () => {
+    const delivery = turn(1);
+    const marker = ":::switchback-reports-v1";
+    delivery.prompt = `逐项核验\n\nOnly for multiple reports, start with ${marker}.`;
+    delivery.parts = [{
+      ...delivery.parts[0], part_type: "text", payload: { content: "**通过**\n\n核验结束" },
+    }];
+    render(<WorkerTimeline workerSessionId="session-1" initialGroups={[delivery]}
+      initialHasMore={false} transient={[]} onArtifact={vi.fn()} />);
+
+    const input = screen.getByRole("article", { name: "本轮输入" });
+    expect(within(input).getByText("本轮输入")).toBeVisible();
+    expect(input.querySelector("p")?.textContent).toBe(delivery.prompt);
+    expect(within(input).queryByText("你")).not.toBeInTheDocument();
+    const reply = screen.getByRole("article", { name: "Agent 回复" });
+    expect(within(reply).getByText("核验结束")).toBeVisible();
+    expect(reply).not.toHaveTextContent(marker);
+    expect(screen.queryByText("查看原始交付数据")).not.toBeInTheDocument();
+  });
+
   it("collapses completed named report output and links the exact frozen reports", () => {
     const delivery = turn(1);
     const first = delivery.parts[0];

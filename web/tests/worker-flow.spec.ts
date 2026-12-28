@@ -266,6 +266,10 @@ function watchDetailReads(page: Page, session: string) {
 }
 
 test("accepts a delivered Task with exact projected revision authority", async ({ page }) => {
+  await verifyTaskAcceptance(page, "delta");
+});
+
+async function verifyTaskAcceptance(page: Page, delivery: "delta" | "lost-final") {
   await mockFrontier(page);
   const events = await installFrontierEventHarness(page);
   const snapshot = productionWorkerSnapshot("session-local-01");
@@ -285,24 +289,65 @@ test("accepts a delivered Task with exact projected revision authority", async (
   await expect.poll(async () => (await events.inspectSources()).at(-1)?.readyState).toBe(1);
   const initial = await events.inspectSources();
   const readCount = reads.length;
-  await page.getByRole("button", { name: "Accept" }).click();
+  const accept = page.getByRole("button", { name: "Accept" });
+  if (delivery === "lost-final") await accept.tap();
+  else await accept.click();
   await expect(page.getByRole("status").filter({ hasText: "Acceptance submitted." })).toBeVisible();
   await expect(badge).toHaveText("Delivered");
+  await expect(accept).toBeDisabled();
+  const pending = page.getByText("1 pending", { exact: true });
+  await expect(pending).toHaveCount(1);
+  expect(reads).toHaveLength(readCount);
   const revision = snapshot.data.session_revision + 1;
-  await events.emitLatest("projection_delta", {
-    ...workerDelta(snapshot, {
-      task_status: "completed", task_status_label: "Accepted", task_revision: 9, session_revision: revision,
-    }, [{ action: "worker.follow_up", target_id: snapshot.view_id, expected_revision: revision }]),
+  const delta = workerDelta(snapshot, {
+    task_status: "completed", task_status_label: "Accepted", task_revision: 9, session_revision: revision,
+  }, [{ action: "worker.follow_up", target_id: snapshot.view_id, expected_revision: revision }]);
+  const receipt = {
     command_id: "command-task-accept",
     client_command_id: requests[0].idempotency_key,
-  });
+  };
+  if (delivery === "delta") {
+    await events.emitLatest("projection_delta", { ...delta, ...receipt });
+  } else {
+    // The stream stays open. Only its next heartbeat reveals the missing acceptance.
+    const detail = `/api/v1/views/worker_detail/${snapshot.view_id}`;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route((url) => url.pathname === detail, async (route) => {
+      await held;
+      await route.fulfill({ json: {
+        ...snapshot, ...delta.payload, view_cursor: delta.view_cursor,
+        projection_version: delta.result_projection_version, command_receipts: [receipt],
+      } });
+    }, { times: 1 });
+    try {
+      await events.emitLatest("projection_heartbeat", {
+        schema_version: "frontier.projection_heartbeat.v1",
+        view_type: snapshot.view_type, view_id: snapshot.view_id,
+        view_epoch: snapshot.view_epoch, view_cursor: delta.view_cursor,
+      });
+      await expect.poll(() => reads.length).toBe(readCount + 1);
+      expect(new URL(reads.at(-1)!).searchParams.getAll("reconcile_client_command_id")).toEqual([receipt.client_command_id]);
+      await expect(badge).toHaveText("Delivered");
+      await expect(accept).toBeDisabled();
+      await expect(pending).toHaveCount(1);
+    } finally {
+      release();
+    }
+    await expect.poll(async () => (await events.inspectSources()).slice(initial.length - 1)
+      .map((source) => source.readyState)).toEqual([2, 1]);
+    const resumed = new URL((await events.inspectSources()).at(-1)!.url, page.url());
+    expect(resumed.pathname).toBe(detail + "/events");
+    expect(resumed.searchParams.get("cursor")).toBe(`${snapshot.view_epoch}:${delta.view_cursor}`);
+  }
   // Collapsed diagnostics also contain the word "Accepted".
   await expect(badge).toHaveText("Accepted");
   await expect(badge).toBeVisible();
+  await expect(pending).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Accept" })).toHaveCount(0);
   await expect(page.getByText("交付已验收 · 归档只读", { exact: true })).toBeVisible();
-  expect(reads).toHaveLength(readCount);
-  expect(await events.inspectSources()).toEqual(initial);
+  expect(reads).toHaveLength(readCount + (delivery === "delta" ? 0 : 1));
+  if (delivery === "delta") expect(await events.inspectSources()).toEqual(initial);
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({
     schema_version: "gateway.task_command.v1",
@@ -310,7 +355,7 @@ test("accepts a delivered Task with exact projected revision authority", async (
   });
   expect(requests[0].idempotency_key).toMatch(/^web-task-/);
   expect(requests[0]).not.toHaveProperty("message");
-});
+}
 
 test("requests Task rework with exact revision and explicit feedback", async ({ page }) => {
   await mockFrontier(page);
@@ -376,6 +421,9 @@ test("closes an eligible Session even when its detail retains the completed Task
 
 test.describe("mobile Worker session", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  test("reconciles a lost acceptance on heartbeat without resubmitting", async ({ page }) => {
+    await verifyTaskAcceptance(page, "lost-final");
+  });
   test("updates Runtime in place and keeps the draft read-only across panes", async ({ page }) => {
     await verifySessionClose(page, "phone");
   });
