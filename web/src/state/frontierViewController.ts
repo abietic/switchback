@@ -64,11 +64,6 @@ type SnapshotStage<T> =
   | { readonly kind: "client_upgrade_required" }
   | { readonly kind: "invalid_snapshot" };
 
-interface ContinuityGuard {
-  readonly key: string;
-  readonly trusted: TrustedProjectionPosition;
-}
-
 export class FrontierViewController<K extends ProductionViewKind> {
   private readonly view: BoundProductionView<K>;
   private readonly replica: ClientViewReplica<DataOfKind<K>>;
@@ -79,7 +74,7 @@ export class FrontierViewController<K extends ProductionViewKind> {
   private stream?: EventStream;
   private streamToken?: symbol;
   private lifecycle?: FrontierViewLifecycleState;
-  private continuityGuard?: ContinuityGuard;
+  private continuityGuard?: DecodedContinuityDiscontinuity;
   private integrityGuard?: { readonly key: string };
   private started = false;
   private terminal?: "client_upgrade_required" | "disposed";
@@ -168,12 +163,18 @@ export class FrontierViewController<K extends ProductionViewKind> {
   ): SnapshotCommitOutcome {
     switch (stage.kind) {
       case "decoded_snapshot": {
+        const guard = this.continuityGuard;
+        const next = stage.snapshot.effective;
+        // Replaying from a stale snapshot can repeat the same lost tail forever.
+        // Reject it before applying data or receipts. An explicit server resync
+        // can still correct a future cursor, and a new epoch can restart at zero.
+        if (
+          guard?.source === "heartbeat" && next.viewEpoch === guard.trusted.viewEpoch
+          && (next.viewCursor < guard.trusted.viewCursor || next.projectionVersion < guard.trusted.projectionVersion)
+        ) return { kind: "stopped_manual_revivable", disposition: "continuity_blocked" };
         const decision = this.replica.commitDecodedSnapshot(stage.snapshot);
         if (decision.kind === "committed") {
-          if (
-            this.continuityGuard
-            && !samePosition(this.continuityGuard.trusted, stage.snapshot.effective)
-          ) this.continuityGuard = undefined;
+          if (guard && !samePosition(guard.trusted, next)) this.continuityGuard = undefined;
           return { kind: "committed" };
         }
         return this.handleSnapshotCommitDecision(decision);
@@ -339,10 +340,7 @@ export class FrontierViewController<K extends ProductionViewKind> {
       this.stopPollutedStream("continuity_blocked");
       return;
     }
-    this.continuityGuard = {
-      key: discontinuity.key,
-      trusted: discontinuity.trusted,
-    };
+    this.continuityGuard = discontinuity;
     this.requestAutomatic({ kind: "continuity_discontinuity", discontinuity });
   }
 

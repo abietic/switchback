@@ -21,7 +21,7 @@ description: 审核 Switchback 实跑、回归或交接证据，判断哪些验�
 | 验收脚本报错 | 先查原请求、[可见的页头状态](../../../web/tests/worker-flow.spec.ts)和同一 Task 的 `completed`。收起的「运行诊断」里也可能有 `Accepted`，文字匹配失败不能作为重提依据 |
 | 验收后仍有 Task 和 Run ID | 按 Session revision 查[关闭资格](../../../docs/operations/worker-session-close.md#验收后为什么还有-task-和-run-id)。对照关闭回执和[清理后的版本](../../../docs/operations/worker-session-close.md#确认回收)，查会话、槽位和 Runtime。用[完整容器 ID](../../../docs/guides/troubleshooting.md#执行中断)区分命令和容器退出码 |
 | 已收到关闭回执 | 先保持「运行诊断」展开，记录原页 Runtime 的变化和观察时长。手机上再切到「对话与过程」，[确认发送入口消失、已有草稿只读](../../../docs/operations/worker-session-close.md#确认回收)。另列重载结果。只查过重载页，原页就记未测 |
-| 原页自动更新 | 用验收回执的 `command_id` 配对事件。关闭成功会主动读一次详情。按每条流的起点[区分推送、快照覆盖和缺口恢复](../../../docs/operations/worker-session-close.md#这次更新靠推送还是补取)。末帧缺失时，核对同一流的 `projection_heartbeat` 数据游标和第二次详情请求。只看终态，SSE 完整性记未测 |
+| 原页自动更新 | 进入详情前开始抓取。用验收回执配对事件或补取快照中的命令回执。关闭成功会主动读一次详情。按每条流的起点[区分推送、快照覆盖和缺口恢复](../../../docs/operations/worker-session-close.md#这次更新靠推送还是补取)。末帧缺失时，核对 `projection_heartbeat` 数据游标与额外详情请求。只看终态，SSE 完整性记未测 |
 | 文件、快照或补丁存在 | 按 Task 和交付 revision [分别核对报告与补丁](../../../docs/guides/delivery.md#核对这一版)的 Run、Turn、Artifact 和摘要。空补丁摘要相同，不能证明同版。区分报告里的 diff、旧文件、[正式下载与重放](../../../docs/runbooks/repository-coding.md#重放交付的补丁)、独立测试。验收后读回原 Task 的 `completed` |
 | Worker 回到 `waiting_user` | 先查原因。`runtime_lost` 按[默认部署](../../../docs/architecture/m1-worker-runtime-recovery-operations.md#默认部署如何处理退出)分别核对当前 Run 的失败、容器清理、原单处置和会话关闭。其他恢复提示对齐 Session、时间和代次。[替换 0 次和 1 次都可能等待用户](../../../docs/status/README.md#为什么两次都是-waiting_user)。分开查 Runtime 是否恢复、原 Turn 是否有结果、工具写入了几次 |
 | Trace 有记录 | 按 Run、Turn 与观测 ID 分开核对本地写入、投影、远端读回及页面。可见文本等长也要[比对顺序](../../../docs/status/README.md#报告与模型观测一致吗)。合成事件、假上游与真实模型调用分别报告 |

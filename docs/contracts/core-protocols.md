@@ -766,7 +766,9 @@ Invariants:
 
 [Frontier](../../internal/frontier/sse/handler.go) 默认每 15 秒在注释心跳之后发一条可选的 `projection_heartbeat`，不带 SSE `id`。数据为 `schema_version=frontier.projection_heartbeat.v1`、`view_type`、`view_id`、`view_epoch`、`view_cursor`。游标从本次订阅起点开始，只随整批写入和刷新成功而前进。该提示不入库、不回放，也不表示客户端已收到事件。
 
-[客户端](../../web/src/projections/viewRuntime.ts) 只比较当前连接、同一 View 和同一 epoch 的有效提示。提示游标领先已应用游标时，按现有次数限制补取快照。缺少提示、提示非法或游标未领先时，不额外请求详情。
+[客户端](../../web/src/projections/viewRuntime.ts) 只比较当前连接、同一 View 和同一 epoch 的有效提示。仅当提示游标领先已应用游标时，才因心跳补取快照。[工作台](../../web/src/state/frontierViewController.ts)在提交这份快照前会核对位置。同一 epoch 内，如果游标或投影版本回退，保留已应用的数据和待确认命令，停止自动恢复。如果位置不变，允许重连，再次遇到缺口且仍未前进才停止。新 epoch 可以从更低的游标开始，服务器显式要求重同步时仍可纠正超前的游标。
+
+这与请求失败时的[退避重试](../../web/src/state/frontierSnapshotCoordinator.ts)分开处理。自动补取遇到[可重试错误](../../web/src/projections/snapshotTransport.ts)时，默认从 1 秒开始，间隔逐次翻倍，最长 30 秒，未设总次数上限。
 
 ## ProjectionControlEvent v1
 

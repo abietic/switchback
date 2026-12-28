@@ -206,6 +206,68 @@ describe("bound FrontierViewController", () => {
     controller.stop();
   });
 
+  it.each([
+    { view_cursor: 2, projection_version: 2 },
+    { view_cursor: 2, projection_version: 3 },
+    { view_cursor: 3, projection_version: 2 },
+  ])("rejects a regressing heartbeat snapshot before applying receipts %o", async (old) => {
+    const replica = workerReplica();
+    const receipt = { client_command_id: "client-accept", command_id: "server-accept" };
+    const { controller, streams, fetcher, lifecycle, urls } = controllerHarness(replica, [
+      workerSnapshot({ view_cursor: 3, projection_version: 3 }),
+      workerSnapshot({ ...old, command_receipts: [receipt] }),
+      workerSnapshot({ view_cursor: 4, projection_version: 4, command_receipts: [receipt] }),
+    ]);
+    controller.start();
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    await replica.submitCommand({
+      clientCommandId: receipt.client_command_id,
+      action: "task.accept",
+      submit: async () => ({ command_id: receipt.command_id }),
+      isDefinitiveFailure: () => false,
+    });
+    const before = replica.getState();
+    streams[0].emit("projection_heartbeat", { ...heartbeat, view_cursor: 4 });
+    await vi.waitFor(() => expect(lifecycle.at(-1)?.status).toBe("error"));
+    expect(replica.getState().cursor).toEqual(before.cursor);
+    expect(replica.getState().projectionVersion).toBe(3);
+    expect(replica.getState().data).toBe(before.data);
+    expect(replica.getState().pendingCommands).toHaveLength(1);
+    expect(streams).toHaveLength(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    controller.manualRetry();
+    await vi.waitFor(() => expect(streams).toHaveLength(2));
+    expect(urls[1]).toContain("cursor=1%3A4");
+    expect(replica.getState().pendingCommands).toEqual([]);
+    controller.stop();
+  });
+
+  it.each([
+    { trigger: "heartbeat", epoch: 1, cursor: 4 },
+    { trigger: "heartbeat", epoch: 2, cursor: 1 },
+    { trigger: "control", epoch: 1, cursor: 2 },
+  ])("resumes after partial progress, epoch replacement or explicit resync %o", async ({ trigger, epoch, cursor }) => {
+    const { controller, streams, urls } = controllerHarness(workerReplica(), [
+      workerSnapshot({ view_cursor: 3, projection_version: 3 }),
+      workerSnapshot({ view_epoch: epoch, view_cursor: cursor, projection_version: cursor }),
+    ]);
+    controller.start();
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    if (trigger === "heartbeat") {
+      streams[0].emit("projection_heartbeat", { ...heartbeat, view_cursor: 5 });
+    } else {
+      streams[0].emit("resync_required", {
+        schema_version: "frontier.projection_control.v1",
+        event_type: "resync_required", view_type: "worker_detail", view_id: WORKER_SESSION_ID,
+        view_epoch: 1, snapshot_cursor: cursor, reason: "cursor_future",
+      });
+    }
+    await vi.waitFor(() => expect(streams).toHaveLength(2));
+    expect(urls[1]).toContain(`cursor=${epoch}%3A${cursor}`);
+    controller.stop();
+  });
+
   it("bounds repeated heartbeat recovery when the replacement snapshot made no progress", async () => {
     const { controller, streams, fetcher, lifecycle } = controllerHarness(workerReplica(), [
       workerSnapshot(), workerSnapshot(),

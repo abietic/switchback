@@ -137,7 +137,8 @@ data: {"schema_version":"frontier.projection_delta.v1",...}
 
 - The SSE `id` MUST equal `view_epoch:view_cursor` for replayable events.
 - Heartbeat comments keep idle streams open. The optional `projection_heartbeat` event has no SSE `id` and never advances the cursor or version. Its position is the last complete batch flushed on this connection, starting at the requested cursor. The store head can be ahead of a partial replay.
-- A client that has applied less than this position on the same stream, View and epoch requests a snapshot through bounded continuity recovery. It MUST NOT treat the hint as a delta or use the inherited `lastEventId` as the hinted cursor. See the [wire fields](../contracts/core-protocols.md#projectiondelta-v1).
+- If the cursor in the [hint](../contracts/core-protocols.md#projectiondelta-v1) leads the client on the same stream, View and epoch, the client requests a snapshot. It MUST NOT treat the hint as a delta or use the inherited `lastEventId` as the hinted cursor.
+- Heartbeat recovery rejects a snapshot whose cursor or version regresses within the same epoch, before applying any receipts. If the snapshot leaves the trusted position unchanged, another gap stops automatic recovery. Retryable transport errors follow a separate backoff policy.
 - Commands never travel over SSE.
 - Artifact bytes and raw Trace never travel over this stream.
 - Frontier SHOULD close and reauthorize periodically according to session policy; reconnect uses the last applied id.

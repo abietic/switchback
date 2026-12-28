@@ -1,7 +1,7 @@
 ## 1. Stream and replica
 
 - [x] 1.1 Verify one-shot replay, stream position and heartbeat write failure behavior.
-- [x] 1.2 Check hint identity, stale connections, bounded recovery and no direct state changes.
+- [x] 1.2 Check hint identity, stale connections, regressing snapshots, repeated gaps without progress and no direct state changes.
 
 ## 2. Acceptance
 

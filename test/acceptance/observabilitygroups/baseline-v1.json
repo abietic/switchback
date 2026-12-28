@@ -1256,6 +1256,10 @@
       "sha256": "8896a49ac916904e4103271732a843d7b32bc759474b4a136024dd66ea474548"
     },
     {
+      "id": "internal/localproduct/TestTaskPromptDefaultsToUnwrappedMarkdown",
+      "sha256": "f5b3a175f467e1328c9e9e08133164a2de15eac4e4174cf25ba368152cecc72d"
+    },
+    {
       "id": "internal/localproduct/TestTelemetryBlockedSourceKeepsSnapshotAndScrapeIndependent",
       "sha256": "bf667e64cc9d8a2827bbab2a3ebd3441cba2c37e5916f8ab9bfc43f68e4481da"
     },
@@ -2380,6 +2384,7 @@
         "internal/localproduct/TestStartupSafetyPollerDrainsDeadlinesAndFirstHeartbeatWatchdogs",
         "internal/localproduct/TestStartupSettlementDrainsPredecessorBeforeExactTerminalDelivery",
         "internal/localproduct/TestSuccessfulUnownedRuntimeAdoptionStartsOneTurnSupervisor",
+        "internal/localproduct/TestTaskPromptDefaultsToUnwrappedMarkdown",
         "internal/localproduct/TestTelemetryConfigurationIsOptional",
         "internal/localproduct/TestTelemetryConstructorAndScrapePerformNoIO",
         "internal/localproduct/TestTelemetryLogFailureLeavesMetricsListenerAvailable",
@@ -2688,6 +2693,7 @@
         "internal/localproduct/TestSubscriptionWorkbenchCloseIsOwnerScoped",
         "internal/localproduct/TestSuccessfulUnownedRuntimeAdoptionStartsOneTurnSupervisor",
         "internal/localproduct/TestTargetedReworkAndHistoricalReceipt",
+        "internal/localproduct/TestTaskPromptDefaultsToUnwrappedMarkdown",
         "internal/localproduct/TestTelemetryBlockedSourceKeepsSnapshotAndScrapeIndependent",
         "internal/localproduct/TestTelemetryConfigurationIsOptional",
         "internal/localproduct/TestTelemetryConstructorAndScrapePerformNoIO",

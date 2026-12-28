@@ -6,4 +6,6 @@ Send `projection_heartbeat` alongside the existing comment, without an SSE ID. O
 
 ## Recovery
 
-Compare only on the current connection for the same View and epoch. A strictly greater cursor triggers the existing fenced, bounded continuity recovery. Only a validated snapshot or delta may advance state. Inspect the connection, hint, detail GET and replacement cursor separately. A path suppressing all hints as well as all subsequent deltas still needs independent inspection.
+Compare only on the current connection for the same View and epoch. A strictly greater cursor closes the current stream and requests a snapshot. If a successful snapshot leaves the replica at the same trusted position, the next gap stops automatic recovery. Retryable transport errors use the existing backoff policy. The retry interval defaults to one second and doubles up to 30 seconds.
+
+A heartbeat cannot justify rewinding a replica. Check both cursor and version before committing a same-epoch recovery snapshot. A partial advance is useful because replay can fill the rest. A new epoch or explicit server resync may reset the cursor. Inspect the connection, hint, detail GET and replacement cursor separately. A path suppressing all hints as well as all subsequent deltas still needs independent inspection.

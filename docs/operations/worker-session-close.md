@@ -59,11 +59,12 @@ switchback-backend close-worker-session \
 
 ### 这次更新靠推送还是补取
 
-要核对 SSE，在点「验收」前打开浏览器 Network，保留同一会话的 `worker_detail/<session-id>` 详情请求及其 `/events` 流。记录每次请求的起止时间、流的起点和实际收到的事件。按更新前后收到的内容判断。
+进入 Worker 详情前，打开浏览器 Network 并保留请求日志。先确认能看到同一会话的首份 `worker_detail/<session-id>` 详情和 `/events` 订阅起点，再点「验收」。记录每次请求的起止时间、各条流的起点和实际收到的事件。
 
 | 看到的顺序 | 能确认什么 |
 | --- | --- |
 | 详情仍旧，事件先带来新状态，原页随之更新 | 有推送证据。验收时用 `202` 回执的 `command_id` 配对事件，核对页头 `Accepted` 和原 Task 的 `completed` |
+| 验收返回 `202`，原流没收到验收事件，心跳游标领先 | 核对详情 GET 的 `reconcile_client_command_id`、快照中的匹配回执及原 Task 的 `completed`。记录为补取恢复，不能只凭 `202` 或心跳判定已验收 |
 | 关闭成功后，自动读取的详情已带新状态 | [工作台](../../web/src/features/worker/components/SessionCloseControl.tsx)会主动读一次详情并重连。可确认原页更新，无法据此确认被快照覆盖的事件是否送达 |
 | 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
 | 停在 `Draining`，随后 `projection_heartbeat` 的游标领先，第二次读详情后才更新 | 末帧没有应用。确认补取返回前仍只读，返回后从快照游标重连。心跳本身不更新 Runtime |
