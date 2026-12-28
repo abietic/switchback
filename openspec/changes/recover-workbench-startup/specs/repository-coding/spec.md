@@ -10,6 +10,12 @@ A trusted launcher MAY recover a dedicated workbench. It SHALL preserve service 
 - **THEN** the launcher can retain them without treating them as live Workers
 - **AND** an unverified exit, conflicting reservation or changed inventory blocks the launch
 
+#### Scenario: An obsolete idle expiry has run in an isolated historical database
+
+- **WHEN** a previously pinned session lost before its first run now has exactly one stale idle expiry applied and one absolute expiry pending
+- **THEN** the launcher MAY match its original pending-command receipt only with evidence bound to the same session, deadlines, revision and lease history
+- **AND** all other pinned fields must match, both probes must agree and the raw counters remain unchanged
+
 #### Scenario: The offline launcher is stale
 
 - **WHEN** the old configuration differs from the requested release

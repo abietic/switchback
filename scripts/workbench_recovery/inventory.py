@@ -100,8 +100,36 @@ def inventory(rows, *, before, account, exits, retained, own):
     return live, retired, len(history)
 
 
+def pinned_view(row, pin):
+    """Explain one stale idle command without accepting a newly issued pin."""
+    if "expiry_evidence" not in row:
+        return row
+    timers = row["expiry_evidence"]
+    absolute, idle = "worker_session_absolute_expiry", "worker_session_idle_expiry"
+    require(pin["kind"] == "lost_before_start" and row.get("timers") == [[absolute, "pending"]]
+            and isinstance(timers, list) and len(timers) == 2, "unproven_expiry")
+    sessions = row.get("sessions")
+    require(isinstance(sessions, list) and len(sessions) == 1 and isinstance(sessions[0], list)
+            and len(sessions[0]) == 2 and sessions[0][0] == "lost"
+            and count(sessions[0][1]) and sessions[0][1] > 1, "expiry_session")
+    for i, (kind, state) in enumerate(((absolute, "pending"), (idle, "applied"))):
+        entry = timers[i]
+        require(isinstance(entry, dict) and entry.get("kind") == kind and entry.get("state") == state
+                and entry.get("session") == row["session_hash"] and full_id(entry.get("witness"))
+                and all(entry.get(k) is True for k in ("bound", "clear", "ordered"))
+                and all(count(entry.get(k)) and entry[k] == v for k, v in
+                        (("expected", 1), ("attempts", i), ("token", i))), "expiry_evidence")
+    require(timers[0]["witness"] != timers[1]["witness"], "expiry_identity")
+    # The old receipt covered pending commands only. Reconstruct just that field
+    # for the comparison, preserving the independently read evidence below.
+    prior = dict(row, timers=[[absolute, "pending"], [idle, "pending"]])
+    del prior["expiry_evidence"]
+    return prior
+
+
 def historical_record(row, pin, raw):
     """Audit-only exception for a pinned record in a separate deployment. Never change a counter."""
+    row = pinned_view(row, pin)
     require(digest(row) == pin["receipt"] and full_id(row["session_hash"])
             and len(row["rowproof"]) == 1 and full_id(row["rowproof"][0]), "changed_old_reservation")
     require(all(count(row[k]) for k in ("quota", "reservations", "active_permits", "active_nonterminal"))
@@ -132,7 +160,7 @@ def historical_record(row, pin, raw):
 def capacity(live, own, pins, read_counts, read_record):
     databases = {k: v for k, v in live.items() if k.endswith("-db")}
     require(set(pins) <= set(databases) - set(own), "unbound_database")
-    retained = []
+    retained, receipts = [], []
     engine = session = 0
     for name, (cid, _, _, image) in sorted(databases.items()):
         raw = read_counts(cid)
@@ -144,9 +172,15 @@ def capacity(live, own, pins, read_counts, read_record):
             continue
         pin = pins[name]
         require(pin["id"] == cid and pin["image"] == image, "different_database")
-        retained.append(historical_record(read_record(cid), pin, raw))
-    return dict(raw_engine=engine, raw_session=session, retained=sorted(retained), pinned=digest(pins),
-                conflicting_engine=0, conflicting_session=0)
+        row = read_record(cid)
+        retained.append(historical_record(row, pin, raw))
+        if "expiry_evidence" in row:
+            receipts.append(digest(row["expiry_evidence"]))
+    ledger = dict(raw_engine=engine, raw_session=session, retained=sorted(retained), pinned=digest(pins),
+                  conflicting_engine=0, conflicting_session=0)
+    if receipts:
+        ledger["timer_receipts"] = sorted(receipts)
+    return ledger
 
 
 def admit(*, engine, account, volume_digest, before, exits, retained, own, pins,

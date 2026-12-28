@@ -9,3 +9,4 @@
 
 - [x] 2.1 Exercise safe recovery, blocked states, drift and ambiguous commands without credentials.
 - [x] 2.2 Document the host contract and verify the diagnostic CLI remains read-only.
+- [x] 2.3 Verify a stale applied idle expiry against its original receipt and reject ambiguous evidence or drift.

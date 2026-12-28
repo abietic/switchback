@@ -6,6 +6,31 @@ from .inventory import MANAGED, admit
 from .release import select_release
 
 
+# Optional scalar expression for a read-only SELECT in the pinned, single-session
+# database. Collect it in the same statement as the lifecycle and pending rows.
+EXPIRY_EVIDENCE_SQL = """(
+ SELECT json_agg(json_build_object(
+   'kind', c.command_type, 'state', c.status, 'expected', c.expected_revision,
+   'attempts', c.attempt_count, 'token', c.fencing_token,
+   'session', encode(sha256(convert_to(c.target_id, 'UTF8')), 'hex'),
+   'bound', c.target_type = 'WorkerSession' AND c.tenant_id = s.tenant_id
+     AND s.status = 'lost' AND s.session_revision > c.expected_revision
+     AND c.created_at = s.created_at AND c.due_at = CASE c.command_type
+       WHEN 'worker_session_idle_expiry' THEN s.idle_expires_at ELSE s.absolute_expires_at END,
+   'clear', c.lease_owner IS NULL AND c.lease_expires_at IS NULL AND c.last_error_code IS NULL,
+   'ordered', c.created_at < c.due_at AND CASE c.status
+       WHEN 'applied' THEN c.due_at <= c.updated_at AND c.updated_at <= CURRENT_TIMESTAMP
+       WHEN 'pending' THEN c.created_at = c.updated_at AND CURRENT_TIMESTAMP < c.due_at
+       ELSE false END,
+   'witness', encode(sha256(convert_to(json_build_array(
+     c.scheduled_command_id, c.command_type, c.target_id, c.created_at, c.due_at, c.updated_at
+   )::text, 'UTF8')), 'hex')
+ ) ORDER BY c.command_type, c.scheduled_command_id)
+ FROM scheduled_commands c LEFT JOIN worker_sessions s ON s.worker_session_id = c.target_id
+ WHERE c.command_type IN ('worker_session_absolute_expiry', 'worker_session_idle_expiry')
+)"""
+
+
 def containers(docker, ids):
     # Never inspect environment variables, account contents or command lines.
     if not ids:
