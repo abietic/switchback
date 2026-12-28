@@ -233,7 +233,7 @@
 .worker-studio .turn-group .timeline-prompt > div { border: none; background: var(--tint); padding: 11px 14px; border-radius: 4px 15px 15px; }
 .worker-studio .timeline-prompt p { font-size: 14px; }
 .worker-studio .timeline-icon { color: var(--primary); background: var(--tint); border-radius: 9px; border: none; }
-.worker-studio .timeline-user { background: var(--primary); color: var(--primary-foreground); }
+.worker-studio .timeline-input { background: var(--primary); color: var(--primary-foreground); }
 .worker-studio .timeline-artifact-link { padding: 7px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
 .worker-studio .timeline-artifact-link:hover { border-color: var(--primary); }
 .worker-studio .turn-execution { margin-left: 35px; background: transparent; border: 0; }

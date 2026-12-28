@@ -8,8 +8,8 @@ import {
   GitBranch,
   LoaderCircle,
   List,
+  MessageSquareText,
   Radio,
-  UserRound,
   Terminal,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -199,9 +199,9 @@ function TurnGroup({ turn, number, artifactIndex, onArtifact }: {
       <div>{number && <strong>第 {number} 轮</strong>}<time dateTime={turn.started_at}>{formatTime(turn.started_at)}</time></div>
       <span className={`turn-state turn-${turn.status}`}>{humanStatus(turn.status)}</span>
     </header>
-    <article className="timeline-entry timeline-prompt">
-      <span className="timeline-icon timeline-user"><UserRound size={15} /></span>
-      <div><header><strong>你</strong></header><p>{turn.prompt}</p></div>
+    <article className="timeline-entry timeline-prompt" aria-label="本轮输入">
+      <span className="timeline-icon timeline-input"><MessageSquareText size={15} /></span>
+      <div><header><strong>本轮输入</strong></header><p>{turn.prompt}</p></div>
     </article>
     {target ? <div className="timeline-entry timeline-rework-target" role="group" aria-label="Rework target">
       <GitBranch size={15} /><div><strong>返工产物</strong>
@@ -283,7 +283,7 @@ function DisplayPartView({ part, reportLabel, reportKeys, onArtifact }: {
     const content = stringValue(payload.content);
     const namedOutput = part.part_type === "text" && part.lifecycle_status === "completed" &&
       reportKeys && isNamedReportOutput(content, reportKeys);
-    return <article className="timeline-entry">
+    return <article className="timeline-entry" aria-label={part.part_type === "text" ? "Agent 回复" : "推理摘要"}>
       <span className="timeline-icon timeline-agent"><Bot size={15} /></span>
       <div className="timeline-rich"><header><strong>Agent</strong><StatusText status={part.lifecycle_status} /></header>
         {namedOutput ? <details className="studio-tool-group">
