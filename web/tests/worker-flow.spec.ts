@@ -448,6 +448,121 @@ test.describe("mobile Worker session", () => {
   test("checks the receipt for a projected acceptance after a truncated 202 without resubmitting", async ({ page }) => {
     await verifyTaskAcceptance(page, "lost-response");
   });
+  for (const cause of ["a delta gap", "returning to the Worker", "Retry Worker detail"] as const) {
+    test(`settles a late 202 during a detail read after ${cause}`, async ({ page }) => {
+      await mockFrontier(page);
+      const events = await installFrontierEventHarness(page);
+      const session = "session-local-01";
+      const reads = watchDetailReads(page, session);
+      const snapshot = productionWorkerSnapshot(session);
+      const keys: string[] = [];
+      let sendReceipt!: () => void;
+      const receipt = new Promise<void>((resolve) => { sendReceipt = resolve; });
+      await page.route("**/api/v1/tasks/task-switchback-counter/accept", async (route) => {
+        keys.push(route.request().postDataJSON().idempotency_key);
+        await receipt;
+        await route.fulfill({ status: 202, json: { command_id: "cmd-accept", status: "accepted" } });
+      });
+      await page.goto(`/workers/${session}`);
+      const origin = await page.evaluate(() => performance.timeOrigin);
+      await page.getByRole("button", { name: "Accept", exact: true }).tap();
+      await expect.poll(() => keys.length).toBe(1);
+      const revision = snapshot.data.session_revision + 1;
+      const accepted = workerDelta(snapshot, {
+        task_status: "completed", task_status_label: "Accepted", task_revision: 9, session_revision: revision,
+        runtime_health: "Active",
+      }, [{ action: "worker.follow_up", target_id: session, expected_revision: revision }]);
+      const ids = { client_command_id: keys[0], command_id: "cmd-accept" };
+      await events.emitLatest("projection_delta", { ...accepted, ...ids });
+      const badge = page.locator(".studio-task-header .status-badge");
+      await expect(badge).toHaveText("Accepted");
+
+      // Another page closes the session. Only its final cleanup is observed here.
+      const terminal = workerDelta({
+        ...snapshot, ...accepted.payload, view_cursor: accepted.view_cursor + 1,
+        projection_version: accepted.result_projection_version + 1,
+      }, { status: "closed", status_tone: "danger", session_revision: revision + 2, runtime_health: "No active runtime" });
+      const closed = {
+        ...snapshot, ...terminal.payload, view_cursor: terminal.view_cursor, projection_version: terminal.result_projection_version,
+      };
+      // The dev server mounts twice in StrictMode. Compare a return with the first mount.
+      const baseline = reads.length;
+      let failReturn = cause === "Retry Worker detail";
+      const withCommand = cause === "a delta gap" ? 1 : baseline + Number(failReturn);
+      let releaseRead!: () => void;
+      let releaseReplacement!: () => void;
+      const held = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const replacement = new Promise<void>((resolve) => { releaseReplacement = resolve; });
+      await page.route((url) => url.pathname === `/api/v1/views/worker_detail/${session}`, async (route) => {
+        if (new URL(route.request().url()).searchParams.has("reconcile_client_command_id")) {
+          if (failReturn) return route.fulfill({ status: 503, json: {} });
+          await held;
+          await route.fulfill({ json: { ...closed, command_receipts: [ids] } });
+        } else {
+          await replacement;
+          await route.fulfill({ json: closed });
+        }
+      });
+      const pending = page.locator(".studio-composer .pending-count");
+      const input = page.getByRole("textbox", { name: "Continue with this worker", includeHidden: true });
+      try {
+        if (cause === "a delta gap") {
+          await events.emitLatest("projection_delta", terminal);
+        } else {
+          await page.getByRole("button", { name: "打开导航菜单" }).tap();
+          await page.getByRole("dialog").getByRole("link", { name: "任务交付" }).tap();
+          await page.getByRole("button", { name: /Open Worker session-local-01 for/ }).tap();
+        }
+        if (failReturn) {
+          const retry = page.getByRole("button", { name: "Retry Worker detail" });
+          await expect(retry).toBeVisible();
+          failReturn = false;
+          await retry.tap();
+        }
+        await expect.poll(() => reads.length).toBe(baseline + withCommand);
+        for (const url of reads.slice(baseline)) {
+          expect(new URL(url).searchParams.getAll("reconcile_client_command_id")).toEqual(keys);
+        }
+        await expect(pending).toHaveText("1 pending");
+        sendReceipt();
+        await expect(pending).toHaveCount(0);
+        // The composer disappearing on close would make the pending check pass by itself.
+        await page.getByRole("button", { name: "对话与过程" }).tap();
+        await input.fill("Unsent while reconnecting");
+        const active = page.getByText(/Active · Generation/);
+        await expect(active).toHaveCount(1);
+        await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+        releaseRead();
+        await expect.poll(() => reads.length).toBe(baseline + withCommand + 1);
+        expect(new URL(reads.at(-1)!).search).toBe("");
+        // The obsolete snapshot also says closed. Only its replacement may change the UI.
+        await expect(active).toHaveCount(1);
+        await expect(input).toBeEditable();
+      } finally {
+        sendReceipt();
+        releaseRead();
+        releaseReplacement();
+      }
+      await expect(page.getByText("会话已关闭，仅可查看对话。")).toBeVisible();
+      const draft = page.getByRole("textbox", { name: "会话草稿（只读）" });
+      await expect(draft).toHaveValue("Unsent while reconnecting");
+      await expect(draft).toHaveJSProperty("readOnly", true);
+      await expect(input).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Send", includeHidden: true })).toHaveCount(0);
+      await page.getByRole("button", { name: "交付产物" }).tap();
+      await expect(badge).toHaveText("Accepted");
+      await page.getByText("运行诊断", { exact: true }).tap();
+      await expect(page.getByText(/No active runtime · Generation/)).toBeInViewport();
+      await expect.poll(async () => (await events.inspectSources())
+        .filter((source) => source.readyState === 1)
+        .map((source) => new URL(source.url, page.url()))
+        .filter((url) => url.pathname === `/api/v1/views/worker_detail/${session}/events`)
+        .map((url) => url.searchParams.get("cursor"))).toEqual([`${snapshot.view_epoch}:${terminal.view_cursor}`]);
+      expect(reads).toHaveLength(baseline + withCommand + 1);
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+      expect(keys).toHaveLength(1);
+    });
+  }
   test("preserves the exact unknown decision during a silent reconnect and never retries automatically", async ({ page }) => {
     await page.clock.install();
     await mockFrontier(page);

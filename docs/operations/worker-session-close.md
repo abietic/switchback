@@ -67,10 +67,16 @@ switchback-backend close-worker-session \
 | `202` 正文截断，验收事件先把页头更新为 `Accepted` | 记录事件中的两个命令标识。页面会[核对一次回执](../../web/src/state/clientViewReplica.ts)。返回前，若只提交了验收，对话面板的 DOM 仍有 `1 pending` |
 | 验收返回 `202`，原流没收到验收事件，心跳游标领先 | 先别关闭会话。核对补取详情前仍为 `Delivered`，收到快照后才显示 `Accepted`。另查原 Task 的 `completed` 和下方命令回执 |
 | 关闭成功后，自动读取的详情已带新状态 | [工作台](../../web/src/features/worker/components/SessionCloseControl.tsx)会主动读详情并重连。快照已覆盖的事件是否送达，要另查原流 |
-| 连续读详情，后一次少了验收键 | 关闭、静默、心跳领先、跳号或断线都会触发读取。若完整 `202` 在读取期间匹配上验收事件，且待确认的键只减未增，页面会[丢弃旧响应](../../web/src/state/frontierViewController.ts)，带剩余的键再读。若验收由首个 GET 的回执确认，后一次可能只是静默检查 |
+| 连续读详情，后一次少了命令键 | 读取期间有命令得到确认，且待确认的键只减未增，页面会[丢弃旧响应](../../web/src/state/frontierViewController.ts)，只带剩余的键再读。若首个 GET 已经确认命令，后一次可能只是静默检查 |
 | 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
 | 停在 `Draining`，随后 `projection_heartbeat` 的游标领先，补取详情后才更新 | 末帧没有应用。确认补取返回前仍只读，返回后从快照游标重连。心跳本身不更新 Runtime |
 | 连接未断，验收或回收帧和带游标的心跳都没到 | 记录最后一次有效提示或新进度、原流关闭和详情 GET 的时间。等快照返回才核对页头或 Runtime。若关闭时已收到 `Draining`，等待期间草稿应保持只读 |
+
+**另一页关了会话，手机漏掉关闭事件。** 双页实测时，手机验收一次，另一页关闭一次。保留两页的网络记录。手机原连接应先收到验收事件，再收到跳号的回收事件。对照服务端游标确认中间缺了关闭事件。[手机回归测试](../../web/tests/worker-flow.spec.ts)只模拟这条事件序列。
+
+1. 手机发起补取后，再放行完整的验收 `202`。首份快照返回前核对原输入框仍在，`1 pending` 已消失。此时 Runtime 仍显示 `Active`，草稿能编辑，发送应禁用。
+2. 放行带旧验收键的首份快照，暂扣第二份。确认第二次 GET 已去掉该键，页面仍显示 `Active`。放行第二份后应显示 `No active runtime`，草稿只读，发送入口消失，从新游标恢复订阅。
+3. 另测回到同一 Worker 时收到回执，以及返回失败后点击一次 `Retry Worker detail` 时收到回执。两组与原页自动恢复分开记。开发模式首次挂载可能读两次，先核对进入详情时的请求数。
 
 **浏览器把补取标成了缓存？** 遇到虚拟机系统时间回拨，用单调时钟对齐请求、回执和页面变化。Chromium 149 [用请求与响应的时间先后判断缓存](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.0/third_party/blink/renderer/platform/exported/web_url_response.cc#147)，再[写入 `fromDiskCache`](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.0/third_party/blink/renderer/core/inspector/inspector_network_agent.cc#1175)。保留标志，另查本次上游 GET、每次请求新生成的响应标识、正文摘要和命令回执。对不上就把响应来源记为未知。
 

@@ -14,3 +14,4 @@
 - [x] 3.2 Exercise acceptance and close with neither hints nor a disconnect on a phone. Preserve healthy and hint-only comparisons.
 - [x] 3.3 Check both arrival orders of a truncated acceptance response and its matching delta, including missing, conflicting and regressing receipts.
 - [x] 3.4 Verify late acceptance during reads triggered by closure, silence, a leading heartbeat, a delta gap or a disconnect. Cover a queued close and another command still pending.
+- [x] 3.5 Check a delayed acceptance on mobile during gap recovery, route return and manual retry. Verify command settlement before the composer changes, cursor correction bounds and concurrent receipt checks.
