@@ -56,6 +56,13 @@ A Worker detail page SHALL use a stream-scoped inactivity deadline to request an
 - **WHEN** an acceptance is pending and the current Worker stream has stayed silent for three default heartbeat intervals
 - **THEN** the client fences that stream and requests a snapshot with pending client IDs, retaining the old state until validated reconciliation
 
+#### Scenario: A late acceptance response completes during a Worker refresh
+
+- **WHEN** the pending client IDs shrink to a strict subset of those requested by an in-flight close or silence read
+- **THEN** the client discards that snapshot and reads again with only the remaining IDs, reusing a queued close read if present
+- **AND** the replacement still checks the latest committed position, preserves unconfirmed commands and never resends them
+- **AND** a new or substituted ID does not qualify for this automatic recovery
+
 #### Scenario: Cleanup was lost after the normal close read
 
 - **WHEN** the close snapshot still shows a draining runtime and the new stream delivers neither the final delta nor a usable heartbeat

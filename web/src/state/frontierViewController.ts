@@ -197,6 +197,14 @@ export class FrontierViewController<K extends ProductionViewKind> {
           }
           return { kind: "committed" };
         }
+        // An acceptance can settle while the close or silence GET is in flight.
+        // Discard the old response. Each replacement must request strictly fewer IDs.
+        if (decision.kind === "stale_decode_context" && this.view.viewType === "worker_detail"
+          && (cause.kind === "command_stale" || cause.kind === "sse_silence")
+          && this.pendingCommandsShrank(context.requestedClientCommandIds)) {
+          this.coordinator.refreshAfterSettlement(cause);
+          return { kind: "recovery_queued" };
+        }
         return this.handleSnapshotCommitDecision(decision);
       }
       case "access_clear":
@@ -443,6 +451,12 @@ export class FrontierViewController<K extends ProductionViewKind> {
       viewCursor: state.cursor.sequence,
       projectionVersion: state.projectionVersion,
     }) as unknown as TrustedViewProjectionState<DataOfKind<K>>;
+  }
+
+  private pendingCommandsShrank(requested: readonly string[]): boolean {
+    const pending = this.replica.getState().pendingCommands;
+    return pending.length < requested.length
+      && pending.every(({ clientCommandId }) => clientCommandId !== undefined && requested.includes(clientCommandId));
   }
 
   private requestedClientCommandIds(): readonly string[] {

@@ -41,8 +41,8 @@ sequenceDiagram
 
     User->>UI: Submit command
     UI->>Gateway: POST command with idempotency key
-    Gateway-->>UI: accepted with command_id
     UI->>UI: Show ephemeral pending state
+    Gateway-->>UI: accepted with command_id
     Frontier-->>UI: Delta carrying command_id causation
     UI->>UI: Apply delta and clear pending state
 
@@ -156,18 +156,9 @@ data: {"schema_version":"frontier.projection_delta.v1",...}
 
 ## Command Convergence
 
-Gateway command responses contain at least:
+[Gateway command results](../../internal/gateway/http/handler.go) include `status` and `command_id`. Keep the original request's `idempotency_key` to identify the pending command. The response can arrive before or after the matching delta.
 
-```json
-{
-  "status": "accepted",
-  "command_id": "cmd_789",
-  "idempotency_key": "client-generated-key",
-  "accepted_at": "2026-07-13T10:00:01Z"
-}
-```
-
-Frontend MAY render a pending indicator keyed by `command_id`, but it MUST NOT mutate authoritative status optimistically. A matching delta/causation clears pending. A timeout or disconnected SSE means “outcome unknown”; Frontend queries command status or refetches snapshot rather than treating it as failure and resubmitting with a new idempotency key.
+The client MUST NOT change authoritative state optimistically. Worker detail applies the projection independently of HTTP confirmation. If an acceptance response ends mid-body, a matching delta can update the badge while the command remains pending. Confirm it with a [matching snapshot receipt](../operations/worker-session-close.md#这次更新靠推送还是补取). If a late response resolves some pending IDs during a close or silence check, discard the obsolete snapshot and read again with the remaining IDs. A timeout or disconnect never authorizes resubmission.
 
 ## Authorization And Browser Transport
 

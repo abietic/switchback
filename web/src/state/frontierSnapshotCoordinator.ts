@@ -189,6 +189,12 @@ export class FrontierSnapshotCoordinator<Snapshot = unknown> {
     return "accepted";
   }
 
+  refreshAfterSettlement(cause: Extract<AutomaticSnapshotRecoveryCause, { kind: "command_stale" | "sse_silence" }>): void {
+    // A close queued during a silence check already reads with the latest command IDs.
+    if (this.queuedAutomatic?.cause.kind === "command_stale") return;
+    this.requestAutomatic(cause);
+  }
+
   requestAutomaticAfterDelay(cause: AutomaticSnapshotRecoveryCause): void {
     if (this.lifecycle !== "active") return;
     if (this.inFlight) {

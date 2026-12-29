@@ -13,3 +13,4 @@
 - [x] 3.1 Verify bounded inactivity recovery, stale stream fencing, monotonic reads and unchanged idle positions.
 - [x] 3.2 Exercise acceptance and close with neither hints nor a disconnect on a phone. Preserve healthy and hint-only comparisons.
 - [x] 3.3 Check both arrival orders of a truncated acceptance response and its matching delta, including missing, conflicting and regressing receipts.
+- [x] 3.4 Verify that a delayed acceptance can settle during the close or silence read, including a queued close and an unrelated command still pending.

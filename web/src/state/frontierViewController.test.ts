@@ -446,6 +446,104 @@ describe("bound FrontierViewController", () => {
     controller.stop();
   });
 
+  it.each([
+    { trigger: "close", other: false },
+    { trigger: "silence", other: false },
+    { trigger: "silence then close", other: false },
+    { trigger: "close", other: true },
+  ])("refreshes the $trigger read after acceptance settles (other pending: $other)", async ({ trigger, other }) => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const http = deferred<{ command_id: string }>();
+    const submit = vi.fn(() => http.promise);
+    const first = deferred<Response>();
+    const fresh = deferred<Response>();
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(fresh.promise)
+      .mockResolvedValueOnce(jsonResponse(workerSnapshot({ view_cursor: 4, projection_version: 4 })));
+    const { controller, streams, urls } = controllerHarness(replica, [], [], fetcher);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    streams[0].open();
+    if (other) {
+      await expect(replica.submitCommand({
+        clientCommandId: "unknown-queue", action: "queue",
+        submit: async () => { throw new Error("lost"); }, isDefinitiveFailure: () => false,
+      })).rejects.toThrow("lost");
+    }
+    const result = replica.submitCommand({
+      clientCommandId: acceptedIds.client_command_id, action: "accept", submit, isDefinitiveFailure: () => false,
+    });
+    streams[0].emit("projection_delta", workerDelta(acceptedIds), "1:2");
+    if (trigger === "close") controller.reconcileCommandStale();
+    else await vi.advanceTimersByTimeAsync(45_000);
+    if (trigger === "silence then close") controller.reconcileCommandStale();
+    const requested = (index: number) => new URL(String(fetcher.mock.calls[index][0]), "http://localhost")
+      .searchParams.getAll("reconcile_client_command_id");
+    const remaining = other ? ["unknown-queue"] : [];
+    expect(requested(1)).toEqual(["lost-accept", ...remaining]);
+    expect(streams[0].closed).toBe(true);
+
+    // The matching HTTP response arrives after the detail GET captured its client ID.
+    http.resolve({ command_id: acceptedIds.command_id });
+    await result;
+    expect(replica.getState().pendingCommands.map((c) => c.clientCommandId)).toEqual(remaining);
+    first.resolve(jsonResponse(workerSnapshot({
+      view_cursor: 3, projection_version: 3, command_receipts: [acceptedIds],
+    })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replica.getState().cursor?.sequence).toBe(2);
+    expect(streams).toHaveLength(1);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(requested(2)).toEqual(remaining);
+
+    fresh.resolve(jsonResponse(workerSnapshot({ view_cursor: 3, projection_version: 3 })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(urls[1]).toContain("cursor=1%3A3");
+    streams[1].open();
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(urls[2]).toContain("cursor=1%3A4");
+    expect(replica.getState().pendingCommands.map((c) => c.clientCommandId)).toEqual(remaining);
+    expect(submit).toHaveBeenCalledTimes(1);
+    controller.stop();
+  });
+
+  it.each([0, 2])("stops if a new ID replaces %i requested IDs during a Worker refresh", async (count) => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const held = deferred<Response>();
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
+      .mockReturnValueOnce(held.promise);
+    const { controller, streams, lifecycle } = controllerHarness(replica, [], [], fetcher);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const rejected = deferred<{ command_id: string }>();
+    const old = Array.from({ length: count }, (_, i) => expect(replica.submitCommand({
+      clientCommandId: `old-${i}`, action: "queue",
+      submit: () => rejected.promise, isDefinitiveFailure: () => true,
+    })).rejects.toThrow("denied"));
+    controller.reconcileCommandStale();
+    if (count) rejected.reject(new Error("denied"));
+    await Promise.all(old);
+    await replica.submitCommand({
+      clientCommandId: "new-id", action: "accept",
+      submit: async () => ({ command_id: "new-command" }), isDefinitiveFailure: () => false,
+    });
+    held.resolve(jsonResponse(workerSnapshot({ view_cursor: 2, projection_version: 2 })));
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(lifecycle.at(-1)?.status).toBe("error");
+    expect(replica.getState().cursor?.sequence).toBe(1);
+    expect(replica.getState().pendingCommands).toHaveLength(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(streams).toHaveLength(1);
+    controller.stop();
+  });
+
   it("keeps newer Worker data when the close read queues behind a silence check", async () => {
     vi.useFakeTimers();
     const replica = workerReplica();
