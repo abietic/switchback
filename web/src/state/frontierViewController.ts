@@ -20,9 +20,11 @@ import {
 import type { ClientViewReplica, CommandReconciliationSignal, ReplicaCommitDecision } from "./clientViewReplica";
 import {
   FrontierSnapshotCoordinator,
+  type AutomaticSnapshotRecoveryCause,
   type SnapshotAttemptContext,
   type SnapshotCommitOutcome,
   type SnapshotFetchOutcome,
+  type SnapshotRecoveryCause,
   type SnapshotStopDisposition,
 } from "./frontierSnapshotCoordinator";
 
@@ -180,11 +182,11 @@ export class FrontierViewController<K extends ProductionViewKind> {
         // check. Compare each automatic read to the latest committed position.
         // Only the current server resync may correct a future cursor.
         const cause = context.cause;
-        const explicitResync = cause.kind === "continuity_discontinuity" && cause.discontinuity.source === "control";
         const checkWorker = this.view.viewType === "worker_detail"
-          && cause.kind !== "initial" && cause.kind !== "manual_retry" && !explicitResync;
+          && cause.kind !== "initial" && cause.kind !== "manual_retry";
         const checkHint = guard?.source === "heartbeat" && next.viewEpoch === guard.trusted.viewEpoch;
-        if (previous && (checkWorker || checkHint) && regresses(previous, next)) {
+        if (previous && (checkWorker || checkHint) && regresses(previous, next)
+          && !correctsFutureCursor(cause, previous, next)) {
           return { kind: "stopped_manual_revivable", disposition: "continuity_blocked" };
         }
         const decision = this.replica.commitDecodedSnapshot(stage.snapshot);
@@ -197,14 +199,15 @@ export class FrontierViewController<K extends ProductionViewKind> {
           }
           return { kind: "committed" };
         }
-        // A late response can settle a command during a Worker refresh.
+        // A response can settle a command even after leaving and returning to the same Worker.
         // Discard the obsolete snapshot. Each replacement must request strictly fewer IDs.
-        if (decision.kind === "stale_decode_context" && checkWorker
-          && (cause.kind === "command_stale" || cause.kind === "sse_silence" || cause.kind === "sse_transport"
-            || cause.kind === "continuity_discontinuity")
+        if (decision.kind === "stale_decode_context" && previous && this.view.viewType === "worker_detail"
           && this.pendingCommandsShrank(context.requestedClientCommandIds)) {
-          this.coordinator.refreshAfterSettlement(cause);
-          return { kind: "recovery_queued" };
+          const refresh = afterSettlement(cause);
+          if (refresh) {
+            this.coordinator.refreshAfterSettlement(refresh);
+            return { kind: "recovery_queued" };
+          }
         }
         return this.handleSnapshotCommitDecision(decision);
       }
@@ -489,6 +492,24 @@ export class FrontierViewController<K extends ProductionViewKind> {
   }
 }
 
+function afterSettlement(cause: SnapshotRecoveryCause): AutomaticSnapshotRecoveryCause | undefined {
+  switch (cause.kind) {
+    case "initial":
+    case "manual_retry":
+      // Keep the cached position and avoid a second manual reset.
+      return { kind: "settlement_refresh" };
+    case "settlement_refresh":
+    case "command_stale":
+    case "command_receipt_lookup":
+    case "sse_silence":
+    case "sse_transport":
+    case "continuity_discontinuity":
+      return cause;
+    default:
+      return undefined;
+  }
+}
+
 function transportStage<K extends ProductionViewKind>(
   outcome: SnapshotTransportOutcome<K>,
 ): SnapshotFetchOutcome<SnapshotStage<DataOfKind<K>>> {
@@ -508,6 +529,19 @@ function sseFrame(eventName: string, event: MessageEvent<string>): ProjectionSSE
   return { eventName, lastEventId: event.lastEventId, data: event.data };
 }
 
+function correctsFutureCursor(
+  cause: SnapshotRecoveryCause,
+  previous: TrustedProjectionPosition,
+  next: TrustedProjectionPosition,
+): boolean {
+  if (cause.kind !== "continuity_discontinuity" || cause.discontinuity.source !== "control") return false;
+  const { trusted, incoming } = cause.discontinuity;
+  // A gap ahead of us cannot authorize a rewind. A genuine correction has the server head as its floor.
+  return samePosition(trusted, previous) && incoming.viewEpoch === previous.viewEpoch
+    && next.viewEpoch === previous.viewEpoch
+    && incoming.snapshotCursor <= next.viewCursor && next.viewCursor < previous.viewCursor;
+}
+
 function regresses(previous: TrustedProjectionPosition, next: TrustedProjectionPosition): boolean {
   if (next.viewEpoch !== previous.viewEpoch) return next.viewEpoch < previous.viewEpoch;
   return next.viewCursor < previous.viewCursor || next.projectionVersion < previous.projectionVersion;
@@ -515,7 +549,7 @@ function regresses(previous: TrustedProjectionPosition, next: TrustedProjectionP
 
 function samePosition(
   trusted: TrustedProjectionPosition,
-  effective: TrustedViewProjectionState<unknown>,
+  effective: TrustedProjectionPosition,
 ): boolean {
   return trusted.viewEpoch === effective.viewEpoch
     && trusted.viewCursor === effective.viewCursor

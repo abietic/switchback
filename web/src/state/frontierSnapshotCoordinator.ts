@@ -7,6 +7,7 @@ import type { DecodedCommandReconciliationCause } from "./clientViewReplica";
 export type SnapshotRecoveryCause =
   | { readonly kind: "initial" }
   | { readonly kind: "manual_retry" }
+  | { readonly kind: "settlement_refresh" }
   | { readonly kind: "sse_transport" }
   | { readonly kind: "sse_silence" }
   | { readonly kind: "command_stale" }
@@ -180,18 +181,21 @@ export class FrontierSnapshotCoordinator<Snapshot = unknown> {
       return "accepted";
     }
 
-    if (this.retryTimer !== undefined && this.timerAttempt) {
-      if (causeKey(this.timerAttempt.cause) === causeKey(pending.cause)) return "accepted";
+    const interrupted = this.timerAttempt?.cause;
+    if (this.retryTimer !== undefined && interrupted) {
+      if (causeKey(interrupted) === causeKey(pending.cause)) return "accepted";
       this.cancelRetryTimer();
       this.resetRetryBackoff();
     }
-    this.launch(pending);
+    this.launch(preserveResync(pending, interrupted));
     return "accepted";
   }
 
   refreshAfterSettlement(cause: AutomaticSnapshotRecoveryCause): void {
-    // A queued close already reads with the latest command IDs.
-    if (this.queuedAutomatic?.cause.kind === "command_stale") return;
+    if (this.queuedAutomatic?.cause.kind === "command_stale") {
+      this.queuedAutomatic = preserveResync(this.queuedAutomatic, cause);
+      return;
+    }
     this.requestAutomatic(cause);
   }
 
@@ -298,7 +302,7 @@ export class FrontierSnapshotCoordinator<Snapshot = unknown> {
   ): void {
     switch (outcome.kind) {
       case "retryable_transport":
-        if (isAutomaticCause(context.cause)) {
+        if (retriesTransport(context.cause)) {
           this.retryIntent = {
             cause: context.cause,
             requestedClientCommandIds: context.requestedClientCommandIds,
@@ -367,7 +371,7 @@ export class FrontierSnapshotCoordinator<Snapshot = unknown> {
       return;
     }
     if (this.queuedAutomatic) {
-      const successor = this.queuedAutomatic;
+      const successor = preserveResync(this.queuedAutomatic, this.retryIntent?.cause);
       this.queuedAutomatic = undefined;
       this.retryIntent = undefined;
       this.shouldConnectWhenIdle = false;
@@ -455,6 +459,14 @@ export class FrontierSnapshotCoordinator<Snapshot = unknown> {
   }
 }
 
+// A close can replace a stale read or its transport retry. Keep only the
+// interrupted server control. The new attempt must capture current command IDs.
+function preserveResync(next: PendingAttempt, interrupted?: SnapshotRecoveryCause): PendingAttempt {
+  if (next.cause.kind === "command_stale" && interrupted?.kind === "continuity_discontinuity"
+    && interrupted.discontinuity.source === "control") return pendingAttempt(interrupted);
+  return next;
+}
+
 function pendingAttempt(cause: AutomaticSnapshotRecoveryCause): PendingAttempt {
   const frozenCause = freezeCause(cause);
   if (frozenCause.kind === "command_reconciliation") {
@@ -471,8 +483,9 @@ function freezeCause(cause: SnapshotRecoveryCause): SnapshotRecoveryCause {
   return Object.freeze({ ...cause }) as SnapshotRecoveryCause;
 }
 
-function isAutomaticCause(cause: SnapshotRecoveryCause): cause is AutomaticSnapshotRecoveryCause {
-  return cause.kind !== "initial" && cause.kind !== "manual_retry";
+function retriesTransport(cause: SnapshotRecoveryCause): boolean {
+  // An initial or manual read keeps its single-attempt policy when its command IDs change.
+  return cause.kind !== "initial" && cause.kind !== "manual_retry" && cause.kind !== "settlement_refresh";
 }
 
 function causeKey(cause: SnapshotRecoveryCause): string {

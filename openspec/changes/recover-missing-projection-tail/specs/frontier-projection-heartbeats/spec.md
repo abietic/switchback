@@ -78,10 +78,35 @@ A Worker detail page SHALL use a stream-scoped inactivity deadline to request an
 
 ### Requirement: Keep Worker detail live when a command settles during a refresh
 
-When the pending IDs shrink to a strict subset of the requested IDs, the client SHALL discard the obsolete snapshot and read with the remaining IDs. This applies to Worker detail reads triggered by closure, silence, a leading heartbeat, a delta discontinuity or a disconnect. A new or substituted ID MUST NOT qualify for this recovery.
+When the pending IDs shrink to a strict subset of the requested IDs, the client SHALL discard the obsolete snapshot and read with the remaining IDs. This applies to Worker detail reads on return to a cached session, manual retry, closure, silence, a continuity gap, server resync, disconnect or a receipt check. A new or substituted ID MUST NOT qualify for this recovery.
 
 #### Scenario: A late acceptance response completes during the read
 
 - **WHEN** the acceptance delta and HTTP response match after the read starts but before it returns
 - **THEN** the client uses the queued close read if present, otherwise it starts one replacement read
 - **AND** the replacement checks the latest committed position, preserves unconfirmed commands and never resends them
+
+#### Scenario: The same Worker opens again
+
+- **WHEN** a matching acceptance settles during the first read on return or during manual retry
+- **THEN** the client does not reset manual recovery again
+- **AND** a queued close read retains its automatic transport retry policy, otherwise the replacement makes a single attempt
+- **AND** a valid snapshot resumes the stream from its own cursor
+
+#### Scenario: The server reports a gap
+
+- **WHEN** a current control advertises a head ahead of the trusted Worker cursor
+- **THEN** a replacement MUST NOT roll back that position or apply receipts from an older snapshot
+- **AND** a correction of a future cursor in the same epoch cannot go below the advertised head
+
+#### Scenario: A close read takes over during a cursor correction
+
+- **WHEN** the server advertises a lower head in the same epoch and the pending IDs shrink before the resync read returns
+- **THEN** the close read uses the remaining IDs and retains the current correction bounds even if it takes over a pending transport retry
+- **AND** the client reconnects at the corrected position without an extra read
+
+#### Scenario: Another command settles during receipt lookup
+
+- **WHEN** a follow-up settles before the acceptance receipt check can commit
+- **THEN** the check discards the old response and finishes with the remaining IDs
+- **AND** a missing receipt leaves acceptance pending without another lookup on current heartbeats

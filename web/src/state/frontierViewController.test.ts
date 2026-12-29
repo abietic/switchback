@@ -250,6 +250,54 @@ describe("bound FrontierViewController", () => {
     controller.stop();
   });
 
+  it.each([true, false])("finishes a receipt check when a follow-up settles in flight (receipt: %s)", async (found) => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const acceptance = deferred<{ command_id: string }>();
+    const followUp = deferred<{ command_id: string }>();
+    const receipt = deferred<Response>();
+    const latest = workerSnapshot({
+      view_cursor: 3, projection_version: 3, command_receipts: found ? [acceptedIds] : [],
+    });
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
+      .mockReturnValueOnce(receipt.promise)
+      .mockResolvedValueOnce(jsonResponse(latest));
+    const { controller, streams, urls } = controllerHarness(replica, [], [], fetcher);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    streams[0].open();
+    const accepted = replica.submitCommand({
+      clientCommandId: acceptedIds.client_command_id, action: "accept",
+      submit: () => acceptance.promise, isDefinitiveFailure: () => false,
+    });
+    streams[0].emit("projection_delta", workerDelta(acceptedIds), "1:2");
+    const follow = replica.submitCommand({
+      clientCommandId: "next", action: "follow-up", submit: () => followUp.promise, isDefinitiveFailure: () => false,
+    });
+    streams[0].emit("projection_delta", workerDelta({
+      client_command_id: "next", command_id: "server-next", delta_id: "follow",
+      view_cursor: 3, base_projection_version: 2, result_projection_version: 3,
+    }), "1:3");
+    acceptance.reject(new Error("truncated"));
+    await expect(accepted).rejects.toThrow("truncated");
+    expect(fetcher.mock.calls[1][0]).toContain("reconcile_client_command_id=next");
+    followUp.resolve({ command_id: "server-next" });
+    await follow;
+    receipt.resolve(jsonResponse(workerSnapshot({
+      view_cursor: 3, projection_version: 3, command_receipts: [acceptedIds],
+    })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher.mock.calls[2][0]).toBe(`${fetcher.mock.calls[0][0]}?reconcile_client_command_id=lost-accept`);
+    expect(replica.getState().pendingCommands).toHaveLength(found ? 0 : 1);
+    expect(urls[1]).toContain("cursor=1%3A3");
+    streams[1].emit("projection_heartbeat", { ...heartbeat, view_cursor: 3 });
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    controller.stop();
+  });
+
   it.each(["older position", "conflicting command"])("rejects a receipt with %s after a lost response", async (failure) => {
     vi.useFakeTimers();
     const replica = workerReplica();
@@ -453,13 +501,20 @@ describe("bound FrontierViewController", () => {
     { trigger: "silence", queued: true, other: false },
     { trigger: "heartbeat", queued: false, other: false },
     { trigger: "heartbeat", queued: true, other: false },
+    { trigger: "manual", queued: false, other: false },
+    { trigger: "manual", queued: true, other: false, closeUnavailable: true },
+    { trigger: "resync", queued: false, other: false },
+    { trigger: "resync", queued: true, other: false },
+    { trigger: "resync", queued: true, other: false, unavailable: true },
+    { trigger: "resync", queued: false, other: false, unavailable: true },
     { trigger: "gap", queued: false, other: false },
     { trigger: "gap", queued: true, other: false },
     { trigger: "disconnect", queued: false, other: false },
     { trigger: "disconnect", queued: true, other: false },
-  ])("refreshes a Worker read after acceptance settles %o", async ({ trigger, queued, other }) => {
+  ])("refreshes a Worker read after acceptance settles %o", async ({ trigger, queued, other, unavailable, closeUnavailable }) => {
     vi.useFakeTimers();
     const replica = workerReplica();
+    const reset = vi.spyOn(replica, "beginManualRetry");
     const http = deferred<{ command_id: string }>();
     const submit = vi.fn(() => http.promise);
     const first = deferred<Response>();
@@ -471,8 +526,9 @@ describe("bound FrontierViewController", () => {
     });
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(fresh.promise)
+      .mockReturnValueOnce(first.promise);
+    if (closeUnavailable) fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    fetcher.mockReturnValueOnce(fresh.promise)
       .mockResolvedValueOnce(jsonResponse(closed(4, "No active runtime")));
     const { controller, streams, urls } = controllerHarness(replica, [], [], fetcher);
     controller.start();
@@ -491,6 +547,8 @@ describe("bound FrontierViewController", () => {
       ...acceptedIds, payload: { ...workerDelta().payload, data: workerData(accepted), available_actions: [] },
     }), "1:2");
     expect(replica.getState().data?.task_status_label).toBe("Accepted");
+    // Only the current resync control can correct a future cursor.
+    const nextCursor = trigger === "resync" ? 1 : 3;
     if (trigger === "heartbeat") {
       streams[0].emit("projection_heartbeat", { ...heartbeat, view_cursor: 3 });
     } else if (trigger === "gap") {
@@ -500,6 +558,14 @@ describe("bound FrontierViewController", () => {
     } else if (trigger === "disconnect") {
       streams[0].onerror?.();
       await vi.advanceTimersByTimeAsync(10);
+    } else if (trigger === "manual") {
+      controller.manualRetry();
+    } else if (trigger === "resync") {
+      streams[0].emit("resync_required", {
+        schema_version: "frontier.projection_control.v1", event_type: "resync_required",
+        view_type: "worker_detail", view_id: WORKER_SESSION_ID,
+        view_epoch: 1, snapshot_cursor: nextCursor, reason: "cursor_future",
+      });
     } else if (trigger === "silence") {
       await vi.advanceTimersByTimeAsync(45_000);
     }
@@ -514,22 +580,33 @@ describe("bound FrontierViewController", () => {
     http.resolve({ command_id: acceptedIds.command_id });
     await result;
     expect(replica.getState().pendingCommands.map((c) => c.clientCommandId)).toEqual(remaining);
-    first.resolve(jsonResponse(workerSnapshot({
-      view_cursor: 3, projection_version: 3, command_receipts: [acceptedIds],
+    first.resolve(unavailable ? new Response(null, { status: 503 }) : jsonResponse(workerSnapshot({
+      view_cursor: nextCursor, projection_version: nextCursor, command_receipts: [acceptedIds],
     })));
     await vi.advanceTimersByTimeAsync(0);
+    // A close can take over either before the failure or while waiting to retry.
+    if (unavailable && !queued) controller.reconcileCommandStale();
     expect(replica.getState().cursor?.sequence).toBe(2);
     expect(streams).toHaveLength(1);
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(requested(2)).toEqual(remaining);
+    if (closeUnavailable) {
+      // The independently queued close owns this read and its transport backoff.
+      await vi.advanceTimersByTimeAsync(9);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      expect(requested(3)).toEqual(remaining);
+    }
+    expect(reset).toHaveBeenCalledTimes(trigger === "manual" ? 1 : 0);
 
-    fresh.resolve(jsonResponse(closed(3, "Draining")));
+    fresh.resolve(jsonResponse(closed(nextCursor, "Draining")));
     await vi.advanceTimersByTimeAsync(0);
-    expect(urls[1]).toContain("cursor=1%3A3");
+    expect(urls[1]).toContain(`cursor=1%3A${nextCursor}`);
     expect(replica.getState().data?.runtime_health).toBe("Draining");
     streams[1].open();
     await vi.advanceTimersByTimeAsync(44_999);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(closeUnavailable ? 4 : 3);
     await vi.advanceTimersByTimeAsync(1);
     expect(urls[2]).toContain("cursor=1%3A4");
     expect(replica.getState().data).toMatchObject({ ...accepted, status: "closed", runtime_health: "No active runtime" });
@@ -537,6 +614,57 @@ describe("bound FrontierViewController", () => {
     expect(replica.getState().pendingCommands.map((c) => c.clientCommandId)).toEqual(remaining);
     expect(submit).toHaveBeenCalledTimes(1);
     controller.stop();
+  });
+
+  it.each([
+    { trigger: "return", failure: "older position" },
+    { trigger: "return", failure: "transport failure" },
+    { trigger: "manual", failure: "access denied" },
+    { trigger: "manual", failure: "transport failure" },
+    { trigger: "gap control", failure: "older position" },
+  ])("stops a replacement on $failure after $trigger", async ({ trigger, failure }) => {
+    vi.useFakeTimers();
+    const replica = workerReplica();
+    const held = deferred<Response>();
+    const http = deferred<{ command_id: string }>();
+    const reset = vi.spyOn(replica, "beginManualRetry");
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(failure === "older position" ? jsonResponse(workerSnapshot())
+        : new Response(null, { status: failure === "access denied" ? 403 : 503 }));
+    const first = controllerHarness(replica, [], [], fetcher);
+    first.controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = replica.submitCommand({
+      clientCommandId: acceptedIds.client_command_id, action: "accept",
+      submit: () => http.promise, isDefinitiveFailure: () => false,
+    });
+    first.streams[0].emit("projection_delta", workerDelta(acceptedIds), "1:2");
+    let current = first;
+    if (trigger === "gap control") {
+      first.streams[0].emit("resync_required", {
+        schema_version: "frontier.projection_control.v1", event_type: "resync_required",
+        view_type: "worker_detail", view_id: WORKER_SESSION_ID,
+        view_epoch: 1, snapshot_cursor: 3, reason: "cursor_gap",
+      });
+    } else if (trigger === "manual") {
+      current.controller.manualRetry();
+    } else {
+      first.controller.stop();
+      current = controllerHarness(replica, [], [], fetcher);
+      current.controller.start();
+    }
+    http.resolve({ command_id: acceptedIds.command_id });
+    await pending;
+    held.resolve(jsonResponse(workerSnapshot({ view_cursor: 3, projection_version: 3 })));
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(reset).toHaveBeenCalledTimes(trigger === "manual" ? 1 : 0);
+    expect(replica.getState().cursor?.sequence).toBe(failure === "access denied" ? undefined : 2);
+    expect(current.lifecycle.at(-1)?.status).toBe("error");
+    expect(current.streams.every((stream) => stream.closed)).toBe(true);
+    current.controller.stop();
   });
 
   it.each([0, 2])("stops if a new ID replaces %i requested IDs during a Worker refresh", async (count) => {
@@ -622,6 +750,8 @@ describe("bound FrontierViewController", () => {
     { view_cursor: 2, projection_version: 3, trigger: "heartbeat" },
     { view_cursor: 3, projection_version: 2, trigger: "heartbeat" },
     { view_cursor: 2, projection_version: 3, trigger: "silence" },
+    { view_cursor: 1, projection_version: 1, trigger: "below correction" },
+    { view_cursor: 3, projection_version: 2, trigger: "below version" },
     { view_cursor: 3, projection_version: 2, trigger: "silence" },
   ])("rejects a regressing $trigger snapshot before applying receipts %o", async ({ trigger, ...old }) => {
     vi.useFakeTimers();
@@ -642,7 +772,12 @@ describe("bound FrontierViewController", () => {
     });
     const before = replica.getState();
     if (trigger === "silence") await vi.advanceTimersByTimeAsync(45_000);
-    else streams[0].emit("projection_heartbeat", { ...heartbeat, view_cursor: 4 });
+    else if (trigger === "heartbeat") streams[0].emit("projection_heartbeat", { ...heartbeat, view_cursor: 4 });
+    else streams[0].emit("resync_required", {
+      schema_version: "frontier.projection_control.v1", event_type: "resync_required",
+      view_type: "worker_detail", view_id: WORKER_SESSION_ID,
+      view_epoch: 1, snapshot_cursor: 2, reason: "cursor_future",
+    });
     await vi.waitFor(() => expect(lifecycle.at(-1)?.status).toBe("error"));
     expect(replica.getState().cursor).toEqual(before.cursor);
     expect(replica.getState().projectionVersion).toBe(3);
