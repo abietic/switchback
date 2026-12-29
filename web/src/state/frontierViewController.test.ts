@@ -447,22 +447,33 @@ describe("bound FrontierViewController", () => {
   });
 
   it.each([
-    { trigger: "close", other: false },
-    { trigger: "silence", other: false },
-    { trigger: "silence then close", other: false },
-    { trigger: "close", other: true },
-  ])("refreshes the $trigger read after acceptance settles (other pending: $other)", async ({ trigger, other }) => {
+    { trigger: "close", queued: false, other: false },
+    { trigger: "close", queued: false, other: true },
+    { trigger: "silence", queued: false, other: false },
+    { trigger: "silence", queued: true, other: false },
+    { trigger: "heartbeat", queued: false, other: false },
+    { trigger: "heartbeat", queued: true, other: false },
+    { trigger: "gap", queued: false, other: false },
+    { trigger: "gap", queued: true, other: false },
+    { trigger: "disconnect", queued: false, other: false },
+    { trigger: "disconnect", queued: true, other: false },
+  ])("refreshes a Worker read after acceptance settles %o", async ({ trigger, queued, other }) => {
     vi.useFakeTimers();
     const replica = workerReplica();
     const http = deferred<{ command_id: string }>();
     const submit = vi.fn(() => http.promise);
     const first = deferred<Response>();
     const fresh = deferred<Response>();
+    const accepted = { task_status: "completed", task_status_label: "Accepted" };
+    const closed = (cursor: number, runtime: string) => workerSnapshot({
+      view_cursor: cursor, projection_version: cursor, available_actions: [],
+      data: workerData({ ...accepted, status: "closed", status_tone: "danger", runtime_health: runtime }),
+    });
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(fresh.promise)
-      .mockResolvedValueOnce(jsonResponse(workerSnapshot({ view_cursor: 4, projection_version: 4 })));
+      .mockResolvedValueOnce(jsonResponse(closed(4, "No active runtime")));
     const { controller, streams, urls } = controllerHarness(replica, [], [], fetcher);
     controller.start();
     await vi.advanceTimersByTimeAsync(0);
@@ -476,10 +487,23 @@ describe("bound FrontierViewController", () => {
     const result = replica.submitCommand({
       clientCommandId: acceptedIds.client_command_id, action: "accept", submit, isDefinitiveFailure: () => false,
     });
-    streams[0].emit("projection_delta", workerDelta(acceptedIds), "1:2");
-    if (trigger === "close") controller.reconcileCommandStale();
-    else await vi.advanceTimersByTimeAsync(45_000);
-    if (trigger === "silence then close") controller.reconcileCommandStale();
+    streams[0].emit("projection_delta", workerDelta({
+      ...acceptedIds, payload: { ...workerDelta().payload, data: workerData(accepted), available_actions: [] },
+    }), "1:2");
+    expect(replica.getState().data?.task_status_label).toBe("Accepted");
+    if (trigger === "heartbeat") {
+      streams[0].emit("projection_heartbeat", { ...heartbeat, view_cursor: 3 });
+    } else if (trigger === "gap") {
+      streams[0].emit("projection_delta", workerDelta({
+        delta_id: "cleanup-4", view_cursor: 4, base_projection_version: 3, result_projection_version: 4,
+      }), "1:4");
+    } else if (trigger === "disconnect") {
+      streams[0].onerror?.();
+      await vi.advanceTimersByTimeAsync(10);
+    } else if (trigger === "silence") {
+      await vi.advanceTimersByTimeAsync(45_000);
+    }
+    if (trigger === "close" || queued) controller.reconcileCommandStale();
     const requested = (index: number) => new URL(String(fetcher.mock.calls[index][0]), "http://localhost")
       .searchParams.getAll("reconcile_client_command_id");
     const remaining = other ? ["unknown-queue"] : [];
@@ -499,14 +523,17 @@ describe("bound FrontierViewController", () => {
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(requested(2)).toEqual(remaining);
 
-    fresh.resolve(jsonResponse(workerSnapshot({ view_cursor: 3, projection_version: 3 })));
+    fresh.resolve(jsonResponse(closed(3, "Draining")));
     await vi.advanceTimersByTimeAsync(0);
     expect(urls[1]).toContain("cursor=1%3A3");
+    expect(replica.getState().data?.runtime_health).toBe("Draining");
     streams[1].open();
     await vi.advanceTimersByTimeAsync(44_999);
     expect(fetcher).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(1);
     expect(urls[2]).toContain("cursor=1%3A4");
+    expect(replica.getState().data).toMatchObject({ ...accepted, status: "closed", runtime_health: "No active runtime" });
+    expect(replica.getState().availableActions).toEqual([]);
     expect(replica.getState().pendingCommands.map((c) => c.clientCommandId)).toEqual(remaining);
     expect(submit).toHaveBeenCalledTimes(1);
     controller.stop();

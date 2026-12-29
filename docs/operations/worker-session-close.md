@@ -67,7 +67,7 @@ switchback-backend close-worker-session \
 | `202` 正文截断，验收事件先把页头更新为 `Accepted` | 记录事件中的两个命令标识。页面会[核对一次回执](../../web/src/state/clientViewReplica.ts)。返回前，若只提交了验收，对话面板的 DOM 仍有 `1 pending` |
 | 验收返回 `202`，原流没收到验收事件，心跳游标领先 | 先别关闭会话。核对补取详情前仍为 `Delivered`，收到快照后才显示 `Accepted`。另查原 Task 的 `completed` 和下方命令回执 |
 | 关闭成功后，自动读取的详情已带新状态 | [工作台](../../web/src/features/worker/components/SessionCloseControl.tsx)会主动读详情并重连。快照已覆盖的事件是否送达，要另查原流 |
-| 关闭后连续读详情，后一次少了验收键 | 看完整 `202` 何时匹配上验收事件。若在首个 GET 返回前已匹配，且待确认的键只减未增，页面会[丢弃旧响应](../../web/src/state/frontierViewController.ts)，带剩余的键再读。若首个 GET 的回执已确认验收，后一次可能只是静默检查 |
+| 连续读详情，后一次少了验收键 | 关闭、静默、心跳领先、跳号或断线都会触发读取。若完整 `202` 在读取期间匹配上验收事件，且待确认的键只减未增，页面会[丢弃旧响应](../../web/src/state/frontierViewController.ts)，带剩余的键再读。若验收由首个 GET 的回执确认，后一次可能只是静默检查 |
 | 同一条流跳号或中断，又读详情后才更新 | 分开记录缺口和[补取恢复](../../web/src/state/frontierViewController.ts)。补取成功不代表原流完整 |
 | 停在 `Draining`，随后 `projection_heartbeat` 的游标领先，补取详情后才更新 | 末帧没有应用。确认补取返回前仍只读，返回后从快照游标重连。心跳本身不更新 Runtime |
 | 连接未断，验收或回收帧和带游标的心跳都没到 | 记录最后一次有效提示或新进度、原流关闭和详情 GET 的时间。等快照返回才核对页头或 Runtime。若关闭时已收到 `Draining`，等待期间草稿应保持只读 |

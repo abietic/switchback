@@ -158,7 +158,9 @@ data: {"schema_version":"frontier.projection_delta.v1",...}
 
 [Gateway command results](../../internal/gateway/http/handler.go) include `status` and `command_id`. Keep the original request's `idempotency_key` to identify the pending command. The response can arrive before or after the matching delta.
 
-The client MUST NOT change authoritative state optimistically. Worker detail applies the projection independently of HTTP confirmation. If an acceptance response ends mid-body, a matching delta can update the badge while the command remains pending. Confirm it with a [matching snapshot receipt](../operations/worker-session-close.md#这次更新靠推送还是补取). If a late response resolves some pending IDs during a close or silence check, discard the obsolete snapshot and read again with the remaining IDs. A timeout or disconnect never authorizes resubmission.
+The client MUST NOT change authoritative state optimistically. Worker detail applies the projection independently of HTTP confirmation. If an acceptance response ends mid-body, a matching delta can update the badge while the command remains pending. Confirm it with a [matching snapshot receipt](../operations/worker-session-close.md#这次更新靠推送还是补取).
+
+A close, a silent stream, a leading heartbeat, a gap in the deltas or a disconnect can trigger a Worker detail read. If the pending IDs shrink to a strict subset during that read, discard the obsolete snapshot. Use a queued close read or request a fresh snapshot with the remaining IDs. A timeout or disconnect never authorizes resubmission.
 
 ## Authorization And Browser Transport
 

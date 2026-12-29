@@ -197,10 +197,11 @@ export class FrontierViewController<K extends ProductionViewKind> {
           }
           return { kind: "committed" };
         }
-        // An acceptance can settle while the close or silence GET is in flight.
-        // Discard the old response. Each replacement must request strictly fewer IDs.
-        if (decision.kind === "stale_decode_context" && this.view.viewType === "worker_detail"
-          && (cause.kind === "command_stale" || cause.kind === "sse_silence")
+        // A late response can settle a command during a Worker refresh.
+        // Discard the obsolete snapshot. Each replacement must request strictly fewer IDs.
+        if (decision.kind === "stale_decode_context" && checkWorker
+          && (cause.kind === "command_stale" || cause.kind === "sse_silence" || cause.kind === "sse_transport"
+            || cause.kind === "continuity_discontinuity")
           && this.pendingCommandsShrank(context.requestedClientCommandIds)) {
           this.coordinator.refreshAfterSettlement(cause);
           return { kind: "recovery_queued" };
