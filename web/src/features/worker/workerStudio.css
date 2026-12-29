@@ -262,9 +262,6 @@
   .product-shell[data-shell-mode="focused"] .worker-grid.worker-studio {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    min-height: 0;
-    height: calc(100dvh - 52px);
-    overflow: hidden;
   }
   .studio-mobile-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .studio-mobile-nav button { min-height: 34px; padding: 3px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-subtle); color: var(--foreground); font-size: 12px; }
@@ -273,7 +270,6 @@
   .worker-studio[data-pane="deliverables"] .studio-stage, .worker-studio[data-pane="conversation"] .studio-conversation { display: flex; }
   .worker-studio[data-pane="rounds"] .studio-round-rail { display: block; }
   .worker-studio :is(.studio-rail-toggle, .studio-hide-conversation, .studio-show-conversation) { display: none; }
-  .studio-stage-scroll, .worker-studio .worker-execution-scroll { overflow-y: auto; }
   .studio-task-header { flex-wrap: wrap; padding: 10px 14px; gap: 6px; }
   .studio-task-title h1 { font-size: 17px; }
   .studio-task-header .studio-focus { min-width: 34px; min-height: 32px; }
@@ -304,6 +300,18 @@
   .worker-studio .artifact-comparison[data-mode="auto"] .studio-compare-inline { display: block; }
   .worker-studio .artifact-comparison-grid { grid-template-columns: minmax(0, 1fr); }
   .worker-studio .patch-review-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 900px) and (max-height: 560px) {
+  /* The mobile tab already labels this pane. Keep the timeline usable above the controls. */
+  .studio-conversation-heading { display: none; }
+  .studio-conversation { overflow-y: auto; }
+  .worker-studio .worker-execution-scroll { min-height: 3rem; }
+  @media (orientation: landscape) {
+    .studio-conversation .command-composer form { display: flex; }
+    .studio-conversation .command-composer textarea { min-width: 0; }
+    .studio-conversation .composer-toolbar { flex: none; border-top: 0; }
+  }
 }
 
 .timeline-rework-target > div { min-width: 0; overflow-wrap: anywhere; }

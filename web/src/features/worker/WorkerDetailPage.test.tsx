@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
+import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import type { ApprovalRequest, TransientDisplayDelta, WorkerDetailData } from "../../api/contracts";
 import { GatewayCommandError } from "../../api/workerCommands";
@@ -27,6 +28,7 @@ function renderWorker(props: ComponentProps<typeof WorkerDetailPage>) {
     <ThemeProvider>
       <WorkerDetailPage {...props} />
     </ThemeProvider>,
+    { wrapper: MemoryRouter },
   );
 }
 
