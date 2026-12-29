@@ -680,6 +680,10 @@
       "sha256": "88ebfe70c31fae84e424bb761e0ffe0299d46aa7ed4413b2e0915af671a59bdf"
     },
     {
+      "id": "internal/localproduct/TestBackendDeadlineSettlementLiveValidatesLegacySnapshotAtRecovery",
+      "sha256": "609620fbf82053a342d933fe7e4ea1fdbe5e8c88537ce5e80b88ba1993e351f9"
+    },
+    {
       "id": "internal/localproduct/TestBackendDeadlineSourceWaiterHandoffStartsOnlyAtDurableForce",
       "sha256": "b66f27e760c46ea6cac44baccc5fc320b5e8fabe6d58232adadaf4d021752581"
     },
@@ -948,6 +952,18 @@
       "sha256": "71b8b2a226486b08dfb1ba13a6f42684b521f82efdba9954ed65cb654350dc49"
     },
     {
+      "id": "internal/localproduct/TestBuildRuntimePatchRejectsMissingRegisteredSourceRoot",
+      "sha256": "1420eb03ec4cdf27170bd59147cc0f3c03cd328856958d98fa05d95702b0e483"
+    },
+    {
+      "id": "internal/localproduct/TestBuildRuntimePatchUsesSelectedRuntimeSourceRoot",
+      "sha256": "2d0d174e8d514517ecf54eddd1360d6993b51ecd60ee770a4eceb9957a4b4c79"
+    },
+    {
+      "id": "internal/localproduct/TestQueuedCatalogTargetRechecksDeploymentBeforeAllocation",
+      "sha256": "fc7a295fded0f0b4e11cc1fe617ee66e228d7e49f3340a0e8efaea5d0b9c3c33"
+    },
+    {
       "id": "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
       "sha256": "7f02bdfd514a0d68752025bfb0e79e9c3697f6c760f6eaeff0d75f47a4c0d7b8"
     },
@@ -968,12 +984,20 @@
       "sha256": "0c28ed386738a7efe8ce951c49fdb8543c4aa15bf0aab1376ba5caf52aeb1b4f"
     },
     {
+      "id": "internal/localproduct/TestReviewProjectsCatalogBindsTwoProjectsAndVersionsToIndependentSnapshots",
+      "sha256": "cd5b08b55eac6e197bff93d4724e0d42b4a8d1c4febdd670c5a514bfd7c66ac0"
+    },
+    {
       "id": "internal/localproduct/TestReviewProjectsCatalogCountsOnlyVisibleVersions",
       "sha256": "dbf6fc8a93c1debc8f89876939c84a206a80affccee5ae2eed70d0da5bd02caa"
     },
     {
+      "id": "internal/localproduct/TestReviewProjectsCatalogRejectsSnapshotMappedToAnotherWorkspace",
+      "sha256": "2f67d828a590402c5aadcc9553e93b877c3d5c9150002be302a314729bb070e3"
+    },
+    {
       "id": "internal/localproduct/TestReviewProjectsCatalogRechecksIterationAuthorizationAndSnapshot",
-      "sha256": "141aff4bcb206f3342f6a2002f8719224b49a336974a464a3779061b03ffb132"
+      "sha256": "2a1ef12e534fc7c9da1bed12d58ca3414d7ab80c72d807bf93c4ba5d5433bdbd"
     },
     {
       "id": "internal/localproduct/TestReviewProjectsCatalogSeparatesAuthenticatedUsers",
@@ -981,7 +1005,11 @@
     },
     {
       "id": "internal/localproduct/TestReviewProjectsCatalogSupportsMultipleVersionsAndDigestGate",
-      "sha256": "e66dc25e3d05d12d54d5e61f6e8028cd33fbf8e9bf26cf40b89cae765882a3cb"
+      "sha256": "05e1fed838e0aa46553fbab38085d5b77171371f95819e2f031cb3e3d01f8199"
+    },
+    {
+      "id": "internal/localproduct/TestSubscriptionGatewayRejectsOldFormAfterDeploymentMappingChanges",
+      "sha256": "80b3257b9dce050b33f6df00b923d8d545abefa2a4b4866b4c7a1760879f2449"
     },
     {
       "id": "internal/localproduct/TestResidentTargetsForTerminalIncludesAgentFailure",
@@ -1497,7 +1525,7 @@
     },
     {
       "id": "internal/localproduct/checkLiveLossTerminalRace",
-      "sha256": "6c8c06ecea583efc6fe3b7f94ed2d93e61eaa8e33cf723f0663bf296499c4da7"
+      "sha256": "18b62a5341df103e2e09d8f18d9bb24eceaeca14e3eb84c3930c61d09218ec28"
     },
     {
       "id": "internal/localproduct/checkpoint/*basisResponseLossController",
@@ -1706,6 +1734,10 @@
     {
       "id": "internal/localproduct/prepareWorkerTelemetryStage",
       "sha256": "ff339d0004da4b11083694b0c54a1395ed4d1bfad3f2dc93ce162a7c2356f688"
+    },
+    {
+      "id": "internal/localproduct/writeCatalogSnapshot",
+      "sha256": "7f48423fb108cc011cb1700c8b6e61d523e732b53f705599ee7d556935b10a46"
     },
     {
       "id": "internal/localproduct/publishAll/*supplementFixture",
@@ -2351,10 +2383,14 @@
         "internal/localproduct/TestProcessWorkerControlEffectEventCarriesExplicitDisposition",
         "internal/localproduct/TestProcessWorkerControlEventAppliesOnlyAfterBusinessSuccess",
         "internal/localproduct/TestProcessWorkerControlEventDoesNotHideDeliveryFailure",
+        "internal/localproduct/TestBuildRuntimePatchRejectsMissingRegisteredSourceRoot",
+        "internal/localproduct/TestBuildRuntimePatchUsesSelectedRuntimeSourceRoot",
         "internal/localproduct/TestProjectTaskVersionVisibilityTracksRevokeAndRecovery",
+        "internal/localproduct/TestReviewProjectsCatalogBindsTwoProjectsAndVersionsToIndependentSnapshots",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
         "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestReviewProjectsCatalogCountsOnlyVisibleVersions",
+        "internal/localproduct/TestReviewProjectsCatalogRejectsSnapshotMappedToAnotherWorkspace",
         "internal/localproduct/TestReviewProjectsCatalogRechecksIterationAuthorizationAndSnapshot",
         "internal/localproduct/TestReviewProjectsCatalogSeparatesAuthenticatedUsers",
         "internal/localproduct/TestReviewProjectsCatalogSupportsMultipleVersionsAndDigestGate",
@@ -2644,12 +2680,19 @@
         "internal/localproduct/TestProcessWorkerControlEventDoesNotHideDeliveryFailure",
         "internal/localproduct/TestProductCompositionProcessesAssistantRunThroughLiteLLMAndFrontier",
         "internal/localproduct/TestProductCompositionServesGatewayAndLiveFrontierViews",
+        "internal/localproduct/TestBuildRuntimePatchRejectsMissingRegisteredSourceRoot",
+        "internal/localproduct/TestBuildRuntimePatchUsesSelectedRuntimeSourceRoot",
+        "internal/localproduct/TestBackendDeadlineSettlementLiveValidatesLegacySnapshotAtRecovery",
+        "internal/localproduct/TestQueuedCatalogTargetRechecksDeploymentBeforeAllocation",
         "internal/localproduct/TestProjectTaskVersionVisibilityTracksRevokeAndRecovery",
+        "internal/localproduct/TestReviewProjectsCatalogBindsTwoProjectsAndVersionsToIndependentSnapshots",
+        "internal/localproduct/TestSubscriptionGatewayRejectsOldFormAfterDeploymentMappingChanges",
         "internal/localproduct/TestReadBoundedStartupTraceRecordRejectsOversizeRecord",
         "internal/localproduct/TestRecoveredSettlementDisplay",
         "internal/localproduct/TestRepositoryDeliverySkipsAutomaticReportReview",
         "internal/localproduct/TestRepositorySnapshotToolAndBackend",
         "internal/localproduct/TestRequireSchemaRequiresDurableWorkerTurnSettlement",
+        "internal/localproduct/TestReviewProjectsCatalogRejectsSnapshotMappedToAnotherWorkspace",
         "internal/localproduct/TestReviewProjectsCatalogCountsOnlyVisibleVersions",
         "internal/localproduct/TestReviewProjectsCatalogRechecksIterationAuthorizationAndSnapshot",
         "internal/localproduct/TestReviewProjectsCatalogSeparatesAuthenticatedUsers",

@@ -57,13 +57,21 @@ func (c Config) checkedSourceDigest() (string, error) {
 }
 
 func (c Config) buildRuntimePatch(ctx context.Context, live *liveRuntime) ([]byte, error) {
-	if c.repositoryDigest != "" {
-		if live.sourceDigest != c.repositoryDigest {
+	if live == nil {
+		return nil, fmt.Errorf("live Runtime is unavailable")
+	}
+	root := live.sourceRoot
+	if root == "" {
+		if c.ReviewProjectsCatalog != "" {
+			return nil, fmt.Errorf("registered Task source root is missing")
+		}
+		root = c.WorkspaceSourceRoot
+	}
+	if live.sourceDigest != "" {
+		actual, err := workspaceSourceDigest(root)
+		if err != nil || actual != live.sourceDigest {
 			return nil, fmt.Errorf("WorkerRun belongs to a different repository snapshot")
 		}
-		if _, err := c.checkedSourceDigest(); err != nil {
-			return nil, err
-		}
 	}
-	return buildWorkspacePatch(ctx, c.WorkspaceSourceRoot, live.storage.WorkingCopy.BackendPath)
+	return buildWorkspacePatch(ctx, root, live.storage.WorkingCopy.BackendPath)
 }

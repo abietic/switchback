@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	workerapp "github.com/abietic/switchback/internal/workerruntime/application"
 )
 
 func TestRepositorySnapshotToolAndBackend(t *testing.T) {
@@ -125,5 +127,69 @@ func TestRepositorySnapshotToolAndBackend(t *testing.T) {
 	commit = git("rev-parse", "HEAD")
 	if err := tool("prepare", filepath.Join(root, "unsupported")); err == nil {
 		t.Fatal("symlink admitted through Git export")
+	}
+}
+
+func TestBuildRuntimePatchUsesSelectedRuntimeSourceRoot(t *testing.T) {
+	root := t.TempDir()
+	global := filepath.Join(root, "global-source")
+	selected := filepath.Join(root, "selected-source")
+	for _, source := range []string{global, selected} {
+		if err := os.Mkdir(source, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(global, "main.go"), []byte("package global\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(selected, "main.go"), []byte("package selected\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	selectedDigest, err := workspaceSourceDigest(selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	working := filepath.Join(root, "working-copy")
+	if err := os.Mkdir(working, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyWorkspaceSource(selected, working, func(string, int, int) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(working, "main.go"), []byte("package selected\nconst V = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	configuration := Config{WorkspaceSourceRoot: global}
+	patch, err := configuration.buildRuntimePatch(context.Background(), &liveRuntime{
+		sourceRoot: selected, sourceDigest: selectedDigest,
+		storage: workerapp.SessionStorage{WorkingCopy: workerapp.StorageMount{BackendPath: working}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(patch), "package selected") || strings.Contains(string(patch), "package global") {
+		t.Fatalf("patch used the wrong source root: %s", patch)
+	}
+}
+
+func TestBuildRuntimePatchRejectsMissingRegisteredSourceRoot(t *testing.T) {
+	working := filepath.Join(t.TempDir(), "working-copy")
+	if err := os.Mkdir(working, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	global := t.TempDir()
+	if err := os.WriteFile(filepath.Join(global, "main.go"), []byte("package global\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := workspaceSourceDigest(global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configuration := Config{ReviewProjectsCatalog: filepath.Join(t.TempDir(), "catalog"), WorkspaceSourceRoot: global}
+	if _, err := configuration.buildRuntimePatch(context.Background(), &liveRuntime{
+		sourceDigest: digest,
+		storage:      workerapp.SessionStorage{WorkingCopy: workerapp.StorageMount{BackendPath: working}},
+	}); err == nil {
+		t.Fatal("registered Task without SourceRoot fell back to global source")
 	}
 }

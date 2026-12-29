@@ -175,6 +175,7 @@ type liveRuntime struct {
 	agentSessionID string
 	storage        workerapp.SessionStorage
 	sourceDigest   string
+	sourceRoot     string
 	events         <-chan workerapp.WorkerControlEvent
 	traceOffset    int64
 	containerID    string
@@ -363,6 +364,7 @@ func newRuntimeRunner(
 		return nil, fmt.Errorf("configure Runtime control observer: %w", err)
 	}
 	environment := newRuntimeEnvironment(configuration, hub)
+	environment.pool = pool
 	runner := &runtimeRunner{
 		configuration: configuration, pool: pool, ids: ids, now: now, hub: hub,
 		environment: environment, engine: engine, provisioner: provisioner, objects: objects,
@@ -1125,10 +1127,6 @@ ORDER BY session.updated_at,session.worker_session_id LIMIT 1`, runner.configura
 }
 
 func (runner *runtimeRunner) startNextQueuedTask(ctx context.Context) error {
-	var revisionFilter string
-	if runner.configuration.repositoryDigest != "" {
-		revisionFilter = runner.configuration.WorkspaceRevisionID
-	}
 	var taskID, allocationRequestID, sessionID, actorID string
 	var taskRevision, sessionRevision uint64
 	err := runner.pool.QueryRow(ctx, `
@@ -1139,13 +1137,12 @@ JOIN session_allocation_requests allocation
   ON allocation.request_kind='task' AND allocation.owner_id=task.task_id
 LEFT JOIN worker_sessions session ON session.worker_session_id=task.worker_session_id
 WHERE task.tenant_id=$1 AND task.initiator_user_id=ANY($2::text[]) AND task.status='queued'
-	AND ($3 = '' OR (task.workspace_revision_id=$3 AND task.workspace_id=$4))
-    AND ($5::integer < 2 OR NOT EXISTS (
+	AND ($3::integer < 2 OR NOT EXISTS (
         SELECT 1 FROM first_report_capacity_reservations r JOIN tasks resident ON resident.task_id=r.task_id
-        WHERE r.engine_id=$6 AND resident.tenant_id=task.tenant_id
+		WHERE r.engine_id=$4 AND resident.tenant_id=task.tenant_id
           AND resident.initiator_user_id=task.initiator_user_id AND resident.task_id<>task.task_id))
-ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.TenantID,
-		runner.configuration.actorIDs(), revisionFilter, runner.configuration.WorkspaceID, runner.configuration.SubscriptionSlots, runner.configuration.FirstReportEngineID).Scan(
+	ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.TenantID,
+		runner.configuration.actorIDs(), runner.configuration.SubscriptionSlots, runner.configuration.FirstReportEngineID).Scan(
 		&taskID, &actorID, &taskRevision, &allocationRequestID, &sessionID, &sessionRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -1153,9 +1150,51 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	if err != nil {
 		return fmt.Errorf("read next queued Task: %w", err)
 	}
-	sourceDigest, err := runner.configuration.checkedSourceDigest()
-	if err != nil {
+	// Resolve and hash the immutable Task target before allocating a Session or
+	// issuing a permit. Invalid/revoked/drifted targets are terminally cancelled
+	// through the normal Task transition so a bad queue head cannot hold a slot.
+	var specJSON json.RawMessage
+	if err := runner.pool.QueryRow(ctx, `SELECT task_spec_snapshot FROM tasks WHERE task_id=$1`, taskID).Scan(&specJSON); err != nil {
 		return err
+	}
+	spec, err := contractsv1.DecodeTaskSpec(specJSON)
+	if err != nil {
+		return fmt.Errorf("decode persisted TaskSpec: %w", err)
+	}
+	targetDigest := spec.SourceDigest
+	if targetDigest == "" {
+		if runner.configuration.ReviewProjectsCatalog != "" {
+			_, cancelErr := runner.taskActions.Cancel(ctx, taskapp.CancelTaskCommand{
+				Actor:  taskapp.Actor{TenantID: runner.configuration.Profile.TenantID, UserID: actorID},
+				TaskID: taskID, ExpectedTaskRevision: taskRevision, IdempotencyKey: "reject-source-target/" + taskID,
+			})
+			return errors.Join(fmt.Errorf("queued Task source digest is missing"), cancelErr)
+		}
+		if runner.configuration.repositoryDigest == "" {
+			targetDigest, err = runner.configuration.checkedSourceDigest()
+			if err != nil {
+				return err
+			}
+			targetDigest = "sha256:" + targetDigest
+		} else {
+			targetDigest = "sha256:" + runner.configuration.repositoryDigest
+		}
+	}
+	sourceRoot, err := runner.configuration.sourceForTarget(spec.ProjectID, spec.WorkspaceResolutionRef.WorkspaceRevisionID, targetDigest, actorID)
+	if err != nil {
+		_, cancelErr := runner.taskActions.Cancel(ctx, taskapp.CancelTaskCommand{
+			Actor:  taskapp.Actor{TenantID: runner.configuration.Profile.TenantID, UserID: actorID},
+			TaskID: taskID, ExpectedTaskRevision: taskRevision, IdempotencyKey: "reject-source-target/" + taskID,
+		})
+		return errors.Join(fmt.Errorf("queued Task source target is unavailable: %w", err), cancelErr)
+	}
+	sourceDigest, err := workspaceSourceDigest(sourceRoot)
+	if err != nil || sourceDigest != strings.TrimPrefix(targetDigest, "sha256:") {
+		_, cancelErr := runner.taskActions.Cancel(ctx, taskapp.CancelTaskCommand{
+			Actor:  taskapp.Actor{TenantID: runner.configuration.Profile.TenantID, UserID: actorID},
+			TaskID: taskID, ExpectedTaskRevision: taskRevision, IdempotencyKey: "reject-source-drift/" + taskID,
+		})
+		return errors.Join(fmt.Errorf("queued Task source snapshot drifted"), cancelErr)
 	}
 	capacityRef := "local-standard-admission"
 	var capacityEvidence *workerapp.FirstReportCapacityEvidence
@@ -1207,14 +1246,6 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	if err != nil {
 		return fmt.Errorf("issue queued Task dispatch permit: %w", err)
 	}
-	var specJSON json.RawMessage
-	if err := runner.pool.QueryRow(ctx, `SELECT task_spec_snapshot FROM tasks WHERE task_id=$1`, taskID).Scan(&specJSON); err != nil {
-		return err
-	}
-	spec, err := contractsv1.DecodeTaskSpec(specJSON)
-	if err != nil {
-		return fmt.Errorf("decode persisted TaskSpec: %w", err)
-	}
 	profile, ok := config.ProductionProfileRegistry().Agent(spec.AgentConfig.ProfileID)
 	if !ok {
 		return fmt.Errorf("persisted AgentProfile is unavailable")
@@ -1228,7 +1259,9 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 		return fmt.Errorf("persisted Runtime network profile is unavailable: %w", err)
 	}
 	snapshot, _ := json.Marshal(map[string]any{
+		"project_id":                     spec.ProjectID,
 		"workspace_revision_id":          spec.WorkspaceResolutionRef.WorkspaceRevisionID,
+		"source_digest":                  targetDigest,
 		"working_copy_checkpoint_digest": "sha256:" + sourceDigest,
 		"task_spec_digest":               spec.CreationIntentRef.TaskSpecDigest,
 	})
@@ -1309,7 +1342,7 @@ ORDER BY task.created_at,task.task_id LIMIT 1`, runner.configuration.Profile.Ten
 	offset, _ := fileSize(tracePath)
 	live := &liveRuntime{
 		identity: prepared.Credential.Identity, agentSessionID: ready.AgentSessionID,
-		storage: prepared.Storage, sourceDigest: sourceDigest, events: events,
+		storage: prepared.Storage, sourceDigest: sourceDigest, sourceRoot: prepared.SourceRoot, events: events,
 		traceOffset: offset, containerID: started.Runtime.ContainerID,
 	}
 	runner.mu.Lock()

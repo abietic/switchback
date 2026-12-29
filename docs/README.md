@@ -9,7 +9,7 @@
 | 需要 Worker 读仓库或改代码 | [绑定原提交](runbooks/repository-coding.md#准备只读快照) → [创建任务](guides/delivery.md#创建任务) |
 | 收到一份交付 | [核对版本](guides/delivery.md#核对这一版) · [查看 Argus 评审](runbooks/delivery-review-feedback.md) · [验收或返工](guides/delivery.md#验收或返工) |
 | 任务停住或结果不明 | [按提示和症状排查](guides/troubleshooting.md) · [判断 Worker 是否恢复](guides/troubleshooting.md#怎样判断恢复走到哪一步) |
-| 从项目版本回看交付并发起迭代 | [项目迭代目录与配置](guides/project-iteration.md) |
+| 从项目版本回看交付并发起迭代 | [项目迭代说明（单页入口）](guides/project-iteration.md) · [项目迭代目录与配置（多版本入口）](guides/project-iterations.md) |
 
 ## 修改和验证
 

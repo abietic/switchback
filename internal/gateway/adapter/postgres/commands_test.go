@@ -68,7 +68,7 @@ func TestNewCommandServiceRequiresExactCurrentAssistantProfile(t *testing.T) {
 	}
 }
 
-func TestCreateTaskRejectsMissingDigestWhenCatalogIsConfigured(t *testing.T) {
+func TestCreateTaskRejectsMissingDigestForSelectedCatalogTarget(t *testing.T) {
 	options := validCommandServiceOptions(t)
 	options.Workspace.SourceDigest = "sha256:" + strings.Repeat("a", 64)
 	called := false
@@ -81,11 +81,18 @@ func TestCreateTaskRejectsMissingDigestWhenCatalogIsConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = service.CreateTask(context.Background(), gatewayhttp.FixedActor{TenantID: "tenant-local", UserID: "alice"}, gatewayhttp.DirectTaskInput{
-		ProjectID: options.ProjectID, WorkspaceID: options.Workspace.WorkspaceID,
+		ProjectID: "registered-project", WorkspaceID: options.Workspace.WorkspaceID,
 		WorkspaceRevisionID: options.Workspace.WorkspaceRevisionID, Target: contractsv1.TaskTarget{Kind: "workspace", Ref: options.Workspace.WorkspaceRevisionID},
 	})
 	if err != gatewayhttp.ErrTargetUnavailable || called {
 		t.Fatalf("missing digest was not rejected before admission: err=%v verifier_called=%v", err, called)
+	}
+	_, err = service.CreateTask(context.Background(), gatewayhttp.FixedActor{TenantID: "tenant-local", UserID: "alice"}, gatewayhttp.DirectTaskInput{
+		ProjectID: options.ProjectID, WorkspaceID: options.Workspace.WorkspaceID,
+		WorkspaceRevisionID: options.Workspace.WorkspaceRevisionID, Target: contractsv1.TaskTarget{Kind: "workspace", Ref: options.Workspace.WorkspaceRevisionID},
+	})
+	if err != gatewayhttp.ErrTargetUnavailable || called {
+		t.Fatalf("default project missing digest fell back to legacy snapshot: err=%v verifier_called=%v", err, called)
 	}
 }
 

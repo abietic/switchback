@@ -11,6 +11,7 @@
     "tenant_id": {"type":"string","minLength":1},
     "user_id": {"type":"string","minLength":1},
     "project_id": {"type":"string","minLength":1},
+    "source_digest": {"type":"string","pattern":"^sha256:[a-f0-9]{64}$"},
     "workspace_id": {"type":"string","minLength":1},
     "workspace_resolution_ref": {"type":"object"},
     "title": {"type":"string","minLength":1},

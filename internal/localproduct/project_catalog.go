@@ -3,8 +3,10 @@ package localproduct
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -17,6 +19,20 @@ import (
 // none of its paths, verifier metadata, or snapshot contents cross this API.
 type reviewProjectsCatalog struct{ root, currentProject, currentWorkspace, currentRevision, currentDigest, sourceRoot string }
 
+func (c Config) sourceForTarget(project, revision, digest, user string) (string, error) {
+	if c.ReviewProjectsCatalog != "" {
+		catalog, err := newReviewProjectsCatalog(c.ReviewProjectsCatalog, c.ProjectID, c.WorkspaceID, c.WorkspaceRevisionID, c.repositoryDigest, c.WorkspaceSourceRoot)
+		if err != nil || catalog == nil {
+			return "", gatewayhttp.ErrTargetUnavailable
+		}
+		return catalog.ResolveSnapshot(context.Background(), gatewayhttp.FixedActor{TenantID: c.Profile.TenantID, UserID: user}, project, revision, digest)
+	}
+	if project != c.ProjectID || revision != c.WorkspaceRevisionID || (c.repositoryDigest != "" && !sameDigest(digest, c.repositoryDigest)) {
+		return "", gatewayhttp.ErrTargetUnavailable
+	}
+	return c.WorkspaceSourceRoot, nil
+}
+
 type projectCatalogWithTasks struct {
 	base *reviewProjectsCatalog
 	pool *pgxpool.Pool
@@ -26,16 +42,30 @@ func (c *reviewProjectsCatalog) VerifyIteration(ctx context.Context, actor gatew
 	if workspace != c.currentWorkspace || strings.TrimPrefix(revision, "git-") == "" {
 		return gatewayhttp.ErrTargetUnavailable
 	}
-	detail, err := c.Detail(ctx, actor, project, strings.TrimPrefix(revision, "git-"))
-	if err != nil || len(detail.Versions) == 0 {
-		return gatewayhttp.ErrTargetUnavailable
+	_, err := c.ResolveSnapshot(ctx, actor, project, revision, digest)
+	return err
+}
+
+// ResolveSnapshot returns a trusted local snapshot root. Paths are derived
+// from the operator-owned catalog and never accepted from HTTP input.
+func (c *reviewProjectsCatalog) ResolveSnapshot(_ context.Context, actor gatewayhttp.FixedActor, project, revision, digest string) (string, error) {
+	commit := strings.TrimPrefix(revision, "git-")
+	profiles, err := c.profiles(project)
+	if err != nil || !profileAllows(profiles, actor.UserID) {
+		return "", gatewayhttp.ErrTargetUnavailable
 	}
-	for _, version := range detail.Versions {
-		if version.Commit == strings.TrimPrefix(revision, "git-") && version.SourceDigest == digest && version.Current && version.IterationReady {
-			return nil
+	for _, profile := range profiles {
+		if profile.Commit != commit || !profileAllowsUser(profile, actor.UserID) || !sameDigest(profile.Digest, digest) {
+			continue
+		}
+		if c.profileDeployment(profile) != c.currentWorkspace {
+			continue
+		}
+		if profile.snapshotValid {
+			return filepath.Join(profile.snapshotRoot, "source"), nil
 		}
 	}
-	return gatewayhttp.ErrTargetUnavailable
+	return "", gatewayhttp.ErrTargetUnavailable
 }
 
 func (c *projectCatalogWithTasks) List(ctx context.Context, actor gatewayhttp.FixedActor) (gatewayhttp.ProjectCatalogList, error) {
@@ -86,8 +116,8 @@ func (c *projectCatalogWithTasks) Detail(ctx context.Context, actor gatewayhttp.
 	return result, nil
 }
 func (c *projectCatalogWithTasks) TaskDetail(ctx context.Context, actor gatewayhttp.FixedActor, project, taskID string) (gatewayhttp.ProjectTaskDetail, error) {
-	var taskIDValue, title, snapshotProject, workspaceID, revision, status, updated string
-	err := c.pool.QueryRow(ctx, `SELECT task_id,task_spec_snapshot #>> '{title}',task_spec_snapshot #>> '{project_id}',workspace_id,workspace_revision_id,status,updated_at::text FROM tasks WHERE task_id=$1 AND tenant_id=$2 AND initiator_user_id=$3 AND task_spec_snapshot #>> '{project_id}'=$4`, taskID, actor.TenantID, actor.UserID, project).Scan(&taskIDValue, &title, &snapshotProject, &workspaceID, &revision, &status, &updated)
+	var taskIDValue, title, snapshotProject, taskDigest, workspaceID, revision, status, updated string
+	err := c.pool.QueryRow(ctx, `SELECT task_id,task_spec_snapshot #>> '{title}',task_spec_snapshot #>> '{project_id}',COALESCE(task_spec_snapshot #>> '{source_digest}',''),workspace_id,workspace_revision_id,status,updated_at::text FROM tasks WHERE task_id=$1 AND tenant_id=$2 AND initiator_user_id=$3 AND task_spec_snapshot #>> '{project_id}'=$4`, taskID, actor.TenantID, actor.UserID, project).Scan(&taskIDValue, &title, &snapshotProject, &taskDigest, &workspaceID, &revision, &status, &updated)
 	if err != nil {
 		return gatewayhttp.ProjectTaskDetail{}, gatewayhttp.ErrProjectCatalogNotFound
 	}
@@ -99,7 +129,7 @@ func (c *projectCatalogWithTasks) TaskDetail(ctx context.Context, actor gatewayh
 	if err != nil {
 		return gatewayhttp.ProjectTaskDetail{}, err
 	}
-	if !projectTaskVersionVisible(visible, commit, workspaceID) {
+	if !projectTaskVersionVisible(visible, commit, workspaceID) || !projectTaskDigestVisible(visible, commit, taskDigest) {
 		return gatewayhttp.ProjectTaskDetail{}, gatewayhttp.ErrProjectCatalogNotFound
 	}
 	task := gatewayhttp.ProjectTaskDetail{
@@ -135,6 +165,18 @@ func projectTaskVersionVisible(detail gatewayhttp.ProjectCatalogDetail, commit, 
 	return false
 }
 
+func projectTaskDigestVisible(detail gatewayhttp.ProjectCatalogDetail, commit, digest string) bool {
+	if digest == "" { // legacy tasks have no digest field and retain old history.
+		return true
+	}
+	for _, version := range detail.Versions {
+		if version.Commit == commit && sameDigest(version.SourceDigest, digest) {
+			return true
+		}
+	}
+	return false
+}
+
 type reviewProfile struct {
 	Project            string   `json:"project"`
 	DisplayName        string   `json:"display_name"`
@@ -145,15 +187,18 @@ type reviewProfile struct {
 	AuthorizationScope string   `json:"authorization_scope"`
 	Deployment         string   `json:"deployment"`
 	AllowedUsers       []string `json:"allowed_users"`
+	snapshotRoot       string
+	snapshotConfigured bool
+	snapshotValid      bool
 }
 
 func newReviewProjectsCatalog(root, project, workspace, revision, digest, sourceRoot string) (*reviewProjectsCatalog, error) {
 	if root == "" {
 		return nil, nil
 	}
-	info, err := os.Stat(root)
-	if err != nil || !info.IsDir() {
-		return &reviewProjectsCatalog{root: root, currentProject: project, currentWorkspace: workspace, currentRevision: revision, currentDigest: digest, sourceRoot: sourceRoot}, nil
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("review-projects catalog must be a real directory")
 	}
 	return &reviewProjectsCatalog{root: root, currentProject: project, currentWorkspace: workspace, currentRevision: revision, currentDigest: digest, sourceRoot: sourceRoot}, nil
 }
@@ -229,18 +274,28 @@ func (c *reviewProjectsCatalog) Detail(_ context.Context, actor gatewayhttp.Fixe
 		if authorization == "" {
 			authorization = "review-projects registered"
 		}
-		deployment := p.Deployment
-		if deployment == "" {
-			deployment = c.currentWorkspace
-		}
+		deployment := c.profileDeployment(p)
 		current := p.Project == c.currentProject && "git-"+p.Commit == c.currentRevision && strings.TrimPrefix(p.Digest, "sha256:") == strings.TrimPrefix(actualDigest, "sha256:") && deployment == c.currentWorkspace
-		result.Versions = append(result.Versions, gatewayhttp.ProjectVersion{VersionID: p.Commit, ShortCommit: shortCommit(p.Commit), Commit: p.Commit, SourceDigest: publicDigest(p.Digest), RequiredChecks: p.Required, MaxChecks: p.MaxChecks, AuthorizationScope: authorization, Deployment: deployment, Registered: true, Current: current, IterationReady: current, AvailabilityReason: reason(current)})
+		// A catalog-enabled deployment is executable only from the explicitly
+		// configured version snapshot. The old global source is intentionally not
+		// an authorization fallback once this directory is enabled.
+		ready := deployment == c.currentWorkspace && p.snapshotValid
+		result.Versions = append(result.Versions, gatewayhttp.ProjectVersion{VersionID: p.Commit, ShortCommit: shortCommit(p.Commit), Commit: p.Commit, SourceDigest: publicDigest(p.Digest), RequiredChecks: p.Required, MaxChecks: p.MaxChecks, AuthorizationScope: authorization, Deployment: deployment, Registered: true, Current: current, IterationReady: ready, SnapshotConfigured: p.snapshotConfigured, AvailabilityReason: availabilityReason(ready, current, p.snapshotConfigured)})
 	}
 	if len(result.Versions) == 0 || !found {
 		return gatewayhttp.ProjectCatalogDetail{}, gatewayhttp.ErrProjectCatalogNotFound
 	}
 	result.Registered = true
 	return result, nil
+}
+
+// profileDeployment preserves the catalog's historical empty-deployment
+// meaning while keeping every executable path on the same effective mapping.
+func (c *reviewProjectsCatalog) profileDeployment(profile reviewProfile) string {
+	if profile.Deployment == "" {
+		return c.currentWorkspace
+	}
+	return profile.Deployment
 }
 
 func profileAllows(profiles []reviewProfile, user string) bool {
@@ -264,13 +319,32 @@ func profileAllowsUser(profile reviewProfile, user string) bool {
 }
 
 func (c *reviewProjectsCatalog) profiles(project string) ([]reviewProfile, error) {
+	if !regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,79}$`).MatchString(project) {
+		return nil, gatewayhttp.ErrProjectCatalogNotFound
+	}
 	dir := filepath.Join(c.root, project)
+	root, err := filepath.Abs(c.root)
+	if err != nil {
+		return nil, gatewayhttp.ErrProjectCatalogNotFound
+	}
+	resolved, err := filepath.Abs(dir)
+	if err != nil || (resolved != root && !strings.HasPrefix(resolved, root+string(filepath.Separator))) {
+		return nil, gatewayhttp.ErrProjectCatalogNotFound
+	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, gatewayhttp.ErrProjectCatalogNotFound
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]reviewProfile, 0)
 	read := func(path string) error {
+		info, statErr := os.Lstat(path)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
 			return readErr
@@ -279,6 +353,9 @@ func (c *reviewProjectsCatalog) profiles(project string) ([]reviewProfile, error
 		if json.Unmarshal(data, &profile) != nil || profile.Project != project || len(profile.Commit) < 8 || len(profile.Digest) < 8 {
 			return nil
 		}
+		profile.snapshotRoot = filepath.Join(filepath.Dir(path), "base")
+		profile.snapshotConfigured = snapshotExists(profile.snapshotRoot)
+		profile.snapshotValid = validSnapshot(profile.snapshotRoot, profile.Commit, profile.Digest)
 		result = append(result, profile)
 		return nil
 	}
@@ -334,4 +411,49 @@ func reason(current bool) string {
 		return ""
 	}
 	return "服务端当前部署映射或提交摘要不一致，请切换到当前可用版本"
+}
+
+func availabilityReason(ready, current, snapshotConfigured bool) string {
+	if ready {
+		return ""
+	}
+	if !snapshotConfigured && !current {
+		return "未启用：运维未配置可执行的本地只读快照"
+	}
+	return "已配置但失效：manifest、源码摘要、文件类型或部署映射不一致"
+}
+
+func sameDigest(left, right string) bool {
+	return strings.TrimPrefix(left, "sha256:") == strings.TrimPrefix(right, "sha256:")
+}
+
+func validSnapshot(root, commit, digest string) bool {
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	manifestPath, source := filepath.Join(root, "manifest.json"), filepath.Join(root, "source")
+	manifestInfo, err := os.Lstat(manifestPath)
+	if err != nil || !manifestInfo.Mode().IsRegular() || manifestInfo.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	sourceInfo, err := os.Lstat(source)
+	if err != nil || !sourceInfo.IsDir() || sourceInfo.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return false
+	}
+	var manifest repositorySnapshot
+	if json.Unmarshal(data, &manifest) != nil || manifest.Schema != "switchback.repository-snapshot.v1" || manifest.Commit != commit || !sameDigest(manifest.SourceSHA256, digest) {
+		return false
+	}
+	actual, err := workspaceSourceDigest(source)
+	return err == nil && sameDigest(actual, digest)
+}
+
+func snapshotExists(root string) bool {
+	info, err := os.Lstat(root)
+	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 }

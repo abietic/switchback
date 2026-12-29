@@ -185,9 +185,10 @@ function CreateTaskForm({
     setTargetConfirmed(!iterationTarget);
   }, [targetIdentity, iterationTargetError]);
   const optionsReady = Boolean(options?.agent_profiles.some((option) => option.id === profile));
-  const targetMatchesOptions = !iterationTarget || Boolean(options &&
-    options.project_id === iterationTarget.project_id &&
-    options.workspace_revision_id === iterationTarget.workspace_revision_id);
+  // create-options describes the legacy default only. An iteration target is
+  // authoritative when it came from the project page; the Backend rechecks it
+  // against the actor and catalog at submit time.
+  const targetMatchesOptions = !iterationTarget || Boolean(options && options.workspace_id);
   const targetBlocked = Boolean(iterationTargetError || targetInvalidated || (iterationTarget && options && !targetMatchesOptions));
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();

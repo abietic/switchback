@@ -7,7 +7,7 @@ test("1440 项目路径可搜索、切版本并阻止过期目标建单", async 
   const sse = await openLocalTaskSSE();
   try {
   await page.route("**/api/v1/projects", (route) => route.fulfill({ json: { projects: [{ project_id: "project-29", name: "Project 29", versions: 2 }] } }));
-  await page.route("**/api/v1/projects/project-29/versions/**", (route) => route.fulfill({ json: { project_id: "project-29", name: "Project 29", registered: true, versions: [{ version_id: "abcdef0123456789abcdef0123456789abcdef01", short_commit: "abcdef012345", commit: "abcdef0123456789abcdef0123456789abcdef01", source_digest: "sha256:" + "a".repeat(64), required_checks: ["unit", "browser"], max_checks: 12, authorization_scope: "review-projects registered", deployment: "workspace-demo", registered: true, current: true, iteration_ready: true }, { version_id: "1111111111112222222222223333333333334444", short_commit: "111111111111", commit: "1111111111112222222222223333333333334444", source_digest: "sha256:" + "b".repeat(64), required_checks: ["unit"], max_checks: 8, authorization_scope: "review-projects registered", deployment: "workspace-old", registered: true, current: false, iteration_ready: false, availability_reason: "目标变化" }], tasks: [] } }));
+  await page.route("**/api/v1/projects/project-29/versions/**", (route) => route.fulfill({ json: { project_id: "project-29", name: "Project 29", registered: true, versions: [{ version_id: "abcdef0123456789abcdef0123456789abcdef01", short_commit: "abcdef012345", commit: "abcdef0123456789abcdef0123456789abcdef01", source_digest: "sha256:" + "a".repeat(64), required_checks: ["unit", "browser"], max_checks: 12, authorization_scope: "review-projects registered", deployment: "workspace-demo", registered: true, current: true, iteration_ready: true, snapshot_configured: true }, { version_id: "1111111111112222222222223333333333334444", short_commit: "111111111111", commit: "1111111111112222222222223333333333334444", source_digest: "sha256:" + "b".repeat(64), required_checks: ["unit"], max_checks: 8, authorization_scope: "review-projects registered", deployment: "workspace-old", registered: true, current: false, iteration_ready: false, snapshot_configured: true, availability_reason: "已配置但失效：部署映射不一致" }, { version_id: "2222222222223333333333334444444444445555", short_commit: "222222222222", commit: "2222222222223333333333334444444444445555", source_digest: "sha256:" + "c".repeat(64), required_checks: ["unit"], max_checks: 8, authorization_scope: "review-projects registered", deployment: "workspace-demo", registered: true, current: false, iteration_ready: true, snapshot_configured: true, availability_reason: "" }], tasks: [] } }));
   await page.route("**/api/v1/views/task_summary/index", (route) => route.fulfill({ json: snapshotFor("task_summary", "index") }));
   await page.route("**/api/v1/views/task_summary/index/events**", (route) => {
     const requestURL = new URL(route.request().url());
@@ -45,8 +45,14 @@ test("1440 项目路径可搜索、切版本并阻止过期目标建单", async 
   await expect(page.getByLabel("切换版本")).toHaveValue("abcdef0123456789abcdef0123456789abcdef01");
   await page.getByLabel("切换版本").selectOption("1111111111112222222222223333333333334444");
   await expect(page.getByRole("button", { name: "发起迭代" })).toBeDisabled();
+  await expect(page.getByLabel("切换版本")).toContainText("111111111111 · 仅登记");
+  await page.getByLabel("切换版本").selectOption("2222222222223333333333334444444444445555");
+  await expect(page.getByRole("button", { name: "发起迭代" })).toBeEnabled();
+  await expect(page.getByLabel("切换版本")).toContainText("222222222222 · 可迭代");
   await page.reload();
   await expect(page.locator("main.projects-page h2")).toHaveText("项目");
+  await expect(page.getByLabel("切换版本")).toHaveValue("2222222222223333333333334444444444445555");
+  await expect(page.getByRole("button", { name: "发起迭代" })).toBeEnabled();
   } finally {
     await sse.close();
   }

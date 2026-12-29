@@ -222,7 +222,7 @@ func buildTaskSpec(
 	return contractsv1.TaskSpec{
 		SchemaVersion: contractsv1.TaskSpecSchemaVersion,
 		Source:        "api", TenantID: command.Actor.TenantID, UserID: command.Actor.UserID,
-		ProjectID: command.Request.ProjectID, WorkspaceID: command.Workspace.WorkspaceID,
+		ProjectID: command.Request.ProjectID, SourceDigest: command.Request.SourceDigest, WorkspaceID: command.Workspace.WorkspaceID,
 		WorkspaceResolutionRef: contractsv1.WorkspaceResolutionRef{
 			ResolutionID: command.Workspace.ResolutionID, Revision: command.Workspace.ResolutionRevision,
 			WorkspaceRevisionID: command.Workspace.WorkspaceRevisionID,
