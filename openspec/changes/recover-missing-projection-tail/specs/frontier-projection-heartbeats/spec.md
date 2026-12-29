@@ -75,3 +75,13 @@ A Worker detail page SHALL use a stream-scoped inactivity deadline to request an
 
 - **WHEN** consecutive silence checks return an unchanged position
 - **THEN** the client backs off without busy polling, resets after validated activity, and cancels old deadlines when a stream is replaced or the page leaves
+
+### Requirement: Keep Worker detail live when a command settles during a refresh
+
+When the pending IDs shrink to a strict subset of the requested IDs, the client SHALL discard the obsolete snapshot and read with the remaining IDs. This applies to Worker detail reads triggered by closure, silence, a leading heartbeat, a delta discontinuity or a disconnect. A new or substituted ID MUST NOT qualify for this recovery.
+
+#### Scenario: A late acceptance response completes during the read
+
+- **WHEN** the acceptance delta and HTTP response match after the read starts but before it returns
+- **THEN** the client uses the queued close read if present, otherwise it starts one replacement read
+- **AND** the replacement checks the latest committed position, preserves unconfirmed commands and never resends them

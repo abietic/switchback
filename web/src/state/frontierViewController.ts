@@ -197,6 +197,15 @@ export class FrontierViewController<K extends ProductionViewKind> {
           }
           return { kind: "committed" };
         }
+        // A late response can settle a command during a Worker refresh.
+        // Discard the obsolete snapshot. Each replacement must request strictly fewer IDs.
+        if (decision.kind === "stale_decode_context" && checkWorker
+          && (cause.kind === "command_stale" || cause.kind === "sse_silence" || cause.kind === "sse_transport"
+            || cause.kind === "continuity_discontinuity")
+          && this.pendingCommandsShrank(context.requestedClientCommandIds)) {
+          this.coordinator.refreshAfterSettlement(cause);
+          return { kind: "recovery_queued" };
+        }
         return this.handleSnapshotCommitDecision(decision);
       }
       case "access_clear":
@@ -443,6 +452,12 @@ export class FrontierViewController<K extends ProductionViewKind> {
       viewCursor: state.cursor.sequence,
       projectionVersion: state.projectionVersion,
     }) as unknown as TrustedViewProjectionState<DataOfKind<K>>;
+  }
+
+  private pendingCommandsShrank(requested: readonly string[]): boolean {
+    const pending = this.replica.getState().pendingCommands;
+    return pending.length < requested.length
+      && pending.every(({ clientCommandId }) => clientCommandId !== undefined && requested.includes(clientCommandId));
   }
 
   private requestedClientCommandIds(): readonly string[] {
