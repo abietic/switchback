@@ -502,6 +502,7 @@ describe("bound FrontierViewController", () => {
     { trigger: "heartbeat", queued: false, other: false },
     { trigger: "heartbeat", queued: true, other: false },
     { trigger: "manual", queued: false, other: false },
+    { trigger: "manual", queued: true, other: false, closeUnavailable: true },
     { trigger: "resync", queued: false, other: false },
     { trigger: "resync", queued: true, other: false },
     { trigger: "resync", queued: true, other: false, unavailable: true },
@@ -510,9 +511,10 @@ describe("bound FrontierViewController", () => {
     { trigger: "gap", queued: true, other: false },
     { trigger: "disconnect", queued: false, other: false },
     { trigger: "disconnect", queued: true, other: false },
-  ])("refreshes a Worker read after acceptance settles %o", async ({ trigger, queued, other, unavailable }) => {
+  ])("refreshes a Worker read after acceptance settles %o", async ({ trigger, queued, other, unavailable, closeUnavailable }) => {
     vi.useFakeTimers();
     const replica = workerReplica();
+    const reset = vi.spyOn(replica, "beginManualRetry");
     const http = deferred<{ command_id: string }>();
     const submit = vi.fn(() => http.promise);
     const first = deferred<Response>();
@@ -524,8 +526,9 @@ describe("bound FrontierViewController", () => {
     });
     const fetcher = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(workerSnapshot()))
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(fresh.promise)
+      .mockReturnValueOnce(first.promise);
+    if (closeUnavailable) fetcher.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    fetcher.mockReturnValueOnce(fresh.promise)
       .mockResolvedValueOnce(jsonResponse(closed(4, "No active runtime")));
     const { controller, streams, urls } = controllerHarness(replica, [], [], fetcher);
     controller.start();
@@ -587,6 +590,15 @@ describe("bound FrontierViewController", () => {
     expect(streams).toHaveLength(1);
     expect(fetcher).toHaveBeenCalledTimes(3);
     expect(requested(2)).toEqual(remaining);
+    if (closeUnavailable) {
+      // The independently queued close owns this read and its transport backoff.
+      await vi.advanceTimersByTimeAsync(9);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      expect(requested(3)).toEqual(remaining);
+    }
+    expect(reset).toHaveBeenCalledTimes(trigger === "manual" ? 1 : 0);
 
     fresh.resolve(jsonResponse(closed(nextCursor, "Draining")));
     await vi.advanceTimersByTimeAsync(0);
@@ -594,7 +606,7 @@ describe("bound FrontierViewController", () => {
     expect(replica.getState().data?.runtime_health).toBe("Draining");
     streams[1].open();
     await vi.advanceTimersByTimeAsync(44_999);
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(closeUnavailable ? 4 : 3);
     await vi.advanceTimersByTimeAsync(1);
     expect(urls[2]).toContain("cursor=1%3A4");
     expect(replica.getState().data).toMatchObject({ ...accepted, status: "closed", runtime_health: "No active runtime" });

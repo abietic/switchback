@@ -22,6 +22,6 @@ The stream may be healthy even if the acceptance response ends in the middle of 
 
 ## Commands settled during a read
 
-A Worker replica can outlive its route. A late response can settle a command during gap recovery, the first read on return or a manual retry. Discard the stale snapshot. Read again only if the remaining IDs form a strict subset of those requested. A close read can replace the stale read or its transport retry. In either case keep the interrupted resync control and capture the current command IDs. Replacing a foreground read preserves its single attempt and skips a second manual reset.
+A Worker replica can outlive its route. A late response can settle a command during gap recovery, the first read on return or a manual retry. Discard the stale snapshot. Read again only if the remaining IDs form a strict subset of those requested. A close read can replace the stale read or its transport retry. In either case keep the interrupted resync control and capture the current command IDs. A queued close read keeps its existing transport backoff. Without a queued close, the replacement for an initial or manual read makes a single attempt. Neither path repeats a manual reset or submits a command.
 
 If a follow-up settles during an acceptance receipt check, finish the check with the remaining IDs. A valid response without a receipt ends the check and leaves the acceptance pending.

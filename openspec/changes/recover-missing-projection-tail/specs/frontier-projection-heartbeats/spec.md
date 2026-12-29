@@ -89,7 +89,8 @@ When the pending IDs shrink to a strict subset of the requested IDs, the client 
 #### Scenario: The same Worker opens again
 
 - **WHEN** a matching acceptance settles during the first read on return or during manual retry
-- **THEN** the new read does not reset manual recovery again or retry transport failures automatically
+- **THEN** the client does not reset manual recovery again
+- **AND** a queued close read retains its automatic transport retry policy, otherwise the replacement makes a single attempt
 - **AND** a valid snapshot resumes the stream from its own cursor
 
 #### Scenario: The server reports a gap
