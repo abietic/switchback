@@ -448,7 +448,35 @@ test.describe("mobile Worker session", () => {
   test("checks the receipt for a projected acceptance after a truncated 202 without resubmitting", async ({ page }) => {
     await verifyTaskAcceptance(page, "lost-response");
   });
-  for (const cause of ["a delta gap", "returning to the Worker", "returning via the round rail", "Retry Worker detail"] as const) {
+  test("keeps the Diff and review actions reachable after a failed return in landscape", async ({ page }) => {
+    await page.setViewportSize({ width: 740, height: 360 });
+    await mockFrontier(page);
+    await installFrontierEventHarness(page);
+    await page.goto("/workers/session-local-01");
+    const accept = page.getByRole("button", { name: "Accept", exact: true });
+    await expect(accept).toBeVisible();
+    await page.getByRole("button", { name: "任务与轮次" }).tap();
+    await page.getByRole("link", { name: "返回任务列表" }).tap();
+    await page.route("**/api/v1/views/worker_detail/session-local-01", (route) => route.fulfill({ status: 503, json: {} }));
+    await page.getByRole("button", { name: /Open Worker session-local-01 for/ }).tap();
+    await expect(page.getByRole("button", { name: "Retry Worker detail" })).toBeInViewport();
+    await page.getByRole("button", { name: "Diff", exact: true }).tap();
+    const file = page.getByRole("treeitem", { name: /counter\.go/ });
+    await file.scrollIntoViewIfNeeded();
+    await expect(file).toBeInViewport({ ratio: 1 });
+    await file.tap();
+    await accept.scrollIntoViewIfNeeded();
+    await expect(accept).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: "Report", exact: true }).tap();
+    await expect(page.getByRole("navigation", { name: "报告目录" })).toBeVisible();
+  });
+  for (const [source, retryRead] of [
+    ["a delta gap", false],
+    ["the menu", false], ["the menu", true],
+    ["the round rail", false], ["the round rail", true],
+  ] as const) {
+    const gap = source === "a delta gap";
+    const cause = gap ? source : `returning via ${source}${retryRead ? " and retrying" : ""}`;
     test(`settles a late 202 during a detail read after ${cause}`, async ({ page }) => {
       await mockFrontier(page);
       const events = await installFrontierEventHarness(page);
@@ -487,8 +515,8 @@ test.describe("mobile Worker session", () => {
       };
       // The dev server mounts twice in StrictMode. Compare a return with the first mount.
       const baseline = reads.length;
-      let failReturn = cause === "Retry Worker detail";
-      const withCommand = cause === "a delta gap" ? 1 : baseline + Number(failReturn);
+      let failReturn = retryRead;
+      const withCommand = gap ? 1 : baseline + Number(retryRead);
       let releaseRead!: () => void;
       let releaseReplacement!: () => void;
       const held = new Promise<void>((resolve) => { releaseRead = resolve; });
@@ -508,10 +536,10 @@ test.describe("mobile Worker session", () => {
       const workerStreams = async () => (await events.inspectSources())
         .filter(({ url }) => new URL(url, page.url()).pathname === `/api/v1/views/worker_detail/${session}/events`);
       try {
-        if (cause === "a delta gap") {
+        if (gap) {
           await events.emitLatest("projection_delta", terminal);
         } else {
-          if (cause === "returning via the round rail") {
+          if (source === "the round rail") {
             await page.getByRole("button", { name: "任务与轮次" }).tap();
             await page.getByRole("link", { name: "返回任务列表" }).tap();
           } else {
@@ -545,7 +573,7 @@ test.describe("mobile Worker session", () => {
           await expect(send).toBeInViewport({ ratio: 1 });
         };
         await expectControls();
-        if (cause === "a delta gap") {
+        if (gap) {
           await page.setViewportSize({ width: 568, height: 320 });
           await expectControls();
           await expect(page.locator(".worker-execution-scroll")).toBeInViewport({ ratio: 1 });

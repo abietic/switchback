@@ -147,10 +147,10 @@
 }
 .studio-report-tools .workbench-provenance { max-height: 30dvh; overflow: auto; }
 @media (max-height: 560px) {
-  /* Let the header and review actions scroll with the report on short screens. */
-  .studio-stage:has(.studio-report-outline) { overflow-y: auto; overscroll-behavior: contain; }
-  .studio-stage:has(.studio-report-outline) > * { flex-shrink: 0; }
-  .studio-stage-scroll:has(.studio-report-outline) { flex-basis: auto; overflow: visible; }
+  /* Switching to a Diff or a report without an outline must leave the content reachable. */
+  .studio-stage { overflow-y: auto; overscroll-behavior: contain; }
+  .studio-stage > * { flex-shrink: 0; }
+  .studio-stage-scroll { flex-basis: auto; overflow: visible; }
 }
 .studio-report-outline { display: flex; gap: 6px; padding: 6px 12px; overflow-x: auto; }
 .studio-report-outline button { flex: none; max-width: 210px; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px; color: var(--muted-foreground); font-size: 12px; }
