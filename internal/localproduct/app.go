@@ -146,6 +146,9 @@ func newWithPool(ctx context.Context, configuration Config, pool *pgxpool.Pool) 
 	}
 	app := &App{configuration: configuration, pool: pool, telemetry: newTelemetryRunner(configuration)}
 	if configuration.ArgusPatchReviewConfig != "" {
+		if configuration.ReviewProjectsCatalog != "" {
+			return nil, fmt.Errorf("automatic patch review is disabled with project snapshots; use manual Accept")
+		}
 		if _, err := pool.Exec(ctx, "SELECT receipt FROM argus_patch_review_jobs LIMIT 0"); err != nil {
 			return nil, fmt.Errorf("automatic patch review requires migration 000032: %w", err)
 		}

@@ -1,6 +1,7 @@
 package contractsv1
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -79,6 +80,7 @@ type TaskSpec struct {
 	TenantID               string                 `json:"tenant_id"`
 	UserID                 string                 `json:"user_id"`
 	ProjectID              string                 `json:"project_id"`
+	SourceDigest           string                 `json:"source_digest,omitempty"`
 	WorkspaceID            string                 `json:"workspace_id"`
 	WorkspaceResolutionRef WorkspaceResolutionRef `json:"workspace_resolution_ref"`
 	Title                  string                 `json:"title"`
@@ -136,6 +138,14 @@ func (spec TaskSpec) Validate() error {
 	} {
 		if err := requireString(name, value); err != nil {
 			return err
+		}
+	}
+	if spec.SourceDigest != "" {
+		if !strings.HasPrefix(spec.SourceDigest, "sha256:") || len(spec.SourceDigest) != len("sha256:")+64 {
+			return fmt.Errorf("source_digest must be a canonical sha256 digest")
+		}
+		if _, err := hex.DecodeString(strings.TrimPrefix(spec.SourceDigest, "sha256:")); err != nil {
+			return fmt.Errorf("source_digest must be a canonical sha256 digest")
 		}
 	}
 	if spec.WorkspaceResolutionRef.Revision == 0 || spec.WorkspaceResolutionRef.MembershipRevision == 0 {

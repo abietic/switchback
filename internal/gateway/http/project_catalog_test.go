@@ -38,7 +38,7 @@ func TestProjectCatalogOnlyReturnsPublicFields(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("want 200, got %d", response.Code)
 	}
-	if body := response.Body.String(); body == "" || containsAny(body, "verifier", "repo", "/home/", "snapshot") {
+	if body := response.Body.String(); body == "" || containsAny(body, "verifier", "repo", "/home/", "snapshot_root", "source_root") {
 		t.Fatalf("public project response leaked private fields: %s", body)
 	}
 }

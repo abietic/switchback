@@ -4,6 +4,8 @@ package postgres
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,78 @@ import (
 	taskapp "github.com/abietic/switchback/internal/taskorchestration/application"
 	"github.com/abietic/switchback/internal/testsupport/postgrestest"
 )
+
+type reworkIntegrationIDs struct{ next int }
+
+func (ids *reworkIntegrationIDs) NewID(prefix string) (string, error) {
+	ids.next++
+	return fmt.Sprintf("%s-%d", prefix, ids.next), nil
+}
+
+func TestDirectTaskPersistsInterleavedProjectAndVersionTargets(t *testing.T) {
+	pool := postgrestest.Open(t)
+	ctx := context.Background()
+	clock := interactiontestkit.NewClock(time.Date(2026, 7, 29, 12, 0, 0, 0, time.UTC))
+	profiles := config.ProductionProfileRegistry()
+	network, err := config.ProductionRuntimeNetworkProfiles().ResolveForDeployment(config.SingleUserLocalProfileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	commitB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	digestA := "sha256:" + strings.Repeat("1", 64)
+	digestB := "sha256:" + strings.Repeat("2", 64)
+	allowed := map[string]bool{"alpha\x00git-" + commitA + "\x00" + digestA: true, "alpha\x00git-" + commitB + "\x00" + digestB: true, "beta\x00git-" + commitA + "\x00" + digestA: true}
+	service, err := NewCommandService(CommandServiceOptions{
+		Pool: pool, IDs: &reworkIntegrationIDs{}, Now: clock.Now, ProjectID: "project-local", Profiles: profiles,
+		NetworkProfile: network, ProjectIterationVerifier: func(_ context.Context, _ gatewayhttp.FixedActor, project, _, revision, digest string) error {
+			if allowed[project+"\x00"+revision+"\x00"+digest] {
+				return nil
+			}
+			return gatewayhttp.ErrTargetUnavailable
+		},
+		Workspace: taskapp.WorkspaceRevisionEvidence{TenantID: "tenant-local", WorkspaceID: "workspace-local", WorkspaceRevisionID: "git-" + commitA, ResolutionID: "resolution-local", ResolutionRevision: 1, MembershipRevision: 1, Readable: true, SourceDigest: "sha256:" + strings.Repeat("f", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := gatewayhttp.FixedActor{TenantID: "tenant-local", UserID: "user-local"}
+	create := func(key, project, revision, digest string) gatewayhttp.DirectTaskInput {
+		return gatewayhttp.DirectTaskInput{SchemaVersion: "gateway.direct_task_input.v1", IdempotencyKey: key, ProjectID: project, WorkspaceID: "workspace-local", WorkspaceRevisionID: revision, SourceDigest: digest, Title: key, Goal: "Use the selected synthetic snapshot.", Target: contractsv1.TaskTarget{Kind: "workspace", Ref: revision}, Constraints: []string{}, AcceptanceCriteria: []string{"manual"}, AgentProfileID: config.DeepSeekCodexOpenAIV1, AcceptanceMode: "manual", UserVisibleTypes: []string{"report", "patch"}}
+	}
+	first, err := service.CreateTask(ctx, actor, create("interleave-a", "alpha", "git-"+commitA, digestA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.CreateTask(ctx, actor, create("interleave-b", "beta", "git-"+commitA, digestA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := service.CreateTask(ctx, actor, create("interleave-c", "alpha", "git-"+commitB, digestB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ViewRef == second.ViewRef || first.ViewRef == third.ViewRef {
+		t.Fatal("interleaved targets collapsed into one Task")
+	}
+	for _, item := range []struct{ ref, project, revision, digest string }{{first.ViewRef, "alpha", "git-" + commitA, digestA}, {second.ViewRef, "beta", "git-" + commitA, digestA}, {third.ViewRef, "alpha", "git-" + commitB, digestB}} {
+		var project, revision, digest string
+		id := strings.TrimPrefix(item.ref, "/api/v1/views/task_summary/")
+		if err := pool.QueryRow(ctx, `SELECT task_spec_snapshot #>> '{project_id}',workspace_revision_id,task_spec_snapshot #>> '{source_digest}' FROM tasks WHERE task_id=$1`, id).Scan(&project, &revision, &digest); err != nil {
+			t.Fatal(err)
+		}
+		if project != item.project || revision != item.revision || digest != item.digest {
+			t.Fatalf("Task target drifted: got %s/%s/%s want %s/%s/%s", project, revision, digest, item.project, item.revision, item.digest)
+		}
+	}
+	replayed, err := service.CreateTask(ctx, actor, create("interleave-a", "alpha", "git-"+commitA, digestA))
+	if err != nil || replayed.ViewRef != first.ViewRef {
+		t.Fatalf("same-key replay diverged: %+v %v", replayed, err)
+	}
+	if _, err := service.CreateTask(ctx, actor, create("interleave-a", "alpha", "git-"+commitB, digestB)); err == nil {
+		t.Fatal("same key changed target was accepted")
+	}
+}
 
 func TestGatewayExplicitRetryUsesCurrentServerOwnedAssistantProfile(t *testing.T) {
 	pool := postgrestest.Open(t)

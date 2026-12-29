@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +19,9 @@ import (
 	"sync"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	contractsv1 "github.com/abietic/switchback/internal/contracts/v1"
 	"github.com/abietic/switchback/internal/platform/config"
 	"github.com/abietic/switchback/internal/workerruntime/adapter/controlgrpc"
 	"github.com/abietic/switchback/internal/workerruntime/adapter/localstorage"
@@ -31,6 +34,7 @@ type preparedRuntime struct {
 	Credential   controlgrpc.Credential
 	Secrets      workerapp.RuntimeSecretResources
 	SourceDigest string
+	SourceRoot   string
 }
 
 // Only database availability/transaction conflicts justify retrying the same
@@ -67,6 +71,7 @@ type liveRuntimeRestoreRequest struct {
 
 type runtimeEnvironment struct {
 	configuration   Config
+	pool            *pgxpool.Pool
 	hub             *controlgrpc.Hub
 	profiles        config.ProfileRegistry
 	networkProfiles config.RuntimeNetworkProfileRegistry
@@ -75,6 +80,44 @@ type runtimeEnvironment struct {
 
 	mu       sync.Mutex
 	prepared map[string]preparedRuntime
+}
+
+func (environment *runtimeEnvironment) taskSourceTarget(ctx context.Context, taskID, runID, user string) (string, string, error) {
+	if environment.pool == nil {
+		return environment.configuration.WorkspaceSourceRoot, "sha256:" + environment.configuration.repositoryDigest, nil
+	}
+	var specJSON json.RawMessage
+	query, arg := `SELECT task_spec_snapshot FROM tasks WHERE task_id=$1`, taskID
+	if taskID == "" {
+		query, arg = `SELECT task_spec_snapshot FROM tasks WHERE current_worker_run_id=$1`, runID
+	}
+	if err := environment.pool.QueryRow(ctx, query, arg).Scan(&specJSON); err != nil {
+		return "", "", err
+	}
+	spec, err := contractsv1.DecodeTaskSpec(specJSON)
+	if err != nil {
+		return "", "", err
+	}
+	if user == "" {
+		user = spec.UserID
+	}
+	digest := spec.SourceDigest
+	if digest == "" {
+		if environment.configuration.ReviewProjectsCatalog != "" {
+			return "", "", fmt.Errorf("catalog-backed Task source digest is missing")
+		}
+		if environment.configuration.repositoryDigest == "" {
+			actual, digestErr := environment.configuration.checkedSourceDigest()
+			if digestErr != nil {
+				return "", "", digestErr
+			}
+			digest = "sha256:" + actual
+		} else {
+			digest = "sha256:" + environment.configuration.repositoryDigest
+		}
+	}
+	root, err := environment.configuration.sourceForTarget(spec.ProjectID, spec.WorkspaceResolutionRef.WorkspaceRevisionID, digest, user)
+	return root, digest, err
 }
 
 func newRuntimeEnvironment(configuration Config, hub *controlgrpc.Hub) *runtimeEnvironment {
@@ -98,6 +141,28 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 	if environment == nil || environment.hub == nil {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("Runtime environment is unavailable")
 	}
+	var target struct {
+		ProjectID    string `json:"project_id"`
+		Revision     string `json:"workspace_revision_id"`
+		SourceDigest string `json:"source_digest"`
+	}
+	decodeErr := json.Unmarshal(request.Command.StartSnapshot, &target)
+	legacyTarget := decodeErr != nil || target.ProjectID == "" || target.Revision == "" || target.SourceDigest == ""
+	if legacyTarget {
+		if environment.configuration.ReviewProjectsCatalog != "" {
+			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("Task source target snapshot is incomplete")
+		}
+		target.ProjectID = environment.configuration.ProjectID
+		target.Revision = environment.configuration.WorkspaceRevisionID
+		target.SourceDigest = "sha256:" + environment.configuration.repositoryDigest
+	}
+	sourceRoot, err := environment.configuration.sourceForTarget(target.ProjectID, target.Revision, target.SourceDigest, request.Command.UserID)
+	if legacyTarget && sourceRoot == "" {
+		sourceRoot = environment.configuration.WorkspaceSourceRoot
+	}
+	if err != nil {
+		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("Task source target is unavailable")
+	}
 	profile, ok := environment.profiles.Agent(request.Command.AgentProfileID)
 	if !ok || profile.Digest != request.Command.AgentProfileDigest {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("AgentProfile is unavailable or stale")
@@ -112,7 +177,7 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("YHC AgentProfile is disabled")
 		}
 		// Avoid shadowing repository content with the private transcript mount.
-		if _, err := os.Lstat(filepath.Join(environment.configuration.WorkspaceSourceRoot, ".yhc")); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(sourceRoot, ".yhc")); !errors.Is(err, os.ErrNotExist) {
 			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("YHC reserves .yhc for private AgentState")
 		}
 	}
@@ -141,12 +206,15 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 		}
 	}()
 	sourceDigest, err := copyWorkspaceSource(
-		environment.configuration.WorkspaceSourceRoot,
+		sourceRoot,
 		storage.WorkingCopy.BackendPath,
 		os.Chown,
 	)
 	if err != nil {
 		return workerapp.RuntimeProvisionRequest{}, err
+	}
+	if !legacyTarget && sourceDigest != strings.TrimPrefix(target.SourceDigest, "sha256:") {
+		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("WorkingCopy source digest differs from selected snapshot")
 	}
 	identity := controlgrpc.RuntimeIdentity{
 		WorkerSessionID: ownership.WorkerSessionID, RuntimeInstanceID: ownership.RuntimeInstanceID,
@@ -191,7 +259,7 @@ func (environment *runtimeEnvironment) PrepareRuntime(
 	registryMaterialized = true
 	prepared := preparedRuntime{
 		Storage: storage, Credential: credential, Secrets: secretResources,
-		SourceDigest: sourceDigest,
+		SourceDigest: sourceDigest, SourceRoot: sourceRoot,
 	}
 	environment.mu.Lock()
 	if _, exists := environment.prepared[ownership.RuntimeInstanceID]; exists {
@@ -258,8 +326,16 @@ func (environment *runtimeEnvironment) PrepareReplacementRuntime(
 		return workerapp.RuntimeProvisionRequest{}, err
 	}
 	sourceDigest := strings.TrimPrefix(state.WorkingCopyCheckpointDigest, "sha256:")
-	if environment.configuration.repositoryDigest != "" && sourceDigest != environment.configuration.repositoryDigest {
-		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement belongs to a different repository snapshot")
+	sourceRoot, targetDigest := environment.configuration.WorkspaceSourceRoot, state.WorkingCopyCheckpointDigest
+	if environment.pool != nil {
+		var targetErr error
+		sourceRoot, targetDigest, targetErr = environment.taskSourceTarget(ctx, "", state.RuntimeWorkerRunID, state.UserID)
+		if targetErr != nil {
+			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement Task source target is unavailable")
+		}
+		if sourceDigest != strings.TrimPrefix(targetDigest, "sha256:") {
+			return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement belongs to a different repository snapshot")
+		}
 	}
 	if len(sourceDigest) != 64 || "sha256:"+sourceDigest != state.WorkingCopyCheckpointDigest {
 		return workerapp.RuntimeProvisionRequest{}, fmt.Errorf("replacement WorkingCopy checkpoint is invalid")
@@ -336,7 +412,7 @@ func (environment *runtimeEnvironment) PrepareReplacementRuntime(
 	}
 	prepared := preparedRuntime{
 		Storage: storage, Credential: credential, Secrets: secretResources,
-		SourceDigest: sourceDigest,
+		SourceDigest: sourceDigest, SourceRoot: sourceRoot,
 	}
 	environment.mu.Lock()
 	if _, exists := environment.prepared[state.ReplacementRuntimeInstanceID]; exists {
@@ -376,8 +452,16 @@ func (environment *runtimeEnvironment) RestoreLiveRuntime(
 		return preparedRuntime{}, fmt.Errorf("live Runtime AgentProfile is unavailable or stale")
 	}
 	sourceDigest := strings.TrimPrefix(request.WorkingCopyCheckpointDigest, "sha256:")
-	if environment.configuration.repositoryDigest != "" && sourceDigest != environment.configuration.repositoryDigest {
-		return preparedRuntime{}, fmt.Errorf("live Runtime belongs to a different repository snapshot")
+	sourceRoot, targetDigest := environment.configuration.WorkspaceSourceRoot, request.WorkingCopyCheckpointDigest
+	if environment.pool != nil {
+		var targetErr error
+		sourceRoot, targetDigest, targetErr = environment.taskSourceTarget(context.Background(), "", request.WorkerRunID, "")
+		if targetErr != nil {
+			return preparedRuntime{}, fmt.Errorf("live Runtime Task source target is unavailable")
+		}
+		if sourceDigest != strings.TrimPrefix(targetDigest, "sha256:") {
+			return preparedRuntime{}, fmt.Errorf("live Runtime belongs to a different repository snapshot")
+		}
 	}
 	if len(sourceDigest) != 64 ||
 		request.WorkingCopyCheckpointDigest != "sha256:"+sourceDigest {
@@ -415,7 +499,7 @@ func (environment *runtimeEnvironment) RestoreLiveRuntime(
 	}
 	prepared := preparedRuntime{
 		Storage: storage, Credential: credential, Secrets: secretResources,
-		SourceDigest: sourceDigest,
+		SourceDigest: sourceDigest, SourceRoot: sourceRoot,
 	}
 	environment.mu.Lock()
 	existing, found := environment.prepared[request.RuntimeInstanceID]

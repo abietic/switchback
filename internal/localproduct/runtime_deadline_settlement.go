@@ -229,6 +229,22 @@ LIMIT 1`,
 		checkpointDigest != "sha256:"+sourceDigest {
 		return nil, workerapp.ErrTurnSettlementConflict
 	}
+	sourceRoot := runner.configuration.WorkspaceSourceRoot
+	if runner.configuration.ReviewProjectsCatalog != "" {
+		var targetDigest string
+		sourceRoot, targetDigest, err = runner.environment.taskSourceTarget(ctx, "", settlement.WorkerRunID, "")
+		if err != nil || sourceRoot == "" || strings.TrimPrefix(targetDigest, "sha256:") != sourceDigest {
+			return nil, workerapp.ErrTurnSettlementConflict
+		}
+	} else {
+		if sourceRoot == "" {
+			return nil, workerapp.ErrTurnSettlementConflict
+		}
+		actualDigest, digestErr := workspaceSourceDigest(sourceRoot)
+		if digestErr != nil || actualDigest != sourceDigest {
+			return nil, workerapp.ErrTurnSettlementConflict
+		}
+	}
 	return &liveRuntime{
 		identity: controlgrpc.RuntimeIdentity{
 			WorkerSessionID:   settlement.WorkerSessionID,
@@ -239,5 +255,6 @@ LIMIT 1`,
 		agentSessionID: settlement.AgentSessionID,
 		storage:        storage,
 		sourceDigest:   sourceDigest,
+		sourceRoot:     sourceRoot,
 	}, nil
 }

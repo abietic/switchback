@@ -157,28 +157,32 @@ type functionClock struct {
 func (clock functionClock) Now() time.Time { return clock.now().UTC() }
 
 func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp.FixedActor, input gatewayhttp.DirectTaskInput) (gatewayhttp.CommandResult, error) {
-	if actor.TenantID != service.options.Workspace.TenantID || input.ProjectID != service.options.ProjectID ||
-		input.WorkspaceID != service.options.Workspace.WorkspaceID ||
+	if actor.TenantID != service.options.Workspace.TenantID || input.WorkspaceID != service.options.Workspace.WorkspaceID ||
 		input.WorkspaceRevisionID != service.options.Workspace.WorkspaceRevisionID {
+		if service.options.ProjectIterationVerifier == nil || actor.TenantID != service.options.Workspace.TenantID || input.WorkspaceID != service.options.Workspace.WorkspaceID {
+			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+		}
+	}
+	if service.options.ProjectIterationVerifier == nil && input.ProjectID != service.options.ProjectID {
 		return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
 	}
+	if input.Target.Kind != "workspace" || input.Target.Ref != input.WorkspaceRevisionID {
+		return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+	}
+	workspace := service.options.Workspace
 	if service.options.ProjectIterationVerifier != nil {
 		// A configured catalog makes this target an iteration target. Do not let
-		// the ordinary form omit the digest and bypass the authoritative recheck.
-		if input.SourceDigest == "" || service.options.Workspace.SourceDigest == "" {
+		// any selected or default project/version omit the digest and bypass the
+		// authoritative recheck. Existing persisted Tasks remain readable; every
+		// new catalog-backed request must carry the selected digest.
+		if input.SourceDigest == "" {
 			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
-		}
-		if !sameSourceDigest(input.SourceDigest, service.options.Workspace.SourceDigest) {
-			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
-		}
-		if service.options.CurrentSourceDigest != nil {
-			actual, err := service.options.CurrentSourceDigest()
-			if err != nil || !sameSourceDigest(actual, service.options.Workspace.SourceDigest) {
+		} else {
+			if err := service.options.ProjectIterationVerifier(ctx, actor, input.ProjectID, input.WorkspaceID, input.WorkspaceRevisionID, input.SourceDigest); err != nil {
 				return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
 			}
-		}
-		if err := service.options.ProjectIterationVerifier(ctx, actor, input.ProjectID, input.WorkspaceID, input.WorkspaceRevisionID, input.SourceDigest); err != nil {
-			return gatewayhttp.CommandResult{}, gatewayhttp.ErrTargetUnavailable
+			workspace.WorkspaceRevisionID = input.WorkspaceRevisionID
+			workspace.SourceDigest = input.SourceDigest
 		}
 	} else if input.SourceDigest != "" {
 		// Keep the legacy ordinary-task path when no review-projects catalog is configured.
@@ -209,7 +213,7 @@ func (service *CommandService) CreateTask(ctx context.Context, actor gatewayhttp
 		},
 	}).Admit(taskapp.DirectAdmissionCommand{
 		Actor:     taskapp.Actor{TenantID: actor.TenantID, UserID: actor.UserID},
-		Workspace: service.options.Workspace,
+		Workspace: workspace,
 		AgentProfile: taskapp.AgentProfileEvidence{
 			ProfileID: profile.ID, Revision: strconv.FormatUint(profile.Revision, 10), Enabled: true,
 		},

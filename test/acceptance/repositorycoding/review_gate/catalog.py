@@ -41,7 +41,10 @@ class Profile:
 
     def validate(self, directory):
         schema = "switchback.review-project.v1" if self.guard is None else "switchback.review-project.v2"
-        require(self.schema == schema and self.project == directory.name,
+        catalog_project = directory.name
+        if directory.parent.name == "versions":
+            catalog_project = directory.parent.parent.name
+        require(self.schema == schema and self.project == catalog_project,
                 "wrong project")
         repo, entry = Path(self.repo), Path(self.verifier)
         require(repo.is_dir() and repo.resolve() == repo, "wrong repository")
@@ -191,6 +194,7 @@ def main():
             cmd.add_argument("--rules", type=Path)
             cmd.add_argument("--fault-verifier", type=Path)
             cmd.add_argument("--max-checks", type=int, default=12)
+            cmd.add_argument("--version", help="store this revision below project/versions/<version>")
         if action == "check":
             cmd.add_argument("--mode", choices=["build", "test"], default="test")
         if action == "run":
@@ -210,11 +214,14 @@ def main():
     require(args.catalog is not None, "--catalog is required")
     if args.command == "list":
         require(not args.catalog.is_symlink() and args.catalog.is_dir(), "invalid catalog")
-        for f in sorted(args.catalog.glob("*/profile.json")):
-            folder = project_path(args.catalog, f.parent.name)
+        for f in sorted(args.catalog.glob("*/profile.json")) + sorted(args.catalog.glob("*/versions/*/profile.json")):
+            folder = f.parent
             print(json.dumps(load(folder).summary(folder)))
         return 0
     folder = project_path(args.catalog, args.project)
+    if args.command == "register" and args.version:
+        require(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.version), "invalid version key")
+        folder = folder / "versions" / args.version
     p = register(args, folder) if args.command == "register" else load(folder)
     if args.command == "check":
         result = check(folder, p, args.mode)

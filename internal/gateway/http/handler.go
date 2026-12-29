@@ -156,6 +156,7 @@ type ProjectVersion struct {
 	Registered         bool     `json:"registered"`
 	Current            bool     `json:"current"`
 	IterationReady     bool     `json:"iteration_ready"`
+	SnapshotConfigured bool     `json:"snapshot_configured"`
 	AvailabilityReason string   `json:"availability_reason,omitempty"`
 }
 type ProjectTaskHistory struct {

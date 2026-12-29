@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -239,6 +242,67 @@ func TestAcceptedACPEOFSurvivesDisconnectAndDeadline(t *testing.T) {
 	}
 }
 
+func TestBackendDeadlineSettlementLiveValidatesLegacySnapshotAtRecovery(t *testing.T) {
+	runner, live, _, _ := newLiveLossRunner(t)
+	ctx := context.Background()
+	runner.environment, _, _, _ = newDeadlineCleanupTestEnvironment(t)
+
+	sourceRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sourceRoot, "main.go"), []byte("package disconnectfixture\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sourceDigest, err := workspaceSourceDigest(sourceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.configuration.WorkspaceSourceRoot = sourceRoot
+	if _, err := runner.environment.storage.Materialize(live.identity.WorkerSessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	claim, err := workerapp.NewBackendDeadlineClaimRecord(workerapp.ClaimBackendDeadlineCommand{
+		TenantID:          "tenant-local",
+		WorkerSessionID:   live.identity.WorkerSessionID,
+		WorkerRunID:       "run-deadline-claim",
+		AgentSessionID:    "agent-session-deadline-claim",
+		AgentTurnID:       "turn-deadline-claim",
+		RuntimeInstanceID: live.identity.RuntimeInstanceID,
+		RuntimeGeneration: uint64(live.identity.RuntimeGeneration),
+		ChannelEpoch:      live.identity.ChannelEpoch,
+		DeadlineAt:        runner.now().UTC().Truncate(time.Microsecond),
+		SourceRef:         "test-recovery",
+	}, runner.now().UTC().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settlement := workerapp.TurnSettlement{
+		WorkerSessionID: live.identity.WorkerSessionID,
+		WorkerRunID:     "run-deadline-claim",
+		AgentSessionID:  "agent-session-deadline-claim",
+		Source:          claim.Source,
+	}
+	setCheckpoint := func(digest string) {
+		t.Helper()
+		if _, err := runner.pool.Exec(ctx, `UPDATE worker_runs SET start_snapshot=jsonb_build_object('working_copy_checkpoint_digest',$1::text)`, "sha256:"+digest); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	setCheckpoint(sourceDigest)
+	if liveRuntime, err := runner.backendDeadlineSettlementLive(ctx, settlement); err != nil || liveRuntime.sourceRoot != sourceRoot || liveRuntime.sourceDigest != sourceDigest {
+		t.Fatalf("matching legacy snapshot was not recovered: root=%q digest=%q err=%v", liveRuntime.sourceRoot, liveRuntime.sourceDigest, err)
+	}
+	setCheckpoint(strings.Repeat("f", 64))
+	if _, err := runner.backendDeadlineSettlementLive(ctx, settlement); !errors.Is(err, workerapp.ErrTurnSettlementConflict) {
+		t.Fatalf("wrong legacy snapshot digest was not rejected during recovery: %v", err)
+	}
+	runner.configuration.WorkspaceSourceRoot = ""
+	setCheckpoint(sourceDigest)
+	if _, err := runner.backendDeadlineSettlementLive(ctx, settlement); !errors.Is(err, workerapp.ErrTurnSettlementConflict) {
+		t.Fatalf("missing legacy snapshot root was not rejected during recovery: %v", err)
+	}
+}
+
 func startLossProof(t *testing.T, journal workerapp.RuntimeControlJournalService, authority workerapp.RuntimeControlAuthority, e contractsv1.RuntimeControlEnvelope) {
 	t.Helper()
 	ctx := context.Background()
@@ -370,8 +434,18 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 			t.Fatal(err)
 		}
 	}
-	if mode != "past-deadline" && mode != "" {
+	if mode != "" {
 		runner.environment, _, _, _ = newDeadlineCleanupTestEnvironment(t)
+		sourceRoot := t.TempDir()
+		if err := os.WriteFile(filepath.Join(sourceRoot, "main.go"), []byte("package disconnectfixture\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sourceDigest, err := workspaceSourceDigest(sourceRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner.configuration.WorkspaceSourceRoot = sourceRoot
+		runner.configuration.repositoryDigest = sourceDigest
 		storage, err := runner.environment.storage.Materialize(live.identity.WorkerSessionID)
 		if err != nil {
 			t.Fatal(err)
@@ -380,7 +454,7 @@ func checkLiveLossTerminalRace(t *testing.T, code string, running, wantLost bool
 			runner.configuration.LangfusePublicKey = "test-only-local-observation-scanner"
 			materializeCleanupRegistry(t, runner.environment, storage, live.identity)
 		}
-		if _, err = runner.pool.Exec(ctx, `UPDATE worker_runs SET start_snapshot=jsonb_build_object('working_copy_checkpoint_digest','sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')`); err != nil {
+		if _, err = runner.pool.Exec(ctx, `UPDATE worker_runs SET start_snapshot=jsonb_build_object('working_copy_checkpoint_digest',$1::text)`, "sha256:"+sourceDigest); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -582,6 +582,7 @@ func buildStartupLiveRuntime(
 		agentSessionID: candidate.Restore.AgentSessionID,
 		storage:        result.Prepared.Storage,
 		sourceDigest:   result.Prepared.SourceDigest,
+		sourceRoot:     result.Prepared.SourceRoot,
 		events:         result.Events,
 		traceOffset:    offset,
 		containerID:    candidate.ContainerID,

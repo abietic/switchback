@@ -369,7 +369,7 @@ func (effects localRuntimeRecoveryEffects) ReattachReplacementRuntime(
 	offset, _ := fileSize(tracePath)
 	live := &liveRuntime{
 		identity: prepared.Credential.Identity, agentSessionID: ready.AgentSessionID,
-		storage: prepared.Storage, sourceDigest: prepared.SourceDigest, events: events,
+		storage: prepared.Storage, sourceDigest: prepared.SourceDigest, sourceRoot: prepared.SourceRoot, events: events,
 		traceOffset: offset, containerID: state.ReplacementContainerID,
 	}
 	attachment := workerapp.RuntimeRecoveryAttachmentEvidence{ContinuityProven: true}
