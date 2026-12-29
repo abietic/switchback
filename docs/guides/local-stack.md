@@ -10,6 +10,8 @@
 
 Ubuntu 24.04 最小安装先核对 `git make openssl python3 curl`。用发行版的 Docker 时，运行 `apt-cache policy docker.io docker-compose-v2 docker-buildx`。若缺包或显示 `Candidate: (none)`，先按主机策略刷新软件包索引，再查 `universe`。全新镜像可能已启用该组件，但还没下载对应索引。已用其他方式装 Docker 时，沿用对应的插件和 Engine。
 
+**直连需要 XFS 吗？** 选 `deepseek-codex-openai-v1` 或 `kimi-codex-anthropic-v1` 直连时，Worker 不检查 XFS，也不设置 10 GiB 可写层限额。经典 `overlay2` 和 XFS 项目配额用于[需要容量预留的执行器](../../internal/platform/config/runtime_profiles.go)，包括固定上游首报、YHC 和个人订阅。先核对执行器，再查[可写层检查](../../internal/workerruntime/adapter/docker/writable_layer.go)。
+
 **Linux 首次检出**　PostgreSQL 和观测服务要以各自的容器用户读取宿主上的脚本、迁移和配置。如果终端使用 `umask 077`，可以把公开代码检出到只允许自己进入的父目录，仅在检出时切换权限掩码。
 
 ```sh

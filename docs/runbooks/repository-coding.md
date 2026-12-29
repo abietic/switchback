@@ -59,7 +59,9 @@ SWITCHBACK_REPOSITORY_BUNDLE="${RUN_DIR:?set the run directory}/base" \
 )
 ```
 
-`--policy missing` 会跳过本机已有的[固定摘要镜像](../../deploy/local/compose.yaml)。遇到 `TLS handshake timeout` 时保留快照和缓存，网络恢复后在同一 Engine 重跑上面的整段。若 `docker compose pull --help` 没有 `--policy`，可去掉 `--policy missing`，已缓存的镜像也可能再次请求仓库。两种方式都要检查整段退出码为 `0`。
+`--policy missing` 只管 `pull`，它会跳过本机已有的[固定摘要镜像](../../deploy/local/compose.yaml)。若 `docker compose pull --help` 没有 `--policy`，可去掉 `--policy missing`，已有镜像也可能再次请求仓库。
+
+**已有镜像为什么还要联网？** `build` 在 `load metadata` 阶段仍可能向仓库查询基础镜像。若这里报 `TLS handshake timeout`，先检查镜像仓库。若已进入 `RUN`，按日志里的域名检查对应包源。保留快照和缓存，网络恢复后在同一 Engine 重跑整段，确认退出码为 `0`。
 
 启动时 [Makefile](../../Makefile) 会重新构建。复测用启动日志中 [`Pinned local Worker image`](../../deploy/local/pin-worker-image.sh) 后的完整 ID。即使平台清单与配置摘要相同，构建证明变化也可能让这个 ID 与预构建时不同。
 

@@ -50,9 +50,19 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
-/* The focused Worker route owns one viewport-bounded execution region. */
-.product-shell[data-shell-mode="focused"] .worker-grid {
+/* Connection and retry notices share the viewport with the Worker. */
+.product-shell[data-shell-mode="focused"] .product-canvas:has(> .worker-grid) {
+  display: flex;
+  flex-direction: column;
   height: calc(100dvh - 52px);
+}
+
+.product-canvas:has(> .worker-grid) > .home-connection-state {
+  margin-bottom: 0;
+}
+
+.product-shell[data-shell-mode="focused"] .worker-grid {
+  flex: 1;
   min-height: 0;
   overflow: hidden;
 }
@@ -285,16 +295,6 @@
 }
 
 @media (max-width: 900px) {
-  .product-shell[data-shell-mode="focused"] .worker-grid {
-    height: auto;
-    min-height: calc(100dvh - 52px);
-    overflow: visible;
-  }
-
-  .worker-execution-scroll {
-    overflow-y: visible;
-  }
-
   .artifact-detail {
     width: calc(100% - 28px);
     max-height: calc(100dvh - 80px);

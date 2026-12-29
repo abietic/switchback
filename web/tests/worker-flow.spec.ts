@@ -448,7 +448,35 @@ test.describe("mobile Worker session", () => {
   test("checks the receipt for a projected acceptance after a truncated 202 without resubmitting", async ({ page }) => {
     await verifyTaskAcceptance(page, "lost-response");
   });
-  for (const cause of ["a delta gap", "returning to the Worker", "Retry Worker detail"] as const) {
+  test("keeps the Diff and review actions reachable after a failed return in landscape", async ({ page }) => {
+    await page.setViewportSize({ width: 740, height: 360 });
+    await mockFrontier(page);
+    await installFrontierEventHarness(page);
+    await page.goto("/workers/session-local-01");
+    const accept = page.getByRole("button", { name: "Accept", exact: true });
+    await expect(accept).toBeVisible();
+    await page.getByRole("button", { name: "任务与轮次" }).tap();
+    await page.getByRole("link", { name: "返回任务列表" }).tap();
+    await page.route("**/api/v1/views/worker_detail/session-local-01", (route) => route.fulfill({ status: 503, json: {} }));
+    await page.getByRole("button", { name: /Open Worker session-local-01 for/ }).tap();
+    await expect(page.getByRole("button", { name: "Retry Worker detail" })).toBeInViewport();
+    await page.getByRole("button", { name: "Diff", exact: true }).tap();
+    const file = page.getByRole("treeitem", { name: /counter\.go/ });
+    await file.scrollIntoViewIfNeeded();
+    await expect(file).toBeInViewport({ ratio: 1 });
+    await file.tap();
+    await accept.scrollIntoViewIfNeeded();
+    await expect(accept).toBeInViewport({ ratio: 1 });
+    await page.getByRole("button", { name: "Report", exact: true }).tap();
+    await expect(page.getByRole("navigation", { name: "报告目录" })).toBeVisible();
+  });
+  for (const [source, retryRead] of [
+    ["a delta gap", false],
+    ["the menu", false], ["the menu", true],
+    ["the round rail", false], ["the round rail", true],
+  ] as const) {
+    const gap = source === "a delta gap";
+    const cause = gap ? source : `returning via ${source}${retryRead ? " and retrying" : ""}`;
     test(`settles a late 202 during a detail read after ${cause}`, async ({ page }) => {
       await mockFrontier(page);
       const events = await installFrontierEventHarness(page);
@@ -477,7 +505,7 @@ test.describe("mobile Worker session", () => {
       const badge = page.locator(".studio-task-header .status-badge");
       await expect(badge).toHaveText("Accepted");
 
-      // Another page closes the session. Only its final cleanup is observed here.
+      // Simulate another page closing. A gap exposes the final delta, a return only the snapshot.
       const terminal = workerDelta({
         ...snapshot, ...accepted.payload, view_cursor: accepted.view_cursor + 1,
         projection_version: accepted.result_projection_version + 1,
@@ -487,8 +515,8 @@ test.describe("mobile Worker session", () => {
       };
       // The dev server mounts twice in StrictMode. Compare a return with the first mount.
       const baseline = reads.length;
-      let failReturn = cause === "Retry Worker detail";
-      const withCommand = cause === "a delta gap" ? 1 : baseline + Number(failReturn);
+      let failReturn = retryRead;
+      const withCommand = gap ? 1 : baseline + Number(retryRead);
       let releaseRead!: () => void;
       let releaseReplacement!: () => void;
       const held = new Promise<void>((resolve) => { releaseRead = resolve; });
@@ -505,13 +533,24 @@ test.describe("mobile Worker session", () => {
       });
       const pending = page.locator(".studio-composer .pending-count");
       const input = page.getByRole("textbox", { name: "Continue with this worker", includeHidden: true });
+      const workerStreams = async () => (await events.inspectSources())
+        .filter(({ url }) => new URL(url, page.url()).pathname === `/api/v1/views/worker_detail/${session}/events`);
       try {
-        if (cause === "a delta gap") {
+        if (gap) {
           await events.emitLatest("projection_delta", terminal);
         } else {
-          await page.getByRole("button", { name: "打开导航菜单" }).tap();
-          await page.getByRole("dialog").getByRole("link", { name: "任务交付" }).tap();
-          await page.getByRole("button", { name: /Open Worker session-local-01 for/ }).tap();
+          if (source === "the round rail") {
+            await page.getByRole("button", { name: "任务与轮次" }).tap();
+            await page.getByRole("link", { name: "返回任务列表" }).tap();
+          } else {
+            await page.getByRole("button", { name: "打开导航菜单" }).tap();
+            await page.getByRole("dialog").getByRole("link", { name: "任务交付" }).tap();
+          }
+          const reopen = page.getByRole("button", { name: /Open Worker session-local-01 for/ });
+          await expect(reopen).toBeVisible();
+          expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+          await expect.poll(async () => (await workerStreams()).at(-1)?.readyState).toBe(2);
+          await reopen.tap();
         }
         if (failReturn) {
           const retry = page.getByRole("button", { name: "Retry Worker detail" });
@@ -523,21 +562,38 @@ test.describe("mobile Worker session", () => {
         for (const url of reads.slice(baseline)) {
           expect(new URL(url).searchParams.getAll("reconcile_client_command_id")).toEqual(keys);
         }
-        await expect(pending).toHaveText("1 pending");
+        await page.getByRole("button", { name: "对话与过程" }).tap();
+        // A reconnect notice must leave the pending count and controls on screen.
+        const send = page.getByRole("button", { name: "Send", exact: true });
+        const expectControls = async () => {
+          const notice = page.getByRole("status").filter({ hasText: "Worker detail" });
+          await expect(notice).toBeInViewport({ ratio: 1 });
+          await expect(pending).toHaveText("1 pending");
+          await expect(pending).toBeInViewport({ ratio: 1 });
+          await expect(send).toBeInViewport({ ratio: 1 });
+        };
+        await expectControls();
+        if (gap) {
+          await page.setViewportSize({ width: 568, height: 320 });
+          await expectControls();
+          await expect(page.locator(".worker-execution-scroll")).toBeInViewport({ ratio: 1 });
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
+        await input.fill("Unsent while reconnecting");
         sendReceipt();
         await expect(pending).toHaveCount(0);
         // The composer disappearing on close would make the pending check pass by itself.
-        await page.getByRole("button", { name: "对话与过程" }).tap();
-        await input.fill("Unsent while reconnecting");
         const active = page.getByText(/Active · Generation/);
         await expect(active).toHaveCount(1);
-        await expect(page.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+        await expect(send).toBeDisabled();
         releaseRead();
         await expect.poll(() => reads.length).toBe(baseline + withCommand + 1);
         expect(new URL(reads.at(-1)!).search).toBe("");
         // The obsolete snapshot also says closed. Only its replacement may change the UI.
         await expect(active).toHaveCount(1);
         await expect(input).toBeEditable();
+        await expect(send).toBeDisabled();
+        await expect(send).toBeInViewport({ ratio: 1 });
       } finally {
         sendReceipt();
         releaseRead();
@@ -553,11 +609,10 @@ test.describe("mobile Worker session", () => {
       await expect(badge).toHaveText("Accepted");
       await page.getByText("运行诊断", { exact: true }).tap();
       await expect(page.getByText(/No active runtime · Generation/)).toBeInViewport();
-      await expect.poll(async () => (await events.inspectSources())
+      await expect.poll(async () => (await workerStreams())
         .filter((source) => source.readyState === 1)
-        .map((source) => new URL(source.url, page.url()))
-        .filter((url) => url.pathname === `/api/v1/views/worker_detail/${session}/events`)
-        .map((url) => url.searchParams.get("cursor"))).toEqual([`${snapshot.view_epoch}:${terminal.view_cursor}`]);
+        .map(({ url }) => new URL(url, page.url()).searchParams.get("cursor")))
+        .toEqual([`${snapshot.view_epoch}:${terminal.view_cursor}`]);
       expect(reads).toHaveLength(baseline + withCommand + 1);
       expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
       expect(keys).toHaveLength(1);

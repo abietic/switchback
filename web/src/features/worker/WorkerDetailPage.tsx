@@ -1,3 +1,4 @@
+import { Link } from "react-router";
 import { findingLocation, type FindingTarget } from "./PatchReview";
 import { ArtifactHistory } from "./workbench/ArtifactHistory";
 import { SubscriptionLink } from "../subscription/SubscriptionPage";
@@ -225,7 +226,7 @@ export function WorkerDetailPage({
       </nav>
       <aside className="studio-round-rail" aria-label="任务与轮次">
         <div className="studio-rail-heading">
-          <a href="/tasks" title="返回任务列表" aria-label="返回任务列表"><ChevronLeft size={16} /><span>任务交付</span></a>
+          <Link to="/tasks" title="返回任务列表" aria-label="返回任务列表"><ChevronLeft size={16} /><span>任务交付</span></Link>
           <button className="icon-button studio-rail-toggle" type="button" aria-label={railCollapsed ? "展开轮次栏" : "收起轮次栏"} aria-expanded={!railCollapsed} onClick={() => setRailCollapsed(!railCollapsed)}><ChevronLeft size={15} /></button>
         </div>
         <div className="studio-round-host" ref={setRoundHost} />
