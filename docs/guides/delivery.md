@@ -100,6 +100,7 @@ flowchart TD
 
 - **验收**　若正在专注阅读，先滚回页头点「退出阅读」。手机上切到「交付产物」。在当前版本下方点「验收」。提交提示 `Acceptance submitted.` 可能一闪而过。看页头是否变为 `Accepted`，再到「已结束」或「全部」按原 ID 核对 `completed`。验收不会自动合入补丁或[关闭会话](../operations/worker-session-close.md)。
 - **要求返工**　会话仍有效时填写要求，例如“请对照 `source_digest` 更正前缀说明，并给出拒绝示例”。可用「定向返工」选产物，或用「据此返工」引用一条评审意见。核对目标后提交。下一版重新检查。
+- **返回后仍能看 Diff，按钮却变灰**　若页顶显示 `Retry Worker detail`，当前可见的是上次读到的交付。点它[重读详情](../../web/src/components/ui/ViewBoundary.tsx)，不会重新提交验收或返工。等连接恢复，核对版本和草稿后再决定。
 - **提交结果不明**　`Retry Task decision` 只重试原决定。遇到 `stale_target` 时先「刷新交付」，对新版本重新判断。
 
 [表单与列表](../../web/src/features/tasks/TasksPage.tsx) · [操作权限和重试](../../web/src/features/worker/WorkerDetailPage.tsx) · [状态判定](../../internal/taskorchestration/domain/acceptance.go)

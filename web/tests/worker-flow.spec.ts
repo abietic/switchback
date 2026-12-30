@@ -448,27 +448,74 @@ test.describe("mobile Worker session", () => {
   test("checks the receipt for a projected acceptance after a truncated 202 without resubmitting", async ({ page }) => {
     await verifyTaskAcceptance(page, "lost-response");
   });
+  test("can reopen a Worker without scrolling the task table sideways beside the capacity panel", async ({ page }) => {
+    await page.setViewportSize({ width: 915, height: 412 });
+    await mockFrontier(page);
+    await installFrontierEventHarness(page);
+    await page.goto("/workers/session-local-01");
+    await page.getByRole("link", { name: "返回任务列表" }).tap();
+    const open = page.getByRole("button", { name: /Open Worker session-local-01 for/ });
+    // Playwright's tap would scroll a clipped button into view.
+    await expect(open).toBeInViewport({ ratio: 1 });
+    await open.tap();
+    await expect(page).toHaveURL(/\/workers\/session-local-01$/);
+    await expect(page.getByRole("heading", { name: "Repair counter boundary behavior" })).toBeVisible();
+  });
   test("keeps the Diff and review actions reachable after a failed return in landscape", async ({ page }) => {
     await page.setViewportSize({ width: 740, height: 360 });
     await mockFrontier(page);
     await installFrontierEventHarness(page);
+    const submissions: string[] = [];
+    await page.route("**/api/v1/tasks/task-switchback-counter/{accept,rework}", (route) => {
+      submissions.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ status: 202, json: { command_id: "command-task-accept", status: "accepted" } });
+    });
     await page.goto("/workers/session-local-01");
     const accept = page.getByRole("button", { name: "Accept", exact: true });
     await expect(accept).toBeVisible();
     await page.getByRole("button", { name: "任务与轮次" }).tap();
     await page.getByRole("link", { name: "返回任务列表" }).tap();
-    await page.route("**/api/v1/views/worker_detail/session-local-01", (route) => route.fulfill({ status: 503, json: {} }));
-    await page.getByRole("button", { name: /Open Worker session-local-01 for/ }).tap();
-    await expect(page.getByRole("button", { name: "Retry Worker detail" })).toBeInViewport();
+    const detail = "**/api/v1/views/worker_detail/session-local-01";
+    await page.route(detail, (route) => route.fulfill({ status: 503, json: {} }));
+    const reopen = page.getByRole("button", { name: /Open Worker session-local-01 for/ });
+    await expect(reopen).toBeInViewport({ ratio: 1 });
+    await reopen.tap();
+    const retry = page.getByRole("button", { name: "Retry Worker detail" });
+    await expect(retry).toBeInViewport();
     await page.getByRole("button", { name: "Diff", exact: true }).tap();
     const file = page.getByRole("treeitem", { name: /counter\.go/ });
     await file.scrollIntoViewIfNeeded();
     await expect(file).toBeInViewport({ ratio: 1 });
     await file.tap();
+    const feedback = page.getByRole("textbox", { name: "Request changes message" });
+    const rework = page.getByRole("button", { name: "Request changes", exact: true });
+    await feedback.fill("Check the upper bound");
     await accept.scrollIntoViewIfNeeded();
-    await expect(accept).toBeInViewport({ ratio: 1 });
+    const actions = [rework, accept];
+    const locked: string[] = [];
+    for (const action of actions) {
+      await expect(action).toBeInViewport({ ratio: 1 });
+      await expect(action).toBeDisabled();
+      locked.push(await action.evaluate((el) => getComputedStyle(el).backgroundColor));
+      await action.tap({ force: true });
+    }
     await page.getByRole("button", { name: "Report", exact: true }).tap();
     await expect(page.getByRole("navigation", { name: "报告目录" })).toBeVisible();
+    await page.unroute(detail);
+    await retry.tap();
+    for (const [i, action] of actions.entries()) {
+      await expect(action).toBeEnabled();
+      await action.tap({ trial: true });
+      await expect(action).not.toHaveCSS("background-color", locked[i]);
+    }
+    await expect(feedback).toHaveValue("Check the upper bound");
+    await feedback.fill("  ");
+    await expect(rework).toBeDisabled();
+    await expect(accept).toBeEnabled();
+    expect(submissions).toEqual([]);
+    await accept.tap();
+    await expect(page.getByText("Acceptance submitted.", { exact: true })).toBeVisible();
+    expect(submissions).toEqual(["/api/v1/tasks/task-switchback-counter/accept"]);
   });
   for (const [source, retryRead] of [
     ["a delta gap", false],

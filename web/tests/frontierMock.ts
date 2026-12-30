@@ -295,6 +295,10 @@ export function snapshotFor(viewType: string, viewId: string): ProjectionSnapsho
       capacity: { used: 3, limit: 10 },
     });
   }
+  if (viewType === "task_summary") {
+    const task = demoTasks.find((item) => item.task_id === viewId);
+    if (task) return baseSnapshot(viewType, viewId, { task_id: task.task_id, title: task.title });
+  }
   if (viewType === "worker_detail") {
     if (viewId === demoHomeWorker.worker_session_id) return homeWorkerSnapshot();
     if (["session-local-01", "session-local-02", "session-local-03"].includes(viewId)) {
