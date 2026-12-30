@@ -148,7 +148,7 @@
 .studio-report-tools .workbench-provenance { max-height: 30dvh; overflow: auto; }
 @media (max-height: 560px) {
   /* Switching to a Diff or a report without an outline must leave the content reachable. */
-  .studio-stage { overflow-y: auto; overscroll-behavior: contain; }
+  .studio-stage { overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 6px; }
   .studio-stage > * { flex-shrink: 0; }
   .studio-stage-scroll { flex-basis: auto; overflow: visible; }
 }
@@ -244,6 +244,9 @@
 .studio-decision .rework-target button { flex: none; min-height: 26px; }
 .studio-decision .review-command textarea { font-size: 13px; border-radius: 9px; }
 .studio-decision .review-actions button { min-height: 39px; padding-inline: 19px; }
+.studio-decision .review-actions button:disabled {
+  border-color: var(--border); background: var(--muted); color: var(--muted-foreground); cursor: not-allowed;
+}
 .studio-stage .artifact-comparison-grid > section > h3 { color: var(--primary); font-weight: 650; }
 @supports (grid-template-rows: subgrid) {
   @media (min-width: 901px) {

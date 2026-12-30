@@ -136,7 +136,7 @@
 .segmented button:last-child { border-right: 0; }
 .segmented .selected { background: var(--surface); color: var(--primary); font-weight: 600; box-shadow: var(--card-depth); }
 .task-table-scroll { width: 100%; overflow-x: auto; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
-.task-table { table-layout: fixed; overflow-wrap: anywhere; width: 100%; min-width: 720px; border-collapse: collapse; background: var(--surface); }
+.task-table { table-layout: fixed; overflow-wrap: anywhere; width: 100%; border-collapse: collapse; background: var(--surface); }
 .task-empty { padding: 28px 16px; color: var(--muted-foreground); font-size: 12px; text-align: center; }
 .create-task-form { display: grid; grid-template-columns: minmax(180px, .8fr) minmax(260px, 1.5fr) 150px; gap: 12px; margin-bottom: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
 .create-task-form header, .create-task-form footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -419,7 +419,6 @@
   :is(.home-capacity, .capacity-panel) .capacity-value strong { font-size: 18px; }
   :is(.home-capacity, .capacity-panel) > p { text-align: right; }
   .create-task-form { grid-template-columns: 1fr; }.create-task-form header, .create-task-form footer { grid-column: 1; }
-  .task-table { min-width: 640px; }
   .home-page { padding: 18px 14px 28px; }
   .home-hero { align-items: flex-start; flex-direction: column; }
   .home-card-grid, .home-overview-grid { grid-template-columns: minmax(0, 1fr); }
@@ -467,7 +466,13 @@
   .task-search { width: 100%; }
   .task-heading { margin-bottom: 15px; }
   .task-heading h2 { font-size: 20px; }
-  .task-table { display: block; min-width: 0; }
+  .home-hero { align-items: flex-start; flex-direction: column; }
+  .contours { width: 98%; opacity: .16; }
+  .home-card-meta { flex-wrap: wrap; }
+}
+/* The capacity panel and sidebar reduce the space available for the Worker column. */
+@container (max-width: 720px) {
+  .task-table { display: block; }
   .task-table .task-title strong { white-space: normal; overflow-wrap: anywhere; }
   .task-table :is(.workspace-cell, .muted) svg { flex: none; }
   .task-table .task-data-row > td:nth-child(2) { text-align: right; }
@@ -478,7 +483,4 @@
   .task-data-row > td:nth-child(n) { padding: 0; min-width: 0; height: auto; border: 0; width: auto; overflow-wrap: anywhere; white-space: normal; }
   .task-data-row td:nth-child(3), .task-data-row td:nth-child(4) { grid-column: 1; }
   .task-data-row .task-worker-cell { grid-area: 2 / 2 / 4; text-align: right; }
-  .home-hero { align-items: flex-start; flex-direction: column; }
-  .contours { width: 98%; opacity: .16; }
-  .home-card-meta { flex-wrap: wrap; }
 }

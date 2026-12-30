@@ -186,7 +186,13 @@ test.describe("landscape report", () => {
       await workbench.getByText("产物溯源", { exact: true }).tap();
       await expect(workbench.locator(".workbench-provenance")).toBeVisible();
       const outline = workbench.getByRole("navigation", { name: "报告目录" });
-      await outline.getByRole("button", { name: "Verification Appendix" }).tap();
+      const jump = outline.getByRole("button", { name: "Verification Appendix" });
+      // Leave the button's bottom edge visible when the browser aligns it with the scrollport.
+      await jump.evaluate((el) => el.scrollIntoView({ block: "end", inline: "nearest" }));
+      await expect(jump).toBeInViewport({ ratio: 1 });
+      const button = (await jump.boundingBox())!;
+      expect(Math.ceil(button.y + button.height)).toBeLessThan(height);
+      await jump.tap();
 
       const heading = workbench.getByRole("heading", { name: "Verification Appendix" });
       const entry = workbench.getByRole("listitem").filter({ hasText: "3e23e8160039594a" });
