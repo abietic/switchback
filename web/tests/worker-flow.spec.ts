@@ -521,29 +521,65 @@ test.describe("mobile Worker session", () => {
     await expect(page.getByText("Acceptance submitted.", { exact: true })).toBeVisible();
     expect(submissions).toEqual(["/api/v1/tasks/task-switchback-counter/accept"]);
   });
+  async function mockDiagnostics(page: Page) {
+    await page.route("**/api/v1/views/worker_detail/session-local-01/diagnostics**", (route) => route.fulfill({
+      json: { links: [], grafana_status: "disabled", langfuse_status: "identity_unavailable" },
+    }));
+  }
+
+  async function swipeDiagnostics(page: Page, drawer: Locator) {
+    const last = drawer.getByText(/Langfuse link unavailable/);
+    await expect(last).toBeVisible();
+    await expect(drawer.locator(".studio-runtime")).toBeInViewport({ ratio: 1 });
+    // A locator action could scroll the page too. Keep every contact inside the drawer.
+    const box = await drawer.boundingBox();
+    if (!box) throw new Error("Expected an open diagnostics drawer");
+    const cdp = await page.context().newCDPSession(page);
+    const swipe = async () => {
+      for (const fraction of [0.85, 0.68, 0.51, 0.34, 0.17]) {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: fraction === 0.85 ? "touchStart" : "touchMove",
+          touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height * fraction }],
+        });
+      }
+      // Hold the finger still before lifting to avoid momentum between swipes.
+      await page.waitForTimeout(120);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    try {
+      const remaining = () => drawer.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+      expect(await remaining()).toBeGreaterThan(1);
+      for (let i = 0; i < 12 && await remaining() > 1; i++) await swipe();
+      expect(await remaining()).toBeLessThanOrEqual(1);
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await swipe(); // A fresh gesture at the boundary should not push the toggle offscreen.
+      expect(await drawer.boundingBox()).toEqual(box);
+      await expect(last).toBeInViewport({ ratio: 1 });
+      return last;
+    } finally {
+      await cdp.detach();
+    }
+  }
+
   for (const [width, height] of [[568, 320], [896, 561]]) {
     test(`keeps the last diagnostic readable under a retry notice at ${width}x${height}`, async ({ page }) => {
       await mockFrontier(page);
       await installFrontierEventHarness(page);
-      await page.route("**/api/v1/views/worker_detail/session-local-01/diagnostics**", (route) => route.fulfill({
-        json: { links: [], grafana_status: "disabled", langfuse_status: "identity_unavailable" },
-      }));
+      await mockDiagnostics(page);
       await returnToUnavailableWorker(page);
       await page.setViewportSize({ width, height });
       const toggle = page.getByText("运行诊断", { exact: true });
       await toggle.tap();
       const drawer = page.getByRole("region", { name: "运行诊断", exact: true });
-      const last = drawer.getByText(/Langfuse link unavailable/);
-      await expect(last).toBeVisible();
       await expect(toggle).toBeInViewport({ ratio: 1 });
       await expect(drawer.getByText(/Healthy · Generation/)).toBeInViewport({ ratio: 1 });
-      // Do not let Playwright scroll a clipped drawer into view.
-      await drawer.evaluate(el => { el.scrollTop = el.scrollHeight; });
-      await expect(last).toBeInViewport({ ratio: 1 });
+      const last = await swipeDiagnostics(page, drawer);
       await toggle.focus();
       await page.keyboard.press("Tab");
       await expect(drawer).toBeFocused();
       await page.keyboard.press("Home");
+      // Runtime is already readable before the Home scroll has reached its endpoint.
+      await expect(drawer).toHaveJSProperty("scrollTop", 0);
       await expect(drawer.getByText(/Healthy · Generation/)).toBeInViewport({ ratio: 1 });
       await page.keyboard.press("End");
       await expect(last).toBeInViewport({ ratio: 1 });
@@ -559,6 +595,7 @@ test.describe("mobile Worker session", () => {
     const cause = gap ? source : `returning via ${source}${retryRead ? " and retrying" : ""}`;
     test(`settles a late 202 during a detail read after ${cause}${landscape ? " in landscape" : ""}`, async ({ page }) => {
       await mockFrontier(page);
+      await mockDiagnostics(page);
       const events = await installFrontierEventHarness(page);
       const session = "session-local-01";
       const reads = watchDetailReads(page, session);
@@ -688,8 +725,28 @@ test.describe("mobile Worker session", () => {
       await expect(page.getByRole("button", { name: "Send", includeHidden: true })).toHaveCount(0);
       await page.getByRole("button", { name: "交付产物" }).tap();
       await expect(badge).toHaveText("Accepted");
-      await page.getByText("运行诊断", { exact: true }).tap();
-      await expect(page.getByText(/No active runtime · Generation/)).toBeInViewport({ ratio: 1 });
+      const toggle = page.getByText("运行诊断", { exact: true });
+      const drawer = page.getByRole("region", { name: "运行诊断", exact: true });
+      const runtime = drawer.locator(".studio-runtime");
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await toggle.tap();
+      await expect(runtime).toContainText("No active runtime · Generation");
+      await expect(runtime).toBeInViewport({ ratio: 1 });
+      if (landscape) {
+        const last = await swipeDiagnostics(page, drawer);
+        // Switching panes preserves the reading position. Only reopening resets it.
+        await page.getByRole("button", { name: "对话与过程" }).tap();
+        await expect(drawer).toBeHidden();
+        await page.getByRole("button", { name: "交付产物" }).tap();
+        await expect(last).toBeInViewport({ ratio: 1 });
+        await expect(toggle).toBeInViewport({ ratio: 1 });
+        await toggle.tap();
+        await expect(drawer).toBeHidden();
+        await toggle.tap();
+        await expect(last).toBeVisible();
+        await expect(drawer).toHaveJSProperty("scrollTop", 0);
+        await expect(runtime).toBeInViewport({ ratio: 1 });
+      }
       await expect.poll(async () => (await workerStreams())
         .filter((source) => source.readyState === 1)
         .map(({ url }) => new URL(url, page.url()).searchParams.get("cursor")))
