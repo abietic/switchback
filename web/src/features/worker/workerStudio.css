@@ -100,6 +100,7 @@
   width: min(385px, calc(100% - 28px));
   /* The stage excludes retry notices and tabs. The header can wrap to several lines. */
   max-height: clamp(104px, 100cqh - 100% - 4px, min(65dvh, 490px));
+  overscroll-behavior-y: contain;
   overflow: auto; border: 1px solid var(--border); border-radius: 12px; padding: 12px;
   color: var(--foreground); background: var(--surface); box-shadow: var(--shadow-elevated);
 }

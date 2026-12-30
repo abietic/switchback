@@ -241,8 +241,12 @@ export function WorkerDetailPage({
             <StatusBadge label={statusLabel} tone={worker.task_status === "completed" ? "success" : sessionTone} />
             <details className="studio-diagnostics" onToggle={({ currentTarget }) => {
               setDiagnosticsOpen(currentTarget.open);
-              // On short screens, reveal the whole drawer once without moving it on live updates.
-              if (currentTarget.open) diagnosticsDrawer.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+              // Start each explicit open at Runtime. Live updates leave the reader in place.
+              const drawer = diagnosticsDrawer.current;
+              if (currentTarget.open && drawer) {
+                drawer.scrollTop = 0;
+                drawer.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+              }
             }}>
               <summary><Activity size={15} /> 运行诊断</summary>
               <div className="studio-diagnostics-drawer" ref={diagnosticsDrawer} role="region" aria-label="运行诊断" tabIndex={0}>

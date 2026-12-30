@@ -8,7 +8,7 @@
 
 在 Worker 详情展开「运行诊断」，点「关闭会话」，再点「确认关闭」。
 
-手机上找不到「运行诊断」时，回到「交付产物」页头。若正在专注阅读，先点「退出阅读」。诊断面板首行是 Runtime。横屏时在面板内向上滑，露出 Session 和关闭按钮，先核对会话再操作。
+手机上找不到「运行诊断」时，回到「交付产物」页头。若正在专注阅读，先点「退出阅读」。横屏时在面板内向上滑，核对 Session 后再点关闭。想回到首行看 Runtime，收起再展开即可。只切到「对话与过程」再回来会保留阅读位置。
 
 页面按当前 Session 和 revision 查询所有者的关闭资格。单用户部署使用配置中的身份，订阅部署使用 HTTPS 认证用户。两种模式共用关闭服务。
 
@@ -84,6 +84,8 @@ switchback-backend close-worker-session \
 
 1. 暂扣上表指定的成功响应，确认请求带原验收键。在「对话与过程」输入草稿，确认重连提示、`1 pending` 和发送按钮同时在屏内。放行完整 `202` 后，输入框仍在，待确认数应清零。此时 Runtime 仍为 `Active`，草稿能编辑，发送禁用。
 2. 放行带旧键的快照，暂扣下一份。确认新 GET 已去掉该键，页面仍显示 `Active`。放行新快照后应自动显示 `No active runtime`，草稿只读，发送入口消失，从新游标恢复订阅。若还要刷新或再点一次重读，单列为手动恢复。
+
+**横屏时，分开验证自动更新和首次展开。** 在「交付产物」首次展开诊断，先看 Runtime 整行。等面板定位和内容加载完，记下外层位置。只滑面板，先确认末项能读全，再滑到面板底部。松手，另起一次上滑。外层应保持不动，末项和开关仍完整可见。收起再开应回到首行。另测一次持续展开，检查回收事件到达时阅读位置是否改变。自动化用[触摸手势](../../web/tests/worker-flow.spec.ts)，直接设置 `scrollTop` 会漏掉外层滚动。
 
 **浏览器把补取标成了缓存？** 遇到虚拟机系统时间回拨，用单调时钟对齐请求、回执和页面变化。Chromium 149 [用请求与响应的时间先后判断缓存](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.0/third_party/blink/renderer/platform/exported/web_url_response.cc#147)，再[写入 `fromDiskCache`](https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.0/third_party/blink/renderer/core/inspector/inspector_network_agent.cc#1175)。保留标志，另查本次上游 GET、每次请求新生成的响应标识、正文摘要和命令回执。对不上就把响应来源记为未知。
 
