@@ -461,15 +461,7 @@ test.describe("mobile Worker session", () => {
     await expect(page).toHaveURL(/\/workers\/session-local-01$/);
     await expect(page.getByRole("heading", { name: "Repair counter boundary behavior" })).toBeVisible();
   });
-  test("keeps the Diff and review actions reachable after a failed return in landscape", async ({ page }) => {
-    await page.setViewportSize({ width: 740, height: 360 });
-    await mockFrontier(page);
-    await installFrontierEventHarness(page);
-    const submissions: string[] = [];
-    await page.route("**/api/v1/tasks/task-switchback-counter/{accept,rework}", (route) => {
-      submissions.push(new URL(route.request().url()).pathname);
-      return route.fulfill({ status: 202, json: { command_id: "command-task-accept", status: "accepted" } });
-    });
+  async function returnToUnavailableWorker(page: Page) {
     await page.goto("/workers/session-local-01");
     const accept = page.getByRole("button", { name: "Accept", exact: true });
     await expect(accept).toBeVisible();
@@ -482,6 +474,18 @@ test.describe("mobile Worker session", () => {
     await reopen.tap();
     const retry = page.getByRole("button", { name: "Retry Worker detail" });
     await expect(retry).toBeInViewport();
+    return { accept, detail, retry };
+  }
+  test("keeps the Diff and review actions reachable after a failed return in landscape", async ({ page }) => {
+    await page.setViewportSize({ width: 740, height: 360 });
+    await mockFrontier(page);
+    await installFrontierEventHarness(page);
+    const submissions: string[] = [];
+    await page.route("**/api/v1/tasks/task-switchback-counter/{accept,rework}", (route) => {
+      submissions.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ status: 202, json: { command_id: "command-task-accept", status: "accepted" } });
+    });
+    const { accept, detail, retry } = await returnToUnavailableWorker(page);
     await page.getByRole("button", { name: "Diff", exact: true }).tap();
     const file = page.getByRole("treeitem", { name: /counter\.go/ });
     await file.scrollIntoViewIfNeeded();
@@ -517,14 +521,43 @@ test.describe("mobile Worker session", () => {
     await expect(page.getByText("Acceptance submitted.", { exact: true })).toBeVisible();
     expect(submissions).toEqual(["/api/v1/tasks/task-switchback-counter/accept"]);
   });
-  for (const [source, retryRead] of [
+  for (const [width, height] of [[568, 320], [896, 561]]) {
+    test(`keeps the last diagnostic readable under a retry notice at ${width}x${height}`, async ({ page }) => {
+      await mockFrontier(page);
+      await installFrontierEventHarness(page);
+      await page.route("**/api/v1/views/worker_detail/session-local-01/diagnostics**", (route) => route.fulfill({
+        json: { links: [], grafana_status: "disabled", langfuse_status: "identity_unavailable" },
+      }));
+      await returnToUnavailableWorker(page);
+      await page.setViewportSize({ width, height });
+      const toggle = page.getByText("运行诊断", { exact: true });
+      await toggle.tap();
+      const drawer = page.getByRole("region", { name: "运行诊断", exact: true });
+      const last = drawer.getByText(/Langfuse link unavailable/);
+      await expect(last).toBeVisible();
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await expect(drawer.getByText(/Healthy · Generation/)).toBeInViewport({ ratio: 1 });
+      // Do not let Playwright scroll a clipped drawer into view.
+      await drawer.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await expect(last).toBeInViewport({ ratio: 1 });
+      await toggle.focus();
+      await page.keyboard.press("Tab");
+      await expect(drawer).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(drawer.getByText(/Healthy · Generation/)).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("End");
+      await expect(last).toBeInViewport({ ratio: 1 });
+    });
+  }
+  for (const [source, retryRead, landscape] of [
     ["a delta gap", false],
     ["the menu", false], ["the menu", true],
     ["the round rail", false], ["the round rail", true],
+    ["the round rail", true, { width: 740, height: 360 }],
   ] as const) {
     const gap = source === "a delta gap";
     const cause = gap ? source : `returning via ${source}${retryRead ? " and retrying" : ""}`;
-    test(`settles a late 202 during a detail read after ${cause}`, async ({ page }) => {
+    test(`settles a late 202 during a detail read after ${cause}${landscape ? " in landscape" : ""}`, async ({ page }) => {
       await mockFrontier(page);
       const events = await installFrontierEventHarness(page);
       const session = "session-local-01";
@@ -593,6 +626,7 @@ test.describe("mobile Worker session", () => {
             await page.getByRole("button", { name: "打开导航菜单" }).tap();
             await page.getByRole("dialog").getByRole("link", { name: "任务交付" }).tap();
           }
+          if (landscape) await page.setViewportSize(landscape);
           const reopen = page.getByRole("button", { name: /Open Worker session-local-01 for/ });
           await expect(reopen).toBeVisible();
           expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
@@ -655,7 +689,7 @@ test.describe("mobile Worker session", () => {
       await page.getByRole("button", { name: "交付产物" }).tap();
       await expect(badge).toHaveText("Accepted");
       await page.getByText("运行诊断", { exact: true }).tap();
-      await expect(page.getByText(/No active runtime · Generation/)).toBeInViewport();
+      await expect(page.getByText(/No active runtime · Generation/)).toBeInViewport({ ratio: 1 });
       await expect.poll(async () => (await workerStreams())
         .filter((source) => source.readyState === 1)
         .map(({ url }) => new URL(url, page.url()).searchParams.get("cursor")))
