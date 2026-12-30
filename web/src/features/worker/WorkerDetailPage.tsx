@@ -117,6 +117,7 @@ export function WorkerDetailPage({
   const [conversationCollapsed, setConversationCollapsed] = useState(false);
   const [roundHost, setRoundHost] = useState<HTMLDivElement | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const diagnosticsDrawer = useRef<HTMLDivElement>(null);
   // A confirmed close is final even if the next detail snapshot is still stale.
   const [closedSession, setClosedSession] = useState<string>();
   const sessionStatus = closedSession === worker.worker_session_id ? "closed" : worker.status;
@@ -238,15 +239,21 @@ export function WorkerDetailPage({
           <StudioTaskTitle key={scope + worker.bound_task_id} worker={worker} />
           <div className="studio-header-actions">
             <StatusBadge label={statusLabel} tone={worker.task_status === "completed" ? "success" : sessionTone} />
-            <details className="studio-diagnostics" onToggle={(event) => setDiagnosticsOpen(event.currentTarget.open)}>
+            <details className="studio-diagnostics" onToggle={({ currentTarget }) => {
+              setDiagnosticsOpen(currentTarget.open);
+              // On short screens, reveal the whole drawer once without moving it on live updates.
+              if (currentTarget.open) diagnosticsDrawer.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            }}>
               <summary><Activity size={15} /> 运行诊断</summary>
-              <div className="studio-diagnostics-drawer">
+              <div className="studio-diagnostics-drawer" ref={diagnosticsDrawer} role="region" aria-label="运行诊断" tabIndex={0}>
+                <dl className="metadata-list studio-runtime">
+                  <div><dt>Runtime</dt><dd>{runtimeHealth} · Generation {worker.runtime_generation}</dd></div>
+                </dl>
                 <ExecutionStatus worker={worker} />
                 <dl className="metadata-list">
                   <div><dt>Session</dt><dd>{worker.worker_session_id}</dd></div>
                   <div><dt>Run</dt><dd>{worker.active_worker_run_id ?? "None"}</dd></div>
                   <div><dt>Profile</dt><dd>{worker.agent_profile}</dd></div>
-                  <div><dt>Runtime</dt><dd>{runtimeHealth} · Generation {worker.runtime_generation}</dd></div>
                 </dl>
                 {/* Keep the original close request and its receipt together across drawer toggles. */}
                 <SessionCloseControl key={worker.worker_session_id} session={worker.worker_session_id}

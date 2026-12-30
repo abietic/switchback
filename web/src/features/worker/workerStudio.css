@@ -94,10 +94,21 @@
 .studio-task-header .studio-focus[aria-pressed="true"] { display: inline-flex; gap: 5px; width: auto; padding: 0 8px; font-size: 12px; color: var(--primary); background: var(--tint); }
 .studio-header-actions { display: flex; max-width: 100%; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 7px; flex: none; }
 .studio-diagnostics summary { display: flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 11px; font-weight: 620; cursor: pointer; color: var(--foreground); }
-.studio-diagnostics-drawer { position: absolute; inset: calc(100% - 3px) 14px auto auto; z-index: 3; width: min(385px, calc(100% - 28px)); max-height: min(65dvh, 490px); overflow: auto; border: 1px solid var(--border); border-radius: 12px; padding: 12px; color: var(--foreground); background: var(--surface); box-shadow: var(--shadow-elevated); }
+.studio-stage { container-type: size; }
+.studio-diagnostics-drawer {
+  position: absolute; inset: calc(100% - 3px) 14px auto auto; z-index: 3;
+  width: min(385px, calc(100% - 28px));
+  /* The stage excludes retry notices and tabs. The header can wrap to several lines. */
+  max-height: clamp(104px, 100cqh - 100% - 4px, min(65dvh, 490px));
+  overflow: auto; border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+  color: var(--foreground); background: var(--surface); box-shadow: var(--shadow-elevated);
+}
 .worker-studio .studio-diagnostics-drawer .execution-status { padding: 8px; flex-wrap: wrap; gap: 8px 14px; border-radius: 6px; }
 .session-close-control { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .studio-diagnostics-drawer .metadata-list { margin: 12px 0; }
+.studio-diagnostics-drawer .studio-runtime { margin: 0; }
+.studio-runtime.metadata-list div { padding-top: 0; border-top: 0; }
+.studio-runtime.metadata-list dd { max-width: none; }
 .studio-stage-scroll { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
 .worker-studio .recovery-status { margin: 10px 16px; }
 

@@ -8,7 +8,7 @@
 
 在 Worker 详情展开「运行诊断」，点「关闭会话」，再点「确认关闭」。
 
-手机上找不到「运行诊断」时，回到「交付产物」页头。专注阅读会隐藏入口，滚回页头点「退出阅读」即可。
+手机上找不到「运行诊断」时，回到「交付产物」页头。若正在专注阅读，先点「退出阅读」。诊断面板首行是 Runtime。横屏时在面板内向上滑，露出 Session 和关闭按钮，先核对会话再操作。
 
 页面按当前 Session 和 revision 查询所有者的关闭资格。单用户部署使用配置中的身份，订阅部署使用 HTTPS 认证用户。两种模式共用关闭服务。
 
@@ -49,7 +49,7 @@ switchback-backend close-worker-session \
 
 收到关闭回执后，先留在原页。页头的 `Accepted` 只说明交付已验收。
 
-1. 保持「运行诊断」展开，记录同一代 Runtime 的变化和观察时长。`Awaiting refresh` 表示已收到关闭回执，详情仍是旧版。可能短暂出现 `Draining`，也可能[直接更新](../status/README.md#空-diff-和关闭会话)为 `No active runtime`。后者表示没有关联的活动 Runtime，Generation 仍保留。旧快照可能显示 `Status unavailable`。
+1. 保持「运行诊断」展开。若还停在关闭按钮处，滑回面板顶部，记录同一代 Runtime 的变化和观察时长。`Awaiting refresh` 表示已收到关闭回执，详情仍是旧版。可能短暂出现 `Draining`，也可能[直接更新](../status/README.md#空-diff-和关闭会话)为 `No active runtime`。后者表示没有关联的活动 Runtime，Generation 仍保留。旧快照可能显示 `Status unavailable`。
 2. 切到「对话与过程」，确认出现「会话已关闭，仅可查看对话。」且发送入口消失。若留有未发送的草稿，应仍可复制、无法编辑。空草稿不显示只读输入框。
 3. 另查同一 Session 的 `closed`、已用槽位和清理回执。若页面仍未更新，先复制需要保留的草稿，再刷新核对最新 revision。分开记录原页和刷新结果。
 
