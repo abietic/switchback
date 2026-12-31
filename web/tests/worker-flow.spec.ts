@@ -561,19 +561,22 @@ test.describe("mobile Worker session", () => {
     }
   }
 
-  for (const [width, height] of [[568, 320], [896, 561]]) {
+  for (const [width, height] of [[480, 240], [520, 320], [568, 320], [640, 280], [896, 561]]) {
     test(`keeps the last diagnostic readable under a retry notice at ${width}x${height}`, async ({ page }) => {
       await mockFrontier(page);
       await installFrontierEventHarness(page);
       await mockDiagnostics(page);
       await returnToUnavailableWorker(page);
       await page.setViewportSize({ width, height });
+      const retry = page.getByRole("button", { name: "Retry Worker detail" });
+      await expect(retry).toBeInViewport({ ratio: 1 });
       const toggle = page.getByText("运行诊断", { exact: true });
       await toggle.tap();
       const drawer = page.getByRole("region", { name: "运行诊断", exact: true });
       await expect(toggle).toBeInViewport({ ratio: 1 });
       await expect(drawer.getByText(/Healthy · Generation/)).toBeInViewport({ ratio: 1 });
       const last = await swipeDiagnostics(page, drawer);
+      await expect(toggle).toBeInViewport({ ratio: 1 });
       await toggle.focus();
       await page.keyboard.press("Tab");
       await expect(drawer).toBeFocused();
@@ -583,6 +586,12 @@ test.describe("mobile Worker session", () => {
       await expect(drawer.getByText(/Healthy · Generation/)).toBeInViewport({ ratio: 1 });
       await page.keyboard.press("End");
       await expect(last).toBeInViewport({ ratio: 1 });
+      await expect(toggle).toBeInViewport({ ratio: 1 });
+      await toggle.tap();
+      await expect(drawer).toBeHidden();
+      await toggle.tap();
+      await expect(drawer).toHaveJSProperty("scrollTop", 0);
+      await expect(drawer.locator(".studio-runtime")).toBeInViewport({ ratio: 1 });
     });
   }
   for (const [source, retryRead, landscape] of [
@@ -590,10 +599,12 @@ test.describe("mobile Worker session", () => {
     ["the menu", false], ["the menu", true],
     ["the round rail", false], ["the round rail", true],
     ["the round rail", true, { width: 740, height: 360 }],
+    ["the round rail", true, { width: 480, height: 240 }],
   ] as const) {
     const gap = source === "a delta gap";
     const cause = gap ? source : `returning via ${source}${retryRead ? " and retrying" : ""}`;
-    test(`settles a late 202 during a detail read after ${cause}${landscape ? " in landscape" : ""}`, async ({ page }) => {
+    const size = landscape ? ` in landscape at ${landscape.width}x${landscape.height}` : "";
+    test(`settles a late 202 during a detail read after ${cause}${size}`, async ({ page }) => {
       await mockFrontier(page);
       await mockDiagnostics(page);
       const events = await installFrontierEventHarness(page);
@@ -688,6 +699,7 @@ test.describe("mobile Worker session", () => {
           await expect(notice).toBeInViewport({ ratio: 1 });
           await expect(pending).toHaveText("1 pending");
           await expect(pending).toBeInViewport({ ratio: 1 });
+          await expect(input).toBeInViewport({ ratio: 1 });
           await expect(send).toBeInViewport({ ratio: 1 });
         };
         await expectControls();
@@ -717,8 +729,9 @@ test.describe("mobile Worker session", () => {
         releaseRead();
         releaseReplacement();
       }
-      await expect(page.getByText("会话已关闭，仅可查看对话。")).toBeVisible();
+      await expect(page.getByText("会话已关闭，仅可查看对话。")).toBeInViewport({ ratio: 1 });
       const draft = page.getByRole("textbox", { name: "会话草稿（只读）" });
+      await expect(draft).toBeInViewport({ ratio: 1 });
       await expect(draft).toHaveValue("Unsent while reconnecting");
       await expect(draft).toHaveJSProperty("readOnly", true);
       await expect(input).toHaveCount(0);
@@ -735,10 +748,14 @@ test.describe("mobile Worker session", () => {
       if (landscape) {
         const last = await swipeDiagnostics(page, drawer);
         // Switching panes preserves the reading position. Only reopening resets it.
-        await page.getByRole("button", { name: "对话与过程" }).tap();
-        await expect(drawer).toBeHidden();
-        await page.getByRole("button", { name: "交付产物" }).tap();
-        await expect(last).toBeInViewport({ ratio: 1 });
+        const position = await drawer.evaluate(el => el.scrollTop);
+        for (const pane of ["对话与过程", "任务与轮次"]) {
+          await page.getByRole("button", { name: pane }).tap();
+          await expect(drawer).toBeHidden();
+          await page.getByRole("button", { name: "交付产物" }).tap();
+          await expect(drawer).toHaveJSProperty("scrollTop", position);
+          await expect(last).toBeInViewport({ ratio: 1 });
+        }
         await expect(toggle).toBeInViewport({ ratio: 1 });
         await toggle.tap();
         await expect(drawer).toBeHidden();
