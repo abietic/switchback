@@ -104,6 +104,12 @@
   overflow: auto; border: 1px solid var(--border); border-radius: 12px; padding: 12px;
   color: var(--foreground); background: var(--surface); box-shadow: var(--shadow-elevated);
 }
+/* Below the usual 104px drawer plus 44px for the toggle, keep room for two lines. */
+@container (height < 148px) {
+  .studio-stage > .studio-task-header { padding-block: 6px; }
+  .studio-diagnostics-drawer { max-height: max(64px, 100cqh - 44px); padding-block: 6px; }
+  .studio-diagnostics-drawer .side-section { padding-block: 6px; }
+}
 .worker-studio .studio-diagnostics-drawer .execution-status { padding: 8px; flex-wrap: wrap; gap: 8px 14px; border-radius: 6px; }
 .session-close-control { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .studio-diagnostics-drawer .metadata-list { margin: 12px 0; }
@@ -326,6 +332,15 @@
     .studio-conversation .command-composer form { display: flex; }
     .studio-conversation .command-composer textarea { min-width: 0; }
     .studio-conversation .composer-toolbar { flex: none; border-top: 0; }
+  }
+  @media (orientation: landscape) and (max-height: 320px) {
+    .product-canvas:has(> .worker-studio) > .home-connection-state {
+      flex-direction: row;
+      align-items: center;
+      padding-block: 2px;
+    }
+    .studio-mobile-nav { padding-block: 2px; }
+    .studio-conversation .command-composer textarea { padding-block: 6px; }
   }
 }
 

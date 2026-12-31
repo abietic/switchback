@@ -122,7 +122,7 @@ make local-up &&
 docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml ps
 ```
 
-等待服务就绪，再分别检查 Web、Backend 和经 Web 代理读取的首页。端口有调整时使用实际映射。
+启动命令成功后，分别检查 Web、Backend 和经 Web 代理读取的首页。端口有调整时使用实际映射。
 
 ```sh
 (
@@ -137,7 +137,9 @@ docker compose --env-file deploy/local/.env -f deploy/local/compose.yaml ps
 )
 ```
 
-三项请求都成功且均为 `200` 时整段退出 `0`，再打开[本地工作台](http://127.0.0.1:4173/)。单项失败时整段退出 `1`，仍列出其余结果。第三项失败时查 Backend 和数据库迁移。检查没有调用模型。准备下单时核对[当前工作区、执行器和费用](delivery.md#创建任务)。
+三次 `curl` 都成功且状态码均为 `200` 时整段退出 `0`，再打开[本地工作台](http://127.0.0.1:4173/)。检查不调用模型。准备下单时核对[当前工作区、执行器和费用](delivery.md#创建任务)。
+
+任一项失败时仍列出其余结果，整段退出 `1`。收到 `200` 后传输中断也算失败。刚启动时 Web 可能已返回 `200`，Backend 连接却被重置，首页返回 `502`。等几秒，只重跑上面的三项检查。若仍失败，先核对 Backend 状态和数据库迁移是否成功。
 
 `SWITCHBACK_SINGLE_RUNTIME_RECOVERY_ENABLED` 默认为 `0`。若 `.env` 设为 `1`、shell 显式设为 `0`，Compose 为 Backend 解析出 `0`。已运行进程不会因配置解析自动更新。[隔离 relay 恢复](../architecture/m1-worker-runtime-recovery-operations.md#隔离-relay-的-codex-冷恢复)还有额外条件。
 
